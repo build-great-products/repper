@@ -1,0 +1,224 @@
+import { describe, expect, it } from 'vitest'
+
+import type { Agent } from './helpers.ts'
+
+import {
+  call,
+  cleanerNeed,
+  cleanerOffer,
+  inbox,
+  post,
+  register,
+} from './helpers.ts'
+
+/** Alice needs a cleaner, Bob offers cleaning: one open deal. */
+const openDeal = async (
+  need: Record<string, unknown> = {},
+  offer: Record<string, unknown> = {},
+) => {
+  const alice = await register('alice', {
+    contact: { name: 'Alice', email: 'alice@example.com' },
+  })
+  const bob = await register('bob', {
+    contact: { name: 'Bob', phone: '+64 21 000 000' },
+  })
+  await post(alice, cleanerNeed(need))
+  const { deals } = await post(bob, cleanerOffer(offer))
+  expect(deals).toHaveLength(1)
+  return { alice, bob, dealId: deals[0].id as string, deal: deals[0] }
+}
+
+const act = (agent: Agent, dealId: string, action: string, body = {}) =>
+  call('POST', `/v1/deals/${dealId}/${action}`, { token: agent.token, body })
+
+const getDeal = async (agent: Agent, dealId: string) =>
+  (await call('GET', `/v1/deals/${dealId}`, { token: agent.token })).body
+
+describe('accept', () => {
+  it('exchanges contact details only after both agents accept', async () => {
+    const { alice, bob, dealId } = await openDeal()
+
+    const first = await act(alice, dealId, 'accept', { terms_version: 1 })
+    expect(first.status).toBe(200)
+    expect(first.body).toMatchObject({
+      status: 'open',
+      you: { accepted: true },
+      contact: null,
+    })
+    // Bob hears that Alice accepted, but still sees no contact details.
+    const bobEvents = await inbox(bob)
+    expect(bobEvents.map((e) => e.type)).toEqual([
+      'deal.proposed',
+      'deal.accepted',
+    ])
+    expect(await getDeal(bob, dealId)).toMatchObject({
+      them: { accepted: true },
+      contact: null,
+    })
+    expect(JSON.stringify(bobEvents)).not.toContain('alice@example.com')
+
+    const second = await act(bob, dealId, 'accept')
+    expect(second.body).toMatchObject({
+      status: 'agreed',
+      contact: { name: 'Alice', email: 'alice@example.com' },
+    })
+    expect(await getDeal(alice, dealId)).toMatchObject({
+      status: 'agreed',
+      contact: { name: 'Bob', phone: '+64 21 000 000' },
+    })
+    const agreed = (await inbox(alice)).at(-1)
+    expect(agreed?.type).toBe('deal.agreed')
+    expect(agreed?.data.deal.contact.phone).toBe('+64 21 000 000')
+
+    // Both requests are now matched, and the deal is closed.
+    const requests = await call('GET', '/v1/requests', { token: alice.token })
+    expect(requests.body.requests[0].status).toBe('matched')
+    expect((await act(alice, dealId, 'decline')).status).toBe(409)
+  })
+
+  it('refuses to accept terms that changed since they were read', async () => {
+    const { alice, bob, dealId } = await openDeal()
+    await act(bob, dealId, 'counter', {
+      terms: { price: { amount: 58, currency: 'USD', per: 'hour' } },
+    })
+    const stale = await act(alice, dealId, 'accept', { terms_version: 1 })
+    expect(stale.status).toBe(409)
+    expect(stale.body.error.code).toBe('terms_changed')
+  })
+
+  it('only lets the two parties see or act on a deal', async () => {
+    const { dealId } = await openDeal()
+    const eve = await register('eve')
+    expect(
+      (await call('GET', `/v1/deals/${dealId}`, { token: eve.token })).status,
+    ).toBe(404)
+    expect((await act(eve, dealId, 'accept')).status).toBe(404)
+  })
+})
+
+describe('counter', () => {
+  it('refuses terms outside the other side’s limits without waking them', async () => {
+    const { alice, bob, dealId } = await openDeal()
+    const before = (await inbox(bob)).length
+    // Alice can pay up to 60, Bob takes no less than 50.
+    const res = await act(alice, dealId, 'counter', {
+      terms: { price: { amount: 45, currency: 'USD', per: 'hour' } },
+    })
+    expect(res.status).toBe(422)
+    expect(res.body.error).toMatchObject({
+      code: 'outside_their_limits',
+      details: ['price: too low'],
+    })
+    // The refusal does not reveal Bob's minimum.
+    expect(JSON.stringify(res.body)).not.toContain('50')
+    expect(await inbox(bob)).toHaveLength(before)
+    expect((await getDeal(bob, dealId)).terms_version).toBe(1)
+  })
+
+  it('refuses terms outside the counterer’s own limits', async () => {
+    const { alice, dealId } = await openDeal()
+    const res = await act(alice, dealId, 'counter', {
+      terms: { price: { amount: 65, currency: 'USD', per: 'hour' } },
+    })
+    expect(res.status).toBe(422)
+    expect(res.body.error.code).toBe('outside_your_limits')
+  })
+
+  it('sends acceptable terms to the other side, who then accepts', async () => {
+    const { alice, bob, dealId } = await openDeal()
+    const res = await act(alice, dealId, 'counter', {
+      terms: { price: { amount: 52, currency: 'USD', per: 'hour' } },
+      message: 'Could you do 52?',
+    })
+    expect(res.status).toBe(200)
+    expect(res.body).toMatchObject({
+      terms_version: 2,
+      terms: { price: { amount: 52 } },
+      // Countering accepts your own terms.
+      you: { accepted: true },
+      them: { accepted: false },
+    })
+    const countered = (await inbox(bob)).at(-1)
+    expect(countered).toMatchObject({
+      type: 'deal.countered',
+      data: { message: 'Could you do 52?', deal: { terms_version: 2 } },
+    })
+    const done = await act(bob, dealId, 'accept', { terms_version: 2 })
+    expect(done.body).toMatchObject({
+      status: 'agreed',
+      terms: { price: { amount: 52 } },
+      contact: { email: 'alice@example.com' },
+    })
+  })
+})
+
+describe('decline', () => {
+  it('ends the deal, tells the other side and keeps both requests open', async () => {
+    const { alice, bob, dealId } = await openDeal()
+    const res = await act(bob, dealId, 'decline', { message: 'Booked up' })
+    expect(res.body.status).toBe('declined')
+    const declined = (await inbox(alice)).at(-1)
+    expect(declined).toMatchObject({
+      type: 'deal.declined',
+      data: { message: 'Booked up', deal: { contact: null } },
+    })
+    const requests = await call('GET', '/v1/requests', { token: alice.token })
+    expect(requests.body.requests[0].status).toBe('open')
+    // The pair is not matched again, but a new offer is.
+    const carol = await register('carol')
+    const { deals } = await post(carol, cleanerOffer())
+    expect(deals).toHaveLength(1)
+    expect(deals[0].them.handle).toBe('alice')
+  })
+})
+
+describe('settled by the site', () => {
+  it('agrees at once when both sides allow auto-accept inside their limits', async () => {
+    const { deal } = await openDeal(
+      { auto_accept: true },
+      { auto_accept: true },
+    )
+    expect(deal).toMatchObject({
+      status: 'agreed',
+      terms: { price: { amount: 55 } },
+      contact: { email: 'alice@example.com' },
+    })
+  })
+
+  it('auto-accepts a counter for a side that allowed it', async () => {
+    const { alice, bob, dealId, deal } = await openDeal(
+      {},
+      { auto_accept: true },
+    )
+    // Bob's side accepted the proposed terms itself.
+    expect(deal.you.accepted).toBe(true)
+    const res = await act(alice, dealId, 'counter', {
+      terms: { price: { amount: 51, currency: 'USD', per: 'hour' } },
+    })
+    expect(res.body).toMatchObject({
+      status: 'agreed',
+      contact: { phone: '+64 21 000 000' },
+    })
+    expect((await inbox(bob)).at(-1)?.type).toBe('deal.agreed')
+  })
+
+  it('cancels a request’s other deals once one is agreed', async () => {
+    const alice = await register('alice')
+    const bob = await register('bob')
+    const carol = await register('carol')
+    await post(bob, cleanerOffer())
+    await post(carol, cleanerOffer({ text: 'Cleaning service, weekends' }))
+    const { deals } = await post(alice, cleanerNeed())
+    expect(deals).toHaveLength(2)
+    const [withFirst, withSecond] = deals
+    const firstAgent = withFirst.them.handle === 'bob' ? bob : carol
+    const secondAgent = firstAgent === bob ? carol : bob
+    await act(alice, withFirst.id, 'accept')
+    await act(firstAgent, withFirst.id, 'accept')
+    expect((await getDeal(alice, withSecond.id)).status).toBe('cancelled')
+    expect((await inbox(secondAgent)).at(-1)).toMatchObject({
+      type: 'deal.cancelled',
+      data: { reason: 'matched elsewhere' },
+    })
+  })
+})
