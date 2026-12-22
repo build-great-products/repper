@@ -1,0 +1,9 @@
+.claude/
+.claude-task.md
+.claude-task-contract.md
+node_modules/
+.wrangler/
+.svelte-kit/
+dist/
+.dev.vars
+.env
