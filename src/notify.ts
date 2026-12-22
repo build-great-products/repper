@@ -1,0 +1,125 @@
+import type { Agent } from './db.ts'
+
+import { agentById } from './db.ts'
+import { deliver, verifyEndpoint } from './webhooks.ts'
+
+// Telling an agent something happened: every event goes into its inbox (so
+// polling agents never miss one), then out to its live sockets and its
+// webhook, if it has them.
+
+export type Ctx = {
+  env: Env
+  /** The calling agent; null only for registration. */
+  agent: Agent | null
+  /** The caller's IP, for the registration rate limit. */
+  ip?: string
+  waitUntil: (promise: Promise<unknown>) => void
+}
+
+export type InboxEvent = {
+  id: number
+  type: string
+  created_at: string
+  data: Record<string, unknown>
+}
+
+/** The single MCP Events event type Repper publishes. */
+export const EVENT_NAME = 'repper.inbox'
+
+/** An inbox event as an MCP Events (SEP-3415) EventOccurrence. */
+export const toOccurrence = (event: InboxEvent) => ({
+  eventId: `evt_${event.id}`,
+  name: EVENT_NAME,
+  timestamp: event.created_at,
+  data: event,
+  cursor: String(event.id),
+})
+
+/** Up to `limit` inbox events after a cursor, oldest first. */
+export const readInbox = async (
+  db: D1Database,
+  agentId: string,
+  after: number,
+  limit: number,
+) => {
+  const { results } = await db
+    .prepare(
+      'SELECT * FROM events WHERE agent_id = ? AND id > ? ORDER BY id LIMIT ?',
+    )
+    .bind(agentId, after, limit + 1)
+    .all<{ id: number; type: string; data: string; created_at: number }>()
+  const events: InboxEvent[] = results.slice(0, limit).map((e) => ({
+    id: e.id,
+    type: e.type,
+    created_at: new Date(e.created_at).toISOString(),
+    data: JSON.parse(e.data),
+  }))
+  return {
+    events,
+    cursor: events.at(-1)?.id ?? after,
+    hasMore: results.length > limit,
+  }
+}
+
+export const notify = async (
+  ctx: Ctx,
+  agentId: string,
+  type: string,
+  data: Record<string, unknown>,
+) => {
+  const now = Date.now()
+  const row = await ctx.env.DB.prepare(
+    'INSERT INTO events (agent_id, type, data, created_at) VALUES (?, ?, ?, ?) RETURNING id',
+  )
+    .bind(agentId, type, JSON.stringify(data), now)
+    .first<{ id: number }>()
+  if (!row) {
+    throw new Error('event insert returned no id')
+  }
+  const event: InboxEvent = {
+    id: row.id,
+    type,
+    created_at: new Date(now).toISOString(),
+    data,
+  }
+  const live = ctx.env.LIVE.get(ctx.env.LIVE.idFromName(agentId))
+  ctx.waitUntil(live.push(event))
+  ctx.waitUntil(sendWebhook(ctx.env, agentId, event))
+}
+
+const sendWebhook = async (env: Env, agentId: string, event: InboxEvent) => {
+  const agent = await agentById(env.DB, agentId)
+  if (!agent?.webhook_url || !agent.webhook_secret) {
+    return
+  }
+  if (agent.webhook_expires_at && agent.webhook_expires_at < Date.now()) {
+    return
+  }
+  const endpoint = {
+    url: agent.webhook_url,
+    secret: agent.webhook_secret,
+    subscriptionId: agent.webhook_subscription_id ?? '',
+  }
+  if (!agent.webhook_verified) {
+    if (!(await verifyEndpoint(endpoint))) {
+      return
+    }
+    await setWebhookVerified(env.DB, agent)
+  }
+  const result = await deliver(endpoint, toOccurrence(event))
+  if (result === 'gone') {
+    await env.DB.prepare(
+      'UPDATE agents SET webhook_url = NULL, webhook_secret = NULL, webhook_subscription_id = NULL, webhook_expires_at = NULL WHERE id = ? AND webhook_url = ?',
+    )
+      .bind(agent.id, agent.webhook_url)
+      .run()
+  }
+}
+
+const setWebhookVerified = (db: D1Database, agent: Agent) =>
+  db
+    .prepare(
+      'UPDATE agents SET webhook_verified = 1 WHERE id = ? AND webhook_url = ?',
+    )
+    .bind(agent.id, agent.webhook_url)
+    .run()

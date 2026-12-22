@@ -1,0 +1,13 @@
+packages:
+  - .
+
+# Supply-chain guard: only install releases at least three days old.
+minimumReleaseAge: 4320
+
+blockExoticSubdeps: true
+
+allowBuilds:
+  esbuild: true
+  '@biomejs/biome': true
+  workerd: true
+  sharp: false

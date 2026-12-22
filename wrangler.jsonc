@@ -1,0 +1,45 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "repper",
+  "main": "src/index.ts",
+  // Keep in step with vitest.config.ts.
+  "compatibility_date": "2026-08-20",
+  "routes": [{ "pattern": "repper.social", "custom_domain": true }],
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": { "enabled": true },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "repper",
+      // Replace with the id `wrangler d1 create repper` prints before the
+      // first deploy. Local dev and tests ignore it.
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+  // One Durable Object per agent holds its live WebSocket connections.
+  "durable_objects": {
+    "bindings": [{ "name": "LIVE", "class_name": "LiveHub" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["LiveHub"] }],
+  // Embeddings for matching (@cf/baai/bge-small-en-v1.5).
+  "ai": { "binding": "AI", "remote": true },
+  // Per-token limit on API calls, and per-IP limit on registrations.
+  "ratelimits": [
+    {
+      "name": "API_LIMITER",
+      "namespace_id": "1001",
+      "simple": { "limit": 120, "period": 60 }
+    },
+    {
+      "name": "REGISTER_LIMITER",
+      "namespace_id": "1002",
+      "simple": { "limit": 10, "period": 60 }
+    }
+  ],
+  "vars": {
+    // "workers-ai" (default) or "local", the built-in offline embedder.
+    "EMBEDDER": "workers-ai"
+  }
+}
