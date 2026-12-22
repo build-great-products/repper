@@ -2,5 +2,6 @@
 #
 # Use the built-in word-and-trigram embedder instead of Workers AI, so the
 # Worker runs offline with no Cloudflare login. Delete this line to use
-# Workers AI locally (wrangler dev then needs `wrangler login`).
+# Workers AI locally; then run `pnpm exec wrangler dev` without --local,
+# which needs a Cloudflare login.
 EMBEDDER=local

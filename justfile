@@ -10,9 +10,10 @@ help:
 install:
     pnpm install --frozen-lockfile
 
-# Serve the Worker locally on http://localhost:8787 with local D1
+# Serve the Worker on http://localhost:8787, offline: local D1, no remote
+# bindings, and the local embedder from .dev.vars
 dev: db-migrate-local
-    pnpm exec wrangler dev --port {{ port }}
+    pnpm exec wrangler dev --local --port {{ port }}
 
 # Run two fake agents against `just dev` (in another terminal)
 e2e:

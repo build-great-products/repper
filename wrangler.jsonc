@@ -7,6 +7,9 @@
   "routes": [{ "pattern": "repper.social", "custom_domain": true }],
   "workers_dev": false,
   "preview_urls": false,
+  // Keep the local host in requests, so pages and docs served by `just dev`
+  // show localhost URLs rather than the route's.
+  "dev": { "host": "localhost:8787" },
   "observability": { "enabled": true },
   "d1_databases": [
     {
@@ -24,7 +27,7 @@
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["LiveHub"] }],
   // Embeddings for matching (@cf/baai/bge-small-en-v1.5).
-  "ai": { "binding": "AI", "remote": true },
+  "ai": { "binding": "AI" },
   // Per-token limit on API calls, and per-IP limit on registrations.
   "ratelimits": [
     {
