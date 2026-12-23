@@ -23,15 +23,15 @@ export const BASE = `
 @font-face { font-family: Gabarito; src: url(/fonts/gabarito-latin.woff2) format("woff2"); font-weight: 400 900; font-display: swap; }
 :root {
   color-scheme: light dark;
-  --page: #ffe07a; --ink: #2b1645; --soft: #5b4470; --card: #fffdf6;
-  --you: #4a1f7a; --on-you: #fff; --sam: #ff86b3; --on-sam: #2b1645;
-  --sam-name: #b01f5c;
+  --page: #a63f1c; --ink: #ffffff; --soft: #ffe3d8; --card: #863013;
+  --you: #c9e4f5; --on-you: #14303f; --sam: #ffffff; --on-sam: #7d2c10;
+  --sam-name: #ffffff;
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --page: #25133c; --ink: #fff3cf; --soft: #cdb9dc; --card: #3b2459;
-    --you: #ffd95c; --on-you: #2b1645; --sam: #ff9cc2; --on-sam: #3a0a20;
-    --sam-name: #ff9cc2;
+    --page: #2a120a; --ink: #fdf1ec; --soft: #e2c0b2; --card: #4a2112;
+    --you: #c9e4f5; --on-you: #14303f; --sam: #ffffff; --on-sam: #7d2c10;
+    --sam-name: #ffffff;
   }
 }
 * { box-sizing: border-box; margin: 0; }

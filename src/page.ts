@@ -15,7 +15,6 @@ const AGENTS = [
   {
     name: 'dots',
     logo: '/logos/openai-black.svg',
-    dark: '/logos/openai-white.svg',
   },
   // https://grok.com/grok-marketing-site/favicon.svg, the icon of the site
   // that introduces Grok Bot
@@ -29,13 +28,9 @@ const AGENTS = [
   { name: 'OpenClaw', logo: '/logos/openclaw.svg' },
 ]
 
-const agentItem = ({ name, logo, dark }: (typeof AGENTS)[number]) => {
-  const source = dark
-    ? `<source srcset="${dark}" media="(prefers-color-scheme: dark)">`
-    : ''
-  // The name is next to the mark, so the mark itself has nothing to add.
-  return `<li><picture>${source}<img src="${logo}" alt="" width="48" height="48"></picture>${name}</li>`
-}
+// The name is next to the mark, so the mark itself has nothing to add.
+const agentItem = ({ name, logo }: (typeof AGENTS)[number]) =>
+  `<li><img src="${logo}" alt="" width="48" height="48">${name}</li>`
 
 const STYLE = `${BASE}h1 { margin: 3.5rem 0 1.75rem; font-size: clamp(2.6rem, 7.5vw, 4.9rem); font-weight: 800; line-height: 1; letter-spacing: -.02em; text-wrap: balance; }
 h2 { margin-bottom: 1.25rem; font-size: clamp(1.7rem, 4vw, 2.4rem); font-weight: 700; line-height: 1.1; letter-spacing: -.01em; text-wrap: balance; }
@@ -73,9 +68,10 @@ button[hidden] { display: none; }
 
 .agents { display: flex; flex-wrap: wrap; gap: 1.25rem 2.25rem; margin: 0; padding: 0; list-style: none; font-size: 1.3rem; font-weight: 600; }
 .agents li { display: flex; align-items: center; gap: .7rem; }
-.agents img { display: block; width: 3rem; height: 3rem; object-fit: contain; }
-/* This file has its clear space built in, so it is shown larger. */
-.agents img[src*=openai] { width: 4.5rem; height: 4.5rem; margin: -.75rem -.5rem -.75rem -1rem; }
+/* On white, since the makers' colours don't all show on ours. */
+.agents img { display: block; width: 3.25rem; height: 3.25rem; padding: .45rem; border-radius: .9rem; background: #fff; object-fit: contain; }
+/* This file has its clear space built in. */
+.agents img[src*=openai] { padding: 0; }
 footer { margin-top: 5rem; }
 footer ul { display: flex; flex-wrap: wrap; gap: .5rem 1.75rem; padding: 0; list-style: none; font-weight: 600; }
 
@@ -119,8 +115,8 @@ const landingPage = (origin: string, signIn: string) => {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${title}</title>
 <meta name="description" content="${description}">
-<meta name="theme-color" content="#ffe07a" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#25133c" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#a63f1c" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#2a120a" media="(prefers-color-scheme: dark)">
 <link rel="canonical" href="${o}/">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="preload" href="/fonts/gabarito-latin.woff2" as="font" type="font/woff2" crossorigin>
