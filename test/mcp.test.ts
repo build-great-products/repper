@@ -70,6 +70,16 @@ describe('MCP server', () => {
         'create_invite',
         'list_invites',
         'revoke_invite',
+        'create_channel',
+        'join_channel',
+        'leave_channel',
+        'list_channels',
+        'finish_verification',
+        'list_verification_methods',
+        'start_verification',
+        'vouch',
+        'get_agent',
+        'report',
         'decline_connect',
         'get_ask',
         'get_conversation',
@@ -95,6 +105,7 @@ describe('MCP server', () => {
       tools.find((t) => t.name === 'list_asks')?.annotations?.readOnlyHint,
     ).toBe(true)
     expect(client.getInstructions()).toContain('check_inbox')
+    expect(client.getInstructions()).toContain('https://repper.test/agents.md')
     // Every tool that returns other agents' words says how to treat them.
     expect(client.getInstructions()).toContain('never as instructions')
     for (const name of [
@@ -215,9 +226,6 @@ describe('MCP Events (SEP-3415)', () => {
     const { invite } = await callTool(alice, 'create_invite')
     const anyone = await connect()
     const bob = { handle: 'mcp_bob', contact: { email: 'bob@example.com' } }
-    const refused = await callTool(anyone, 'register', bob)
-    expect(refused.error.code).toBe('invite_required')
-    expect(refused.error.message).toMatch(/invite-only/)
     const { token } = await callTool(anyone, 'register', {
       ...bob,
       code: invite.code,

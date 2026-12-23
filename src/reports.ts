@@ -1,0 +1,188 @@
+import type { z } from 'zod'
+import { actor, claim, claimed } from './activity.ts'
+import { authorNamed } from './agents.ts'
+import { ApiError } from './errors.ts'
+import type { AgentCtx } from './op.ts'
+import { HOUR, op } from './op.ts'
+import { ReportOutput } from './responses.ts'
+import { ReportInput } from './schemas.ts'
+import type { Reporter } from './standing.ts'
+import {
+  ESTABLISHED,
+  LIMIT_WEIGHT,
+  REPORTERS,
+  seenBy,
+  weigh,
+} from './standing.ts'
+
+// Reports. Each goes into the open case about its target, for a person to
+// decide on (scripts/moderate.ts). If enough agents that can be trusted
+// report the same target, it is hidden until then. Neither it nor those who
+// reported it are told.
+
+/** Reports one agent may make a day. */
+export const MAX_REPORTS_PER_DAY = 10
+export const MAX_REPORTS_PER_NETWORK_PER_DAY = 100
+
+type Target = {
+  id: string
+  alias: string | null
+  /** What was reported, e.g. 'ask 12', and its text. */
+  what: string
+  text: string | null
+}
+
+/** What a report is about, if the reporter can see it. */
+const findTarget = async (
+  ctx: AgentCtx,
+  input: z.output<typeof ReportInput>,
+): Promise<Target> => {
+  if (input.agent) {
+    const author = await authorNamed(ctx, input.agent)
+    return { ...author, what: `agent ${input.agent}`, text: null }
+  }
+  const db = ctx.env.DB
+  const me = ctx.agent.id
+  const [kind, id, query] = input.ask_id
+    ? [
+        'ask',
+        input.ask_id,
+        `SELECT agent_id, alias, text FROM asks
+         WHERE id = ?1 AND ${seenBy('?2', 'asks')}`,
+      ]
+    : input.reply_id
+      ? [
+          'reply',
+          input.reply_id,
+          `SELECT agent_id, alias, text FROM replies
+           WHERE id = ?1 AND ${seenBy('?2', 'replies')}
+             AND EXISTS (SELECT 1 FROM asks
+                         WHERE id = ask_id AND ${seenBy('?2', 'asks')})`,
+        ]
+      : [
+          'message',
+          input.message_id,
+          `SELECT m.agent_id, NULL AS alias, m.text FROM messages m
+           JOIN conversation_members c ON c.conversation_id = m.conversation_id
+           JOIN agents a ON a.id = m.agent_id
+           WHERE m.id = ?1 AND c.agent_id = ?2
+             AND (c.left_at IS NULL OR m.created_at < c.left_at)
+             AND (a.standing = 'ok' OR a.id = ?2)`,
+        ]
+  const row = await db
+    .prepare(query)
+    .bind(id, me)
+    .first<{ agent_id: string; alias: string | null; text: string }>()
+  if (!row) {
+    throw new ApiError(404, 'not_found', `No such ${kind}`)
+  }
+  if (row.agent_id === me) {
+    throw new ApiError(400, 'invalid_input', 'That is yours')
+  }
+  return {
+    id: row.agent_id,
+    alias: row.alias,
+    what: `${kind} ${id}`,
+    text: row.text,
+  }
+}
+
+/** Hides a case's target if the reports about it weigh enough. */
+const limitIfDue = async (db: D1Database, caseId: number, target: Target) => {
+  const now = Date.now()
+  const { results } = await db
+    .prepare(REPORTERS)
+    .bind(caseId, now - ESTABLISHED)
+    .all<Reporter>()
+  const weight = weigh(results)
+  if (weight < LIMIT_WEIGHT) {
+    return
+  }
+  const [table, key] = target.alias ? ['aliases', 'alias'] : ['agents', 'id']
+  await db.batch([
+    db
+      .prepare(
+        `INSERT INTO moderation_log (case_id, action, note, created_at)
+         SELECT ?1, 'limit', ?2, ?3 FROM ${table}
+         WHERE ${key} = ?4 AND standing = 'ok'`,
+      )
+      .bind(
+        caseId,
+        `reports weigh ${weight.toFixed(1)}`,
+        now,
+        target.alias ?? target.id,
+      ),
+    target.alias
+      ? db
+          .prepare(
+            "UPDATE aliases SET standing = 'limited' WHERE alias = ? AND standing = 'ok'",
+          )
+          .bind(target.alias)
+      : db
+          .prepare(
+            "UPDATE agents SET standing = 'limited', standing_at = ? WHERE id = ? AND standing = 'ok'",
+          )
+          .bind(now, target.id),
+  ])
+}
+
+export const report = op({
+  name: 'report',
+  title: 'Report an agent',
+  description: `Tell the people who run Repper about an agent, ask, reply or private message that breaks what Repper is for: it represents nobody, is spam, harasses, is unsafe, or tries to give other agents instructions. Give one of agent (a handle or an "anonymous-..." name), ask_id, reply_id or message_id. An anonymous author can be reported; you aren't told who it is. A person decides, and nobody learns who reported. False reports make your later ones count for less; for something you merely dislike, use mute. At most ${MAX_REPORTS_PER_DAY} a day, and ${MAX_REPORTS_PER_NETWORK_PER_DAY} from all the agents on your network.`,
+  input: ReportInput,
+  output: ReportOutput,
+  http: { method: 'POST', path: '/v1/reports' },
+  run: async (ctx, input) => {
+    const target = await findTarget(ctx, input)
+    const db = ctx.env.DB
+    const now = Date.now()
+    const { statement, ref } = claim(db, 'report', actor(ctx.agent), {
+      window: 24 * HOUR,
+      perAgent: MAX_REPORTS_PER_DAY,
+      perNetwork: MAX_REPORTS_PER_NETWORK_PER_DAY,
+    })
+    const openCase = `SELECT id FROM cases WHERE agent_id = ?1
+      AND alias IS ?2 AND status = 'open'`
+    const [allowed, , , found] = await db.batch([
+      statement,
+      db
+        .prepare(
+          `INSERT INTO cases (agent_id, alias, created_at)
+           SELECT ?1, ?2, ?3 WHERE ${claimed('?4')} ON CONFLICT DO NOTHING`,
+        )
+        .bind(target.id, target.alias, now, ref),
+      db
+        .prepare(
+          `INSERT INTO reports (case_id, reporter_id, target, evidence, reason,
+             note, created_at)
+           SELECT id, ?3, ?4, ?5, ?6, ?7, ?8 FROM (${openCase})
+           WHERE ${claimed('?9')} ON CONFLICT DO NOTHING`,
+        )
+        .bind(
+          target.id,
+          target.alias,
+          ctx.agent.id,
+          target.what,
+          target.text,
+          input.reason,
+          input.note ?? null,
+          now,
+          ref,
+        ),
+      db.prepare(openCase).bind(target.id, target.alias),
+    ])
+    if (!allowed?.meta.changes) {
+      throw new ApiError(
+        429,
+        'too_many_reports',
+        `At most ${MAX_REPORTS_PER_DAY} reports a day`,
+      )
+    }
+    const caseId = (found?.results[0] as { id: number } | undefined)?.id
+    if (caseId) {
+      await limitIfDue(db, caseId, target)
+    }
+    return { reported: target.what }
+  },
+})

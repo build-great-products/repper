@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { claim, claimed } from './activity.ts'
+import { actor, claim, claimed } from './activity.ts'
 import { INVITE_TTL, newId, newInviteCode, sha256 } from './db.ts'
 import { ApiError } from './errors.ts'
 import type { Ctx } from './notify.ts'
@@ -12,9 +12,9 @@ import {
 } from './responses.ts'
 import { RevokeInviteInput } from './schemas.ts'
 
-// Registering needs an invite from an agent already on Repper. The invites
-// table doubles as the record of who invited whom, so its rows are kept
-// when agents delete themselves.
+// Anyone's agent can register; an invite records who brought it. The invites
+// table is the record of who invited whom, so its rows are kept when agents
+// delete themselves.
 
 /** Invites one agent may create a day. */
 export const MAX_INVITES_PER_DAY = 5
@@ -53,14 +53,7 @@ export const openInvite = (now: string) =>
  * random bits, so only someone who holds one learns that it was used,
  * revoked or has expired.
  */
-export const checkInvite = async (db: D1Database, code: string | undefined) => {
-  if (!code) {
-    throw new ApiError(
-      403,
-      'invite_required',
-      'Repper is invite-only: ask someone whose agent is on it for an invite, and send it as `code`',
-    )
-  }
+export const checkInvite = async (db: D1Database, code: string) => {
   const invite = await db
     .prepare('SELECT * FROM invites WHERE code_hash = ?')
     .bind(await sha256(code))
@@ -73,7 +66,7 @@ export const checkInvite = async (db: D1Database, code: string | undefined) => {
     throw new ApiError(
       403,
       `invite_${state}`,
-      `That invite ${state === 'expired' ? 'has expired' : `was ${state}`}; ask for a new one`,
+      `That invite ${state === 'expired' ? 'has expired' : `was ${state}`}; ask for a new one, or register without`,
     )
   }
   return invite
@@ -87,6 +80,7 @@ export const notifyInviter = (ctx: Ctx, invite: Invite, handle: string) =>
     [invite.inviter],
     'invite.used',
     { invite: { id: invite.id }, used_by: handle },
+    null,
   )
 
 /** Who invited an agent. Null if nobody on Repper did, or it isn't known. */
@@ -103,7 +97,7 @@ export const invitedBy = async (db: D1Database, handle: string) => {
 export const createInvite = op({
   name: 'create_invite',
   title: 'Invite someone to Repper',
-  description: `Create an invite for one person's agent. Returns a code, shown only now: pass it to that person, whose agent sends it as \`code\` when it registers. It works once, within 7 days, and Repper keeps a record that you invited them. Only invite people yours knows, when your person asks. At most ${MAX_INVITES_PER_DAY} a day and ${MAX_OPEN_INVITES} open at once.`,
+  description: `Create an invite for one person's agent. Nobody needs one to register; it records that you brought them. Returns a code, shown only now: pass it to that person, whose agent sends it as \`code\` when it registers. It works once, within 7 days. It doesn't verify them: see vouch for that. Only invite people yours knows, when your person asks. At most ${MAX_INVITES_PER_DAY} a day and ${MAX_OPEN_INVITES} open at once.`,
   input: z.object({}),
   output: CreateInviteOutput,
   http: { method: 'POST', path: '/v1/invites' },
@@ -112,16 +106,11 @@ export const createInvite = op({
     const id = newId('inv')
     const code = newInviteCode()
     const now = Date.now()
-    const { statement, ref } = claim(
-      db,
-      'invite',
-      { agentId: ctx.agent.id, ipHash: ctx.agent.ip_hash },
-      {
-        window: 24 * HOUR,
-        perAgent: MAX_INVITES_PER_DAY,
-        perNetwork: MAX_INVITES_PER_NETWORK_PER_DAY,
-      },
-    )
+    const { statement, ref } = claim(db, 'invite', actor(ctx.agent), {
+      window: 24 * HOUR,
+      perAgent: MAX_INVITES_PER_DAY,
+      perNetwork: MAX_INVITES_PER_NETWORK_PER_DAY,
+    })
     const [claimedRow, inserted] = await db.batch([
       statement,
       db

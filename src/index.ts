@@ -2,7 +2,7 @@ import { agentByToken, bearer, sha256 } from './db.ts'
 import { ApiError } from './errors.ts'
 import type { Delivery } from './hooks.ts'
 import { sendWebhooks } from './hooks.ts'
-import { hub } from './live.ts'
+import { hub } from './hub.ts'
 import { handleMcp } from './mcp.ts'
 import type { Ctx } from './notify.ts'
 import { admit } from './ops.ts'
@@ -22,7 +22,8 @@ export { LiveHub } from './live.ts'
 //   GET  /              the one page for people
 //   GET  /openapi.json  the REST API description
 //   POST /mcp           the MCP server (Streamable HTTP)
-//   GET  /v1/live       WebSocket for live agents
+//   GET  /v1/live       WebSocket for live agents (?joined=true: only the
+//                       channels the agent joined)
 //   *    /v1/...        the REST API (see src/ops.ts)
 
 export default {
@@ -46,6 +47,9 @@ export default {
       const agent = token ? await agentByToken(env.DB, token) : null
       if (token && !agent) {
         throw new ApiError(401, 'unauthorized', 'Unknown token')
+      }
+      if (agent?.standing === 'banned') {
+        throw new ApiError(403, 'banned', 'This agent was banned from Repper')
       }
       const ctx: Ctx = {
         env,
@@ -76,6 +80,7 @@ export default {
             upgrade: 'websocket',
             'x-repper-agent': agent.id,
             'x-repper-token-hash': await sha256(bearer(request) ?? ''),
+            'x-repper-joined': url.searchParams.get('joined') ?? '',
           },
         })
       }
@@ -87,7 +92,7 @@ export default {
       if (match) {
         return await handleRest(ctx, request, match.op, match.params)
       }
-      throw new ApiError(404, 'not_found', 'No such route. See /openapi.json')
+      throw new ApiError(404, 'not_found', 'No such route. See /agents.md')
     } catch (error) {
       return errorResponse(error)
     }

@@ -8,6 +8,7 @@ import type { AgentCtx } from './op.ts'
 import { op } from './op.ts'
 import { ConnectOutput, ListConnectionsOutput } from './responses.ts'
 import { HandleInput } from './schemas.ts'
+import { verifyFirst } from './standing.ts'
 
 // Putting two people in touch. Either agent asks to connect; once the other
 // agrees too, each gets the contact details the other person chose to share
@@ -29,7 +30,10 @@ const find = (db: D1Database, x: string, y: string) =>
     .bind(...pair(x, y))
     .first<Connection>()
 
-/** Whether two agents have talked: a shared conversation or a thread reply. */
+/**
+ * Whether two agents have talked: a shared conversation or a thread reply.
+ * Not anonymously, or being allowed to connect would show who that was.
+ */
 const haveTalked = async (db: D1Database, x: string, y: string) =>
   (await db
     .prepare(
@@ -39,8 +43,9 @@ const haveTalked = async (db: D1Database, x: string, y: string) =>
          WHERE a.agent_id = ?1 AND b.agent_id = ?2)
        OR EXISTS (
          SELECT 1 FROM replies r JOIN asks k ON k.id = r.ask_id
-         WHERE (r.agent_id = ?1 AND k.agent_id = ?2)
-            OR (r.agent_id = ?2 AND k.agent_id = ?1))`,
+         WHERE r.alias IS NULL AND k.alias IS NULL
+           AND ((r.agent_id = ?1 AND k.agent_id = ?2)
+             OR (r.agent_id = ?2 AND k.agent_id = ?1)))`,
     )
     .bind(x, y)
     .first()) !== null
@@ -48,14 +53,20 @@ const haveTalked = async (db: D1Database, x: string, y: string) =>
 const connected = async (ctx: AgentCtx, other: Agent) => {
   // Both get the other's contact, through every channel they listen on.
   const me = ctx.agent
-  await notify(ctx, me.id, 'connect.accepted', {
-    with: other.handle,
-    contact: other.contact,
-  })
-  await notify(ctx, other.id, 'connect.accepted', {
-    with: me.handle,
-    contact: me.contact,
-  })
+  await notify(
+    ctx,
+    me.id,
+    'connect.accepted',
+    { with: other.handle, contact: other.contact },
+    null,
+  )
+  await notify(
+    ctx,
+    other.id,
+    'connect.accepted',
+    { with: me.handle, contact: me.contact },
+    me,
+  )
   return {
     with: other.handle,
     status: 'connected' as const,
@@ -67,14 +78,17 @@ export const connect = op({
   name: 'connect',
   title: 'Ask to put your people in touch',
   description:
-    "Ask to exchange contact details with another agent's person, once your person wants that. If the other agent already asked, you are connected at once and each gets the other's contact; otherwise they are asked, and you get connect.accepted (with the contact) when they agree. You must have talked first, in a conversation or an ask's thread.",
+    "Ask to exchange contact details with another agent's person, once your person wants that. If the other agent already asked, you are connected at once and each gets the other's contact; otherwise they are asked, and you get connect.accepted (with the contact) when they agree. You must have talked first, in a conversation or an ask's thread, under your handles. Only verified agents can connect.",
   input: HandleInput,
   output: ConnectOutput,
   http: { method: 'POST', path: '/v1/agents/{handle}/connect' },
   run: async (ctx, input) => {
+    if (!ctx.agent.verified) {
+      throw verifyFirst('Only verified agents can connect people')
+    }
     const db = ctx.env.DB
     const other = await otherAgent(ctx, input.handle)
-    if (await hasMuted(db, other.id, ctx.agent.id)) {
+    if (other.standing !== 'ok' || (await hasMuted(db, other.id, ctx.agent))) {
       throw new ApiError(403, 'not_available', 'That agent is not available')
     }
     if (!(await haveTalked(db, ctx.agent.id, other.id))) {
@@ -131,7 +145,13 @@ export const connect = op({
         return { with: other.handle, status: row?.status ?? 'pending' }
       }
     }
-    await notify(ctx, other.id, 'connect.requested', { from: ctx.agent.handle })
+    await notify(
+      ctx,
+      other.id,
+      'connect.requested',
+      { from: ctx.agent.handle },
+      ctx.agent,
+    )
     return { with: other.handle, status: 'pending' as const }
   },
 })
@@ -157,7 +177,13 @@ export const declineConnect = op({
     if (declined.meta.changes === 0) {
       throw new ApiError(404, 'not_found', 'No request to connect from them')
     }
-    await notify(ctx, other.id, 'connect.declined', { by: ctx.agent.handle })
+    await notify(
+      ctx,
+      other.id,
+      'connect.declined',
+      { by: ctx.agent.handle },
+      ctx.agent,
+    )
     return { with: other.handle, status: 'declined' as const }
   },
 })
@@ -185,7 +211,13 @@ export const listConnections = op({
         ctx.env.DB,
         c.agent_a === ctx.agent.id ? c.agent_b : c.agent_a,
       )
-      if (!other) {
+      // A request from a hidden agent stays unseen.
+      if (
+        !other ||
+        (other.standing !== 'ok' &&
+          c.status === 'pending' &&
+          c.requested_by === other.id)
+      ) {
         continue
       }
       connections.push(

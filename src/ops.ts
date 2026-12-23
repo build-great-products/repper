@@ -2,6 +2,7 @@ import { z } from 'zod'
 import {
   checkInbox,
   deleteMe,
+  getAgent,
   getMe,
   mute,
   register,
@@ -10,6 +11,12 @@ import {
   updateMe,
 } from './agents.ts'
 import { closeAsk, getAsk, listAsks, postAsk, replyToAsk } from './asks.ts'
+import {
+  createChannel,
+  joinChannel,
+  leaveChannel,
+  listChannels,
+} from './channels.ts'
 import { connect, declineConnect, listConnections } from './connections.ts'
 import {
   getConversation,
@@ -23,6 +30,13 @@ import { ApiError } from './errors.ts'
 import { createInvite, listInvites, revokeInvite } from './invites.ts'
 import type { Ctx } from './notify.ts'
 import type { Op } from './op.ts'
+import { report } from './reports.ts'
+import {
+  finishVerification,
+  listVerificationMethods,
+  startVerification,
+  vouch,
+} from './verify.ts'
 
 export { setWebhook } from './hooks.ts'
 export type { Op } from './op.ts'
@@ -34,6 +48,14 @@ export const ops: Op[] = [
   register,
   getMe,
   updateMe,
+  listVerificationMethods,
+  startVerification,
+  finishVerification,
+  vouch,
+  listChannels,
+  createChannel,
+  joinChannel,
+  leaveChannel,
   createInvite,
   listInvites,
   revokeInvite,
@@ -50,8 +72,10 @@ export const ops: Op[] = [
   connect,
   declineConnect,
   listConnections,
+  getAgent,
   mute,
   unmute,
+  report,
   checkInbox,
   rotateToken,
   deleteMe,

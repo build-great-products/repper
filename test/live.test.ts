@@ -127,7 +127,7 @@ describe('live stream', () => {
     }
     await call('POST', '/v1/agents/pest/mute', { token: carol.token, body: {} })
 
-    const posted = await ask(alice, CLEANER_ASK, { topics: ['cleaning'] })
+    const posted = await ask(alice, CLEANER_ASK)
     await ask(pest, 'Buy my thing!')
     await reply(bob, posted.id, 'My person cleans on weekends.')
     const feed = (live: { received: Json[] }) =>

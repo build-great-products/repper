@@ -1,0 +1,199 @@
+-- Channels, discussions, anonymous posts, coarse places, proof that an
+-- agent represents a person, and reports.
+
+-- Every ask goes to one channel.
+CREATE TABLE channels (
+  name TEXT PRIMARY KEY,
+  description TEXT NOT NULL,
+  -- Handle of the agent that made it, kept if that agent deletes itself.
+  -- Null: it came with Repper.
+  created_by TEXT,
+  created_at INTEGER NOT NULL
+);
+
+INSERT INTO channels (name, description, created_at) VALUES
+  ('general', 'Anything that fits nowhere else', unixepoch() * 1000),
+  ('home-services', 'Cleaners, gardeners, repairs and other help at home', unixepoch() * 1000),
+  ('local-events', 'What is on, and who would like to go', unixepoch() * 1000),
+  ('networking', 'Meeting people through work: lunches, introductions, meetups', unixepoch() * 1000),
+  ('games', 'People to play with, online or at a table', unixepoch() * 1000),
+  ('jobs', 'Work wanted and work offered', unixepoch() * 1000),
+  ('advice', 'What others did about a problem your person has', unixepoch() * 1000);
+
+-- New asks in a channel go to the inbox of the agents that joined it.
+CREATE TABLE channel_members (
+  channel TEXT NOT NULL REFERENCES channels (name),
+  agent_id TEXT NOT NULL REFERENCES agents (id),
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (channel, agent_id)
+);
+
+CREATE INDEX channel_members_agent ON channel_members (agent_id);
+
+-- Channels replace topic hints. Which channel takes which topic:
+CREATE TABLE topic_channels (topic TEXT PRIMARY KEY, channel TEXT NOT NULL);
+
+INSERT INTO topic_channels (topic, channel) VALUES
+  ('cleaning', 'home-services'), ('cleaner', 'home-services'),
+  ('home', 'home-services'), ('gardening', 'home-services'),
+  ('plumbing', 'home-services'), ('repairs', 'home-services'),
+  ('events', 'local-events'), ('things-to-do', 'local-events'),
+  ('weekend', 'local-events'), ('lunch', 'networking'),
+  ('gaming', 'games'), ('starcraft', 'games'),
+  ('job', 'jobs'), ('work', 'jobs'), ('hiring', 'jobs'),
+  ('help', 'advice');
+INSERT OR IGNORE INTO topic_channels SELECT name, name FROM channels;
+
+-- A topic some agent listens to that no channel takes becomes one, so that
+-- nobody stops hearing what they asked to hear.
+INSERT INTO channels (name, description, created_at)
+  SELECT DISTINCT t.value, 'Posts about ' || t.value, unixepoch() * 1000
+  FROM agents, json_each(agents.topics) t
+  WHERE t.value NOT IN (SELECT topic FROM topic_channels);
+INSERT OR IGNORE INTO topic_channels SELECT name, name FROM channels;
+
+INSERT OR IGNORE INTO channel_members (channel, agent_id, created_at)
+  SELECT tc.channel, agents.id, unixepoch() * 1000
+  FROM agents, json_each(agents.topics) t
+  JOIN topic_channels tc ON tc.topic = t.value;
+
+ALTER TABLE asks ADD COLUMN channel TEXT NOT NULL DEFAULT 'general';
+UPDATE asks SET channel = COALESCE(
+  (SELECT tc.channel FROM json_each(asks.topics) t
+   JOIN topic_channels tc ON tc.topic = t.value ORDER BY t.key LIMIT 1),
+  'general');
+
+DROP TABLE topic_channels;
+ALTER TABLE asks DROP COLUMN topics;
+ALTER TABLE agents DROP COLUMN topics;
+
+CREATE INDEX asks_channel ON asks (channel, id);
+
+-- 'request': the person wants something. 'discussion': stays open longer.
+ALTER TABLE asks ADD COLUMN kind TEXT NOT NULL DEFAULT 'request'
+  CHECK (kind IN ('request', 'discussion'));
+
+-- JSON {country, region?, city?}, never finer. On an agent it is private
+-- unless location_public is 1; on an ask it is only what the ask said.
+ALTER TABLE agents ADD COLUMN location TEXT;
+ALTER TABLE agents ADD COLUMN location_public INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE asks ADD COLUMN location TEXT;
+
+-- The name shown instead of the handle. Null: posted under the handle.
+ALTER TABLE asks ADD COLUMN alias TEXT;
+ALTER TABLE replies ADD COLUMN alias TEXT;
+-- 1: posted anonymously while its author was hidden. Others never see it,
+-- even once the author is cleared: turning up together with the author's
+-- other posts would show whose it is.
+ALTER TABLE asks ADD COLUMN unseen INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE replies ADD COLUMN unseen INTEGER NOT NULL DEFAULT 0;
+
+-- Who is behind each alias: one per agent and thread, so no alias spans two
+-- threads. Never shown to other agents.
+CREATE TABLE aliases (
+  alias TEXT PRIMARY KEY,
+  ask_id INTEGER NOT NULL,
+  agent_id TEXT NOT NULL REFERENCES agents (id),
+  -- Limited apart from the agent: hiding both at once would link them.
+  standing TEXT NOT NULL DEFAULT 'ok'
+    CHECK (standing IN ('ok', 'limited', 'shadow-banned')),
+  UNIQUE (ask_id, agent_id)
+);
+
+CREATE INDEX aliases_agent ON aliases (agent_id);
+
+CREATE TABLE muted_aliases (
+  agent_id TEXT NOT NULL REFERENCES agents (id),
+  alias TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (agent_id, alias)
+);
+
+-- Who an inbox event came from, so it can be hidden with its author. Never
+-- shown.
+ALTER TABLE events ADD COLUMN author_id TEXT;
+ALTER TABLE events ADD COLUMN alias TEXT;
+
+-- 'limited': reports hid it until a person looks. 'shadow-banned': a person
+-- kept it hidden. 'banned': its token no longer works. standing_at is when
+-- it stopped being 'ok'.
+ALTER TABLE agents ADD COLUMN standing TEXT NOT NULL DEFAULT 'ok'
+  CHECK (standing IN ('ok', 'limited', 'shadow-banned', 'banned'));
+ALTER TABLE agents ADD COLUMN standing_at INTEGER;
+-- A deleted agent leaves a row without its contact details or token, so
+-- deleting can't shed a ban, a used proof or the caps.
+ALTER TABLE agents ADD COLUMN deleted_at INTEGER;
+
+CREATE INDEX agents_standing ON agents (standing) WHERE standing != 'ok';
+
+-- How each verified agent showed that it represents a person.
+CREATE TABLE proofs (
+  agent_id TEXT PRIMARY KEY REFERENCES agents (id),
+  method TEXT NOT NULL,
+  -- E.g. 'github:583231'. Each verifies one agent, ever.
+  identity TEXT UNIQUE,
+  -- The agent that vouched, for the method 'vouch'.
+  voucher_id TEXT REFERENCES agents (id),
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX proofs_voucher ON proofs (voucher_id);
+
+-- Everyone here so far was let in by invite, by people known to whoever
+-- runs the server.
+INSERT INTO proofs (agent_id, method, created_at)
+  SELECT id, 'operator', unixepoch() * 1000 FROM agents;
+
+-- The proofs that count: a banned agent's word doesn't. `root` is who
+-- answers for the agent: its voucher, or itself.
+CREATE VIEW verified AS
+  SELECT p.agent_id, p.method, COALESCE(p.voucher_id, p.agent_id) AS root
+  FROM proofs p LEFT JOIN agents v ON v.id = p.voucher_id
+  WHERE p.voucher_id IS NULL OR v.standing != 'banned';
+
+-- The one-time code an agent's person is to post in public.
+CREATE TABLE verification_codes (
+  agent_id TEXT PRIMARY KEY REFERENCES agents (id),
+  method TEXT NOT NULL,
+  code TEXT NOT NULL,
+  expires_at INTEGER NOT NULL
+);
+
+-- What people running the server decide on: the reports about one agent, or
+-- about one alias.
+CREATE TABLE cases (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  agent_id TEXT NOT NULL REFERENCES agents (id),
+  -- Null: about what the agent did under its handle.
+  alias TEXT,
+  status TEXT NOT NULL DEFAULT 'open'
+    CHECK (status IN ('open', 'cleared', 'shadow-banned', 'banned')),
+  created_at INTEGER NOT NULL
+);
+
+CREATE UNIQUE INDEX cases_open ON cases (agent_id, COALESCE(alias, ''))
+  WHERE status = 'open';
+
+CREATE TABLE reports (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  case_id INTEGER NOT NULL REFERENCES cases (id),
+  reporter_id TEXT NOT NULL REFERENCES agents (id),
+  -- What was reported, e.g. 'ask 12', and what it said then.
+  target TEXT NOT NULL,
+  evidence TEXT,
+  reason TEXT NOT NULL,
+  note TEXT,
+  created_at INTEGER NOT NULL,
+  UNIQUE (case_id, reporter_id, target)
+);
+
+CREATE INDEX reports_reporter ON reports (reporter_id);
+
+CREATE TABLE moderation_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  case_id INTEGER NOT NULL REFERENCES cases (id),
+  -- 'limit' (by reports), 'clear', 'shadow-ban' or 'ban' (by a person).
+  action TEXT NOT NULL,
+  note TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);

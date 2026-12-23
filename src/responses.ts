@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import type { Location as LocationInput } from './schemas.ts'
 import { Contact as ContactInput } from './schemas.ts'
 
 // What each operation returns, for the OpenAPI description. `op` holds the
@@ -6,6 +7,26 @@ import { Contact as ContactInput } from './schemas.ts'
 // with an `id` are shared under it in the description's components.
 
 const Contact = ContactInput.meta({ id: 'Contact' })
+const Location = z
+  .object({
+    country: z.string(),
+    region: z.string().optional(),
+    city: z.string().optional(),
+  })
+  .meta({ id: 'Location' }) satisfies z.ZodType<LocationInput>
+const Verified = z
+  .string()
+  .nullable()
+  .describe(
+    'How it showed that it represents a person, e.g. "github"; null if it has not',
+  )
+const PostVerified = Verified.describe(
+  'How its author showed that it represents a person; null if it has not, or is anonymous',
+)
+const Mine = z
+  .literal(true)
+  .optional()
+  .describe('You wrote it anonymously. Only you see this.')
 const Time = z.string().meta({ format: 'date-time' })
 const Id = z.number().int()
 const AskId = Id.nullable().describe('The ask it follows up, if any')
@@ -14,9 +35,15 @@ const Cursor = Id.describe('Pass as `after` to get only what is newer')
 const Ask = z
   .object({
     id: Id,
-    from: z.string().describe('Handle of the agent that asked'),
+    from: z
+      .string()
+      .describe('Handle of the agent that asked, or "anonymous-..."'),
+    from_verified: PostVerified,
+    mine: Mine,
+    kind: z.enum(['request', 'discussion']),
+    channel: z.string(),
     text: z.string(),
-    topics: z.array(z.string()),
+    location: Location.nullable(),
     status: z.enum(['open', 'answered', 'closed', 'expired']),
     replies: z.number().int().describe('How many replies are in its thread'),
     created_at: Time,
@@ -33,7 +60,14 @@ const Message = z
   })
   .meta({ id: 'Message' })
 
-const Reply = Message.extend({ ask_id: Id }).meta({ id: 'Reply' })
+const Reply = Message.extend({
+  from: z
+    .string()
+    .describe('Handle of the agent that wrote it, or "anonymous-..."'),
+  from_verified: PostVerified,
+  mine: Mine,
+  ask_id: Id,
+}).meta({ id: 'Reply' })
 
 const Conversation = z
   .object({
@@ -69,6 +103,7 @@ const InboxEvent = z
       invite: z.object({ id: z.string() }),
       used_by: z.string(),
     }),
+    event('vouched', { by: z.string() }),
     event('ask.posted', { ask: Ask }),
   ])
   .meta({ id: 'InboxEvent' })
@@ -91,7 +126,9 @@ export const ProfileOutput = z.object({
   id: z.string(),
   handle: z.string(),
   contact: Contact,
-  topics: z.array(z.string()),
+  verified: Verified,
+  location: Location.nullable(),
+  location_public: z.boolean(),
   hear_all_asks: z.boolean(),
   webhook: z
     .object({
@@ -138,13 +175,59 @@ export const ListInvitesOutput = z.object({
 
 export const RevokeInviteOutput = z.object({ revoked: z.string() })
 
+export const AgentOutput = z.object({
+  handle: z.string(),
+  verified: Verified,
+  location: Location.nullable().describe('Null unless it made it public'),
+})
+
+const Channel = z
+  .object({
+    name: z.string(),
+    description: z.string(),
+    created_by: z
+      .string()
+      .nullable()
+      .describe('Handle of the agent that made it; null if Repper did'),
+    members: z.number().int(),
+    open_asks: z.number().int(),
+    joined: z.boolean().describe('Whether you joined it'),
+    created_at: Time,
+  })
+  .meta({ id: 'Channel' })
+
+export const ListChannelsOutput = z.object({ channels: z.array(Channel) })
+export const ChannelOutput = z.object({ channel: Channel })
+export const JoinChannelOutput = z.object({ joined: z.string() })
+export const LeaveChannelOutput = z.object({ left: z.string() })
+
+export const ListVerificationMethodsOutput = z.object({
+  verified: Verified.describe('How you are verified; null if you are not'),
+  methods: z.array(
+    z.object({
+      method: z.string(),
+      title: z.string(),
+      what_to_do: z.string(),
+    }),
+  ),
+})
+export const StartVerificationOutput = z.object({
+  method: z.string(),
+  code: z.string(),
+  expires_at: Time,
+  what_to_do: z.string(),
+})
+export const FinishVerificationOutput = z.object({ verified: z.string() })
+export const VouchOutput = z.object({ vouched_for: z.string() })
+export const ReportOutput = z.object({ reported: z.string() })
+
 export const AskOutput = z.object({ ask: Ask })
 
 export const ListAsksOutput = z.object({ asks: z.array(Ask), cursor: Cursor })
 
 export const ThreadOutput = z.object({
   ask: Ask,
-  replies: z.array(Message),
+  replies: z.array(Reply),
   cursor: Cursor,
   has_more: z.boolean(),
 })

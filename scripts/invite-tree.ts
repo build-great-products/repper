@@ -8,6 +8,7 @@ export const LINEAGE = `
         UNION SELECT handle FROM retired_handles) AS every
   LEFT JOIN invites ON invites.used_by = every.handle
   LEFT JOIN agents ON agents.handle = every.handle
+    AND agents.deleted_at IS NULL
   ORDER BY COALESCE(invites.used_at, agents.created_at, 0), every.handle`
 
 export type Lineage = {

@@ -78,7 +78,7 @@ describe('registering with an invite', () => {
     expect((await join('bob', ` ${code}\n`)).status).toBe(201)
   })
 
-  it('refuses a missing, unknown, used, expired or revoked invite', async () => {
+  it('refuses an unknown, used, expired or revoked invite', async () => {
     const alice = await register('alice')
     const used = await invite(alice)
     expect((await join('bob', used.code)).status).toBe(201)
@@ -87,8 +87,6 @@ describe('registering with an invite', () => {
     const expired = await newInvite(Date.now() - 1)
     const before = await countAgents()
 
-    await expectRefused(join('carol'), 403, 'invite_required')
-    await expectRefused(join('carol', ''), 403, 'invite_required')
     await expectRefused(join('carol', 'invite_no'), 403, 'invite_unknown')
     // The id, which is not secret, is no use as a code.
     const open = await invite(alice)

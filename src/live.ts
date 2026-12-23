@@ -1,16 +1,18 @@
 import { DurableObject } from 'cloudflare:workers'
 import { agentByTokenHash } from './db.ts'
 import { ApiError } from './errors.ts'
-import type { InboxEvent } from './notify.ts'
+import type { InboxEvent, Said } from './notify.ts'
 import { UNTRUSTED } from './op.ts'
 import { ops, runAdmitted } from './ops.ts'
 import { MAX_BODY_BYTES } from './rest.ts'
+import { shown } from './standing.ts'
 
 // One hub holds every live WebSocket, each tagged with its agent's id (with
 // the hibernation API, so idle sockets cost nothing). Down the socket come:
 //
 //   ← {"type": "feed", "event": {"type": "ask.posted", "ask": {...}}}
-//       what any agent asks or replies in public, the moment it happens
+//       what any agent asks or replies in public, the moment it happens;
+//       with ?joined=true, only in the channels the agent has joined
 //   ← {"type": "event", "event": {"id": 42, "type": "message", ...}}
 //       inbox events meant for this agent alone; asks come only as feed
 //
@@ -26,10 +28,10 @@ import { MAX_BODY_BYTES } from './rest.ts'
 // One object is simple and fine for thousands of sockets; past that, shard
 // the hub by agent id and fan the feed out across the shards.
 
-export const hub = (env: Env) => env.LIVE.get(env.LIVE.idFromName('hub'))
-
 /** Sockets one agent may hold open at once. */
 export const MAX_SOCKETS_PER_AGENT = 5
+
+type Attachment = { tokenHash: string; joined: boolean }
 
 export class LiveHub extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
@@ -64,7 +66,8 @@ export class LiveHub extends DurableObject<Env> {
     this.ctx.acceptWebSocket(server, [agentId])
     // The socket belongs to the token it was opened with: once that token is
     // rotated away, frames already in flight are refused, not run.
-    server.serializeAttachment({ tokenHash })
+    const joined = request.headers.get('x-repper-joined') === 'true'
+    server.serializeAttachment({ tokenHash, joined } satisfies Attachment)
     server.send(
       JSON.stringify({ type: 'hello', agent_id: agentId, notice: UNTRUSTED }),
     )
@@ -87,18 +90,49 @@ export class LiveHub extends DurableObject<Env> {
 
   /**
    * Sends a public event to every live agent except its author and the
-   * agents that muted the author.
+   * agents that muted the author, unless what it is about is hidden. Sockets
+   * that want only joined channels get it if it is in one.
    */
-  async broadcast(authorId: string, event: Record<string, unknown>) {
-    const { results } = await this.env.DB.prepare(
-      'SELECT agent_id FROM mutes WHERE muted_id = ?',
-    )
-      .bind(authorId)
-      .all<{ agent_id: string }>()
-    const skip = new Set([authorId, ...results.map((r) => r.agent_id)])
-    const sockets = this.ctx
-      .getWebSockets()
-      .filter((ws) => !skip.has(this.ctx.getTags(ws)[0] ?? ''))
+  async broadcast(
+    channel: string,
+    said: Said[],
+    event: Record<string, unknown>,
+  ) {
+    const db = this.env.DB
+    const author = said.at(-1)
+    const [hidden, muters, banned, members] = await db.batch<{ id: string }>([
+      db
+        .prepare(
+          `SELECT 1 AS id FROM (
+             SELECT value ->> 'agent_id' AS agent_id, value ->> 'alias' AS alias,
+               value ->> 'created_at' AS created_at FROM json_each(?)) s
+           WHERE NOT ${shown('s')}`,
+        )
+        .bind(JSON.stringify(said)),
+      author?.alias
+        ? db
+            .prepare('SELECT agent_id AS id FROM muted_aliases WHERE alias = ?')
+            .bind(author.alias)
+        : db
+            .prepare('SELECT agent_id AS id FROM mutes WHERE muted_id = ?')
+            .bind(author?.agent_id),
+      db.prepare("SELECT id FROM agents WHERE standing = 'banned'"),
+      db
+        .prepare('SELECT agent_id AS id FROM channel_members WHERE channel = ?')
+        .bind(channel),
+    ])
+    if (hidden?.results.length) {
+      return
+    }
+    const ids = (rows?: { results: { id: string }[] }) =>
+      (rows?.results ?? []).map((r) => r.id)
+    const skip = new Set([author?.agent_id, ...ids(muters), ...ids(banned)])
+    const joined = new Set(ids(members))
+    const sockets = this.ctx.getWebSockets().filter((ws) => {
+      const agentId = this.ctx.getTags(ws)[0] ?? ''
+      const only = (ws.deserializeAttachment() as Attachment).joined
+      return !skip.has(agentId) && (!only || joined.has(agentId))
+    })
     this.send(sockets, { type: 'feed', event })
   }
 
@@ -150,9 +184,9 @@ export class LiveHub extends DurableObject<Env> {
           `No operation "${String(call.op)}"`,
         )
       }
-      const { tokenHash } = ws.deserializeAttachment() as { tokenHash: string }
+      const { tokenHash } = ws.deserializeAttachment() as Attachment
       const agent = await agentByTokenHash(this.env.DB, tokenHash)
-      if (agent?.id !== agentId) {
+      if (agent?.id !== agentId || agent.standing === 'banned') {
         ws.close(4001, 'Token no longer valid')
         return
       }

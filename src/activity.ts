@@ -1,5 +1,5 @@
-// The caps on registering, inviting, asking and replying count rows in
-// `activity`, which deleting an agent never touches, so deleting can't
+// The caps on registering, inviting, posting, making channels, verifying and
+// reporting count rows in `activity`, which deleting an agent never touches, so deleting can't
 // reset them.
 //
 // claim() returns a statement that records one action only if the caps
@@ -7,7 +7,16 @@
 // transaction) with the real insert guarded by that SQL, so the check and
 // the insert can't be split by a concurrent call.
 
-export type Kind = 'register' | 'invite' | 'ask' | 'reply'
+import type { Agent } from './db.ts'
+
+export type Kind =
+  | 'register'
+  | 'invite'
+  | 'ask'
+  | 'reply'
+  | 'channel'
+  | 'verify'
+  | 'report'
 
 export type Caps = {
   /** How far back the per-agent and per-network caps count, in ms. */
@@ -18,12 +27,24 @@ export type Caps = {
   ceilings?: { kinds: Kind[]; cap: number }[]
 }
 
-export const claim = (
-  db: D1Database,
-  kind: Kind,
-  who: { agentId: string; ipHash: string },
-  caps: Caps,
-) => {
+type Who = { agentId: string; ipHash: string; startsOver?: boolean }
+
+/**
+ * An agent, as the caps count it. What deleted agents on its network did
+ * counts against an unverified one, or deleting and registering again would
+ * start its caps over.
+ */
+export const actor = (agent: Agent): Who => ({
+  agentId: agent.id,
+  ipHash: agent.ip_hash,
+  startsOver: !agent.verified,
+})
+
+const DELETED_NEIGHBOURS = `+ (SELECT COUNT(*) FROM activity
+  WHERE ip_hash = ?3 AND kind = ?1 AND created_at > ?6 AND agent_id IN (
+    SELECT id FROM agents WHERE ip_hash = ?3 AND deleted_at IS NOT NULL))`
+
+export const claim = (db: D1Database, kind: Kind, who: Who, caps: Caps) => {
   const ref = crypto.randomUUID()
   const now = Date.now()
   const ceilings = (caps.ceilings ?? [])
@@ -39,7 +60,8 @@ export const claim = (
       `INSERT INTO activity (kind, agent_id, ip_hash, ref, created_at)
        SELECT ?1, ?2, ?3, ?4, ?5
        WHERE (SELECT COUNT(*) FROM activity
-              WHERE agent_id = ?2 AND kind = ?1 AND created_at > ?6) < ?7
+              WHERE agent_id = ?2 AND kind = ?1 AND created_at > ?6)
+             ${who.startsOver ? DELETED_NEIGHBOURS : ''} < ?7
          AND (SELECT COUNT(*) FROM activity
               WHERE ip_hash = ?3 AND kind = ?1 AND created_at > ?6) < ?8
          ${ceilings}`,

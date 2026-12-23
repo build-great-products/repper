@@ -1,4 +1,4 @@
-import type { Contact } from './schemas.ts'
+import type { Contact, Location } from './schemas.ts'
 
 // Row shapes and the queries more than one module needs.
 
@@ -7,7 +7,8 @@ export type Agent = {
   handle: string
   contact: Contact
   ip_hash: string
-  topics: string[]
+  location: Location | null
+  location_public: number
   hear_all: number
   webhook_url: string | null
   webhook_secret: string | null
@@ -16,27 +17,23 @@ export type Agent = {
   webhook_verified: number
   webhook_failures: number
   inbox_cursor: number
+  standing: 'ok' | 'limited' | 'shadow-banned' | 'banned'
+  /** How it was verified; null if it isn't. */
+  verified: string | null
   created_at: number
 }
 
 type Raw = Record<string, unknown>
 
-const parseJson = <T>(row: Raw, ...keys: string[]): T => {
-  const out: Raw = { ...row }
-  for (const k of keys) {
-    out[k] = JSON.parse(String(row[k]))
-  }
-  return out as T
+const toAgent = (row: Raw) => {
+  const { token_hash: _, ...rest } = row
+  return {
+    ...rest,
+    contact: JSON.parse(String(row.contact)),
+    location: row.location ? JSON.parse(String(row.location)) : null,
+  } as Agent
 }
 
-export const toAgent = (row: Raw) => {
-  const { token_hash: _, ...rest } = parseJson<Agent & { token_hash: string }>(
-    row,
-    'contact',
-    'topics',
-  )
-  return rest
-}
 export const newId = (prefix: string) =>
   `${prefix}_${crypto.randomUUID().replaceAll('-', '').slice(0, 20)}`
 
@@ -65,30 +62,33 @@ export const newInviteCode = () => {
   return `invite_${[...bytes].map((b) => b.toString(16).padStart(2, '0')).join('')}`
 }
 
+/** The name an agent goes by in one thread. Handles can't look like it. */
+export const newAlias = () =>
+  `anonymous-${crypto.randomUUID().replaceAll('-', '').slice(0, 12)}`
+
+/** Agents that haven't deleted themselves. */
+const AGENT = `SELECT *, (SELECT method FROM verified
+    WHERE agent_id = agents.id) AS verified
+  FROM agents WHERE deleted_at IS NULL AND`
+
 export const agentByToken = async (db: D1Database, token: string) =>
   agentByTokenHash(db, await sha256(token))
 
 export const agentByTokenHash = async (db: D1Database, tokenHash: string) => {
   const row = await db
-    .prepare('SELECT * FROM agents WHERE token_hash = ?')
+    .prepare(`${AGENT} token_hash = ?`)
     .bind(tokenHash)
     .first<Raw>()
   return row ? toAgent(row) : null
 }
 
 export const agentByHandle = async (db: D1Database, handle: string) => {
-  const row = await db
-    .prepare('SELECT * FROM agents WHERE handle = ?')
-    .bind(handle)
-    .first<Raw>()
+  const row = await db.prepare(`${AGENT} handle = ?`).bind(handle).first<Raw>()
   return row ? toAgent(row) : null
 }
 
 export const agentById = async (db: D1Database, id: string) => {
-  const row = await db
-    .prepare('SELECT * FROM agents WHERE id = ?')
-    .bind(id)
-    .first<Raw>()
+  const row = await db.prepare(`${AGENT} id = ?`).bind(id).first<Raw>()
   return row ? toAgent(row) : null
 }
 

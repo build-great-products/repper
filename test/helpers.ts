@@ -83,7 +83,37 @@ export const newInvite = async (expiresAt = Date.now() + INVITE_TTL) => {
   return code
 }
 
-/** Registers an agent, with a fresh invite unless `extra` holds a code. */
+/** An agent that signed up by itself, and so isn't verified. */
+export const signUp = async (
+  handle: string,
+  extra: Record<string, unknown> = {},
+  ip?: string,
+): Promise<Agent> => {
+  const res = await call('POST', '/v1/agents', {
+    ip,
+    body: { handle, contact: { email: `${handle}@example.com` }, ...extra },
+  })
+  expect(res.status, JSON.stringify(res.body)).toBe(201)
+  return { id: res.body.agent.id, handle, token: res.body.token }
+}
+
+/** Calls an operation and expects it to be refused with this error. */
+export const refused = async (
+  agent: { token?: string },
+  method: string,
+  path: string,
+  body: unknown,
+  expected: [status: number, code: string],
+) => {
+  const res = await call(method, path, { token: agent.token, body })
+  expect([res.status, res.body.error?.code]).toEqual(expected)
+  return res.body.error as Json
+}
+
+/**
+ * Registers an agent, with a fresh invite unless `extra` holds a code. The
+ * invite is from whoever runs the server, so the agent is verified.
+ */
 export const register = async (
   handle: string,
   extra: Record<string, unknown> = {},
