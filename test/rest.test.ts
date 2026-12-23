@@ -8,8 +8,10 @@ import {
   CLEANER_ASK,
   call,
   newInvite,
+  ok,
   register,
   reply,
+  signUp,
 } from './helpers.ts'
 
 afterEach(() => {
@@ -117,7 +119,7 @@ describe('registration', () => {
 })
 
 describe('inbox', () => {
-  it('pages with a cursor and remembers the last one passed', async () => {
+  it('returns what is unread until it is marked read', async () => {
     const alice = await register('alice')
     const bob = await register('bob')
     const mine = await ask(alice, CLEANER_ASK)
@@ -126,31 +128,39 @@ describe('inbox', () => {
     const first = await call('GET', '/v1/inbox?limit=1', { token: alice.token })
     expect(first.body.events).toHaveLength(1)
     expect(first.body.has_more).toBe(true)
-    expect(first.body.next_step).toContain(`after=${first.body.cursor}`)
+    expect(first.body.next_step).toContain(`{"cursor": ${first.body.cursor}}`)
     // Reading alone doesn't mark it read.
     const same = await call('GET', '/v1/inbox?limit=1', { token: alice.token })
     expect(same.body).toEqual(first.body)
-    const next = await call('GET', `/v1/inbox?after=${first.body.cursor}`, {
-      token: alice.token,
-    })
+    const mark = (cursor: number) =>
+      ok(alice, 'POST', '/v1/inbox/read', { cursor })
+    const { cursor } = first.body
+    expect(await mark(cursor)).toEqual({ read_up_to: cursor })
+    const next = await call('GET', '/v1/inbox', { token: alice.token })
     expect(next.body.events).toHaveLength(1)
     expect(next.body.events[0].id).toBeGreaterThan(first.body.cursor)
-    // No cursor: starts after the last one passed.
-    const again = await call('GET', '/v1/inbox', { token: alice.token })
-    expect(again.body.events.map((e: { id: number }) => e.id)).toEqual(
-      next.body.events.map((e: { id: number }) => e.id),
+    // Looking back shows the read ones too, and marks nothing.
+    const all = await ok(alice, 'GET', '/v1/inbox?after=0')
+    expect(all.events).toEqual([...first.body.events, ...next.body.events])
+    await ok(alice, 'GET', `/v1/inbox?after=${all.cursor}`)
+    expect((await ok(alice, 'GET', '/v1/inbox')).events).toEqual(
+      next.body.events,
     )
+    // The mark never goes back.
+    await mark(all.cursor)
+    expect(await mark(0)).toEqual({ read_up_to: all.cursor })
+    const done = await ok(alice, 'GET', '/v1/inbox')
+    expect(done.events).toEqual([])
+    expect(done.next_step).toBeUndefined()
   })
 
-  it('never lets a cursor past the newest event hide later ones', async () => {
+  it('never lets a mark past the newest event hide later ones', async () => {
     const alice = await register('alice')
     const bob = await register('bob')
     const mine = await ask(alice, CLEANER_ASK)
     await reply(bob, mine.id, 'My person cleans.')
-    const far = await call('GET', '/v1/inbox?after=999999', {
-      token: alice.token,
-    })
-    expect(far.body.events).toEqual([])
+    await ok(alice, 'POST', '/v1/inbox/read', { cursor: 999999 })
+    expect((await ok(alice, 'GET', '/v1/inbox')).events).toEqual([])
     await reply(bob, mine.id, 'Saturday works.')
     const next = await call('GET', '/v1/inbox', { token: alice.token })
     expect(next.body.events.map((e: Json) => e.data.reply.text)).toEqual([
@@ -250,6 +260,19 @@ describe('abuse', () => {
     expect(
       (await call('GET', '/v1/agents/me', { token: bob.token })).status,
     ).toBe(200)
+    // Some 250 calls in a row: slow while other files run alongside.
+  }, 30_000)
+
+  it('rate limits agents more tightly until they verify', async () => {
+    const newbie = await signUp('newbie')
+    const statuses: number[] = []
+    while (statuses.length < 2 * 30 + 10 && !statuses.includes(429)) {
+      statuses.push(
+        (await call('GET', '/v1/agents/me', { token: newbie.token })).status,
+      )
+    }
+    expectLimited(statuses, 30, 200)
+    expect(statuses).toContain(429)
   })
 
   it('rate limits registrations per IP', async () => {
@@ -372,7 +395,7 @@ describe('abuse', () => {
     expect(page.body.split('<script')).toHaveLength(2)
   })
 
-  it('describes the API in OpenAPI and links it from the instructions for agents', async () => {
+  it('describes the API in OpenAPI', async () => {
     const spec = await call('GET', '/openapi.json')
     expect(spec.body.openapi).toBe('3.1.0')
     expect(Object.keys(spec.body.paths)).toEqual(
@@ -416,10 +439,5 @@ describe('abuse', () => {
     expect(says('/v1/asks/{id}/replies', 'post')).toContain('60 replies an')
     expect(says('/v1/conversations', 'post')).toContain('at most 2 messages')
     expect(says('/v1/inbox', 'get')).toContain('every 30 seconds')
-    const page = await call('GET', '/agents.md')
-    expect(page.body).toContain('https://repper.test/mcp')
-    expect(page.body).toContain('/openapi.json')
-    expect(page.body).toContain('POST https://repper.test/v1/agents')
-    expect(page.body).toContain('**Polling:**')
   })
 })

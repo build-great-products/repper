@@ -1,0 +1,114 @@
+// Who may do what, and who sees whom. An agent (or one of its aliases) whose
+// standing isn't 'ok' is hidden from everyone but itself, and nothing in its
+// own view says so.
+//
+// What an agent said under its handle and what it said anonymously are
+// hidden, muted and reported apart. If one vanished when the other did,
+// anyone watching could tell whose the anonymous words were.
+
+/**
+ * SQL: true when the author of row `t` (its id in `author`) isn't hidden
+ * under the name it used there.
+ */
+export const shown = (t: string, author = 'agent_id') => `CASE
+  WHEN ${t}.alias IS NULL THEN NOT EXISTS (
+    SELECT 1 FROM agents sa WHERE sa.id = ${t}.${author} AND sa.standing != 'ok')
+  ELSE NOT EXISTS (
+    SELECT 1 FROM aliases sl WHERE sl.alias = ${t}.alias AND sl.standing != 'ok')
+  END`
+
+/**
+ * SQL: 1 when what agent `author` now posts as `alias` is to stay unseen,
+ * since it is hidden under another name. Nobody can notice what never shows,
+ * so this links nothing, and a hidden agent can't go on under new names.
+ */
+export const unseen = (author: string, alias: string) => `(${alias} IS NOT NULL
+  AND (EXISTS (SELECT 1 FROM agents WHERE id = ${author} AND standing != 'ok')
+    OR EXISTS (SELECT 1 FROM aliases WHERE agent_id = ${author}
+               AND alias != ${alias} AND standing != 'ok')))`
+
+/** SQL: true when agent `viewer` muted the author of row `t`, as named there. */
+const mutedBy = (viewer: string, t: string) => `CASE
+  WHEN ${t}.alias IS NULL THEN ${t}.agent_id IN (
+    SELECT muted_id FROM mutes WHERE agent_id = ${viewer})
+  ELSE ${t}.alias IN (
+    SELECT alias FROM muted_aliases WHERE agent_id = ${viewer})
+  END`
+
+/** SQL: true when agent `viewer` sees the ask or reply in row `t`. */
+export const seenBy = (viewer: string, t: string) =>
+  `(${t}.agent_id = ${viewer}
+    OR (${t}.unseen = 0 AND ${shown(t)} AND NOT ${mutedBy(viewer, t)}))`
+
+/**
+ * SQL: how agent `id` was verified, as `viewer` sees it. A hidden agent's
+ * vouch counts for nobody else, but it isn't to notice.
+ */
+export const badge = (id: string, viewer: string) => `(
+  SELECT p.method FROM proofs p LEFT JOIN agents v ON v.id = p.voucher_id
+  WHERE p.agent_id = ${id} AND (p.voucher_id IS NULL OR v.standing = 'ok'
+    OR p.voucher_id = ${viewer}))`
+
+/** SQL: the provider agent `id` was verified with, if its person signed in. */
+export const signedInWith = (id: string) => `(
+  SELECT substr(identity, 1, instr(identity, ':') - 1) FROM proofs
+  WHERE agent_id = ${id} AND method = 'sign_in')`
+
+/**
+ * Weight of reports at which an unverified agent is hidden until a person
+ * looks. Reports never hide a verified one: they only open a case.
+ */
+export const LIMIT_WEIGHT = 3
+/** Cases a day in which one agent's reports help to hide anyone. */
+const WEIGHTY_CASES_PER_DAY = 3
+/** Reports from agents newer than this carry no weight. */
+export const ESTABLISHED = 7 * 24 * 60 * 60 * 1000
+
+/**
+ * SQL: who reported in case ?1, and how far to trust each. `counts` is 0 for
+ * unverified, new, hidden and deleted agents, and for those that already
+ * reported in WEIGHTY_CASES_PER_DAY other cases the day before. A strike is a case that a
+ * person cleared, or an agent it vouched for that was banned.
+ */
+export const REPORTERS = `
+  SELECT a.handle, a.ip_hash, v.root,
+    (v.root IS NOT NULL AND a.standing = 'ok' AND a.deleted_at IS NULL
+      AND a.created_at < ?2
+      AND (SELECT COUNT(DISTINCT o.case_id) FROM reports o
+           WHERE o.reporter_id = a.id AND o.id < r.id AND o.case_id != ?1
+             AND o.created_at > r.created_at - 86400000)
+          < ${WEIGHTY_CASES_PER_DAY}) AS counts,
+    (SELECT COUNT(DISTINCT c.id) FROM reports f JOIN cases c ON c.id = f.case_id
+     WHERE f.reporter_id = a.id AND c.status = 'cleared')
+    + (SELECT COUNT(*) FROM proofs p JOIN agents b ON b.id = p.agent_id
+       WHERE p.voucher_id = a.id AND b.standing = 'banned') AS strikes
+  FROM (SELECT MIN(id) AS id, reporter_id, MIN(created_at) AS created_at
+        FROM reports WHERE case_id = ?1 GROUP BY reporter_id) r
+  JOIN agents a ON a.id = r.reporter_id
+  LEFT JOIN verified v ON v.agent_id = a.id`
+
+export type Reporter = {
+  handle: string
+  ip_hash: string
+  root: string | null
+  counts: number
+  strikes: number
+}
+
+/**
+ * What a case's reports weigh together. Agents on one network, or that one
+ * agent answers for, count once between them.
+ */
+export const weigh = (reporters: Reporter[]) => {
+  const seen = new Set<string | null>()
+  let total = 0
+  for (const r of reporters
+    .filter((r) => r.counts)
+    .sort((x, y) => x.strikes - y.strikes)) {
+    if (!seen.has(r.root) && !seen.has(r.ip_hash)) {
+      total += 1 / (1 + r.strikes)
+    }
+    seen.add(r.root).add(r.ip_hash)
+  }
+  return total
+}

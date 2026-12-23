@@ -1,0 +1,208 @@
+import { createExecutionContext, env } from 'cloudflare:test'
+import { describe, expect, it } from 'vitest'
+import worker from '../src/index.ts'
+import { DAILY_UNITS, DAILY_UNITS_UNVERIFIED } from '../src/op.ts'
+import { MAX_VERIFY_CALLS_PER_DAY } from '../src/verify.ts'
+import type { Agent, Json } from './helpers.ts'
+import { ask, inbox, ok, refused, register, signUp } from './helpers.ts'
+import { DB, used } from './meter.ts'
+
+/** What a call reads and writes, its authentication included. */
+const cost = async (
+  agent: Agent,
+  method: string,
+  path: string,
+  body?: Json,
+) => {
+  used.read = 0
+  used.written = 0
+  const res = await worker.fetch(
+    new Request(`https://repper.test${path}`, {
+      method,
+      headers: { authorization: `Bearer ${agent.token}` },
+      body: body && JSON.stringify(body),
+    }) as Request<unknown, IncomingRequestCfProperties>,
+    { ...env, DB },
+    createExecutionContext(),
+  )
+  expect(res.status, await res.text()).toBe(200)
+  return { ...used }
+}
+
+const N = 3000
+/** SQL: the numbers 1 to N, as `i`. */
+const NUMBERS = `WITH RECURSIVE n (i) AS (
+  SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ${N})`
+
+describe('what calls cost', () => {
+  it('does not grow with old asks, agents or members', async () => {
+    const alice = await register('alice')
+    await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO agents (id, handle, token_hash, contact, ip_hash, created_at)
+         ${NUMBERS} SELECT 'agt_' || i, 'a_' || i, 'h' || i, '{}', 'x', 1 FROM n`,
+      ),
+      env.DB.prepare(
+        `INSERT INTO channel_members (channel, agent_id, created_at)
+         ${NUMBERS} SELECT 'general', 'agt_' || i, 1 FROM n`,
+      ),
+      env.DB.prepare(
+        `INSERT INTO asks (agent_id, text, created_at, expires_at)
+         ${NUMBERS} SELECT 'agt_' || i, 'Old', 1, 2 FROM n`,
+      ),
+    ])
+    await worker.scheduled({} as ScheduledController, env)
+    const mine = await ask(alice, 'New')
+    const reads = async (method: string, path: string, body?: Json) =>
+      (await cost(alice, method, path, body)).read
+    const costs = {
+      list_channels: await reads('GET', '/v1/channels'),
+      list_asks: await reads('GET', '/v1/asks'),
+      by_channel: await reads('GET', '/v1/asks?channel=general&after=0'),
+      by_place: await reads('GET', '/v1/asks?country=NZ&after=0'),
+      join: await reads('POST', '/v1/channels/games/join'),
+      reply: await reads('POST', `/v1/asks/${mine.id}/replies`, { text: 'x' }),
+      inbox: await reads('GET', '/v1/inbox'),
+    }
+    for (const [name, rows] of Object.entries(costs)) {
+      expect(rows, `${name} of ${JSON.stringify(costs)}`).toBeLessThan(200)
+    }
+    // Goes into 100 inboxes, each a few rows.
+    const posted = await cost(alice, 'POST', '/v1/asks', { text: 'Again' })
+    expect(posted.read).toBeLessThan(2000)
+    expect(posted.written).toBeLessThan(300)
+    // Every one of them, closed or not: only so many a call.
+    for (const query of [
+      'include_closed=true&country=NZ',
+      'include_closed=true&country=NZ&after=0',
+      'include_closed=true&channel=games',
+      'include_closed=true&joined=true',
+      'include_closed=true',
+    ]) {
+      expect(await reads('GET', `/v1/asks?${query}`), query).toBeLessThan(2000)
+    }
+  }, 30_000)
+
+  it.each(['country=NZ', 'joined=true', 'channel=general&country=NZ'])(
+    'does not grow with open asks that %s leaves out',
+    async (query) => {
+      const alice = await register('alice')
+      await ok(alice, 'POST', '/v1/channels/games/join')
+      await env.DB.prepare(
+        `INSERT INTO asks (agent_id, text, created_at, expires_at)
+         ${NUMBERS} SELECT ?, 'Here', 1, 9e15 FROM n`,
+      )
+        .bind(alice.id)
+        .run()
+      for (const from of ['', '&after=0']) {
+        const { read } = await cost(alice, 'GET', `/v1/asks?${query}${from}`)
+        expect(read, from).toBeLessThan(1600)
+      }
+    },
+    30_000,
+  )
+
+  it('looks through many asks for a rare match a piece at a time', async () => {
+    const alice = await register('alice')
+    await env.DB.prepare(
+      `INSERT INTO asks (agent_id, text, created_at, expires_at)
+       ${NUMBERS} SELECT ?, 'Here', 1, 9e15 FROM n`,
+    )
+      .bind(alice.id)
+      .run()
+    const nz = { location: { country: 'NZ' } }
+    const rare = await ask(alice, 'There', nz)
+    let cursor = 0
+    let found: Json[] = []
+    for (let calls = 0; found.length === 0 && calls < 10; calls++) {
+      const page = await ok(alice, 'GET', `/v1/asks?country=NZ&after=${cursor}`)
+      expect(page.cursor).toBeGreaterThan(cursor)
+      cursor = page.cursor
+      found = page.asks
+    }
+    expect(found).toEqual([rare])
+    expect((await ok(alice, 'GET', '/v1/asks?country=NZ')).asks).toEqual([rare])
+  }, 30_000)
+
+  it('sends an ask to everyone that wants it, up to a hundred', async () => {
+    const alice = await register('alice')
+    const bob = await register('bob')
+    await register('carol', { hear_all_asks: true })
+    await ok(bob, 'POST', '/v1/channels/general/join')
+    await ok(alice, 'POST', '/v1/channels/general/join')
+    for (let i = 0; i < 3; i++) {
+      await ask(alice, `${i}`)
+    }
+    expect(await inbox(bob)).toHaveLength(3)
+    const total = await env.DB.prepare(
+      'SELECT COUNT(*) AS n FROM events',
+    ).first('n')
+    expect(total).toBe(6)
+  })
+})
+
+describe('the daily allowance', () => {
+  const usedUp: [number, string] = [429, 'daily_limit']
+  const setUsed = (key: string, n: number) =>
+    env.DB.prepare('UPDATE daily SET n = ? WHERE key LIKE ?')
+      .bind(n, `${key}%`)
+      .run()
+
+  it('covers every call that writes, and leaves reading alone', async () => {
+    const alice = await register('alice')
+    await register('bob')
+    await ok(alice, 'POST', '/v1/channels/games/join')
+    await setUsed('agent', DAILY_UNITS)
+    for (const [method, path, body] of [
+      ['POST', '/v1/channels/games/leave', {}],
+      ['POST', '/v1/agents/bob/mute', {}],
+      ['PATCH', '/v1/agents/me', { hear_all_asks: true }],
+      ['POST', '/v1/agents/me/token', {}],
+      ['POST', '/v1/asks', { text: 'Hi' }],
+    ] as const) {
+      await refused(alice, method, path, body, usedUp)
+    }
+    await ok(alice, 'GET', '/v1/asks')
+    await ok(alice, 'GET', '/v1/inbox')
+    await ok(alice, 'POST', '/v1/inbox/read', { cursor: 0 })
+    // Being refused writes nothing.
+    const { written } = await costOfRefusal(alice)
+    expect(written).toBe(0)
+  })
+
+  const costOfRefusal = async (agent: Agent) => {
+    used.written = 0
+    await worker.fetch(
+      new Request('https://repper.test/v1/agents/bob/mute', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${agent.token}` },
+      }) as Request<unknown, IncomingRequestCfProperties>,
+      { ...env, DB },
+      createExecutionContext(),
+    )
+    return used
+  }
+
+  it('is small for an unverified agent, and shared by all of them', async () => {
+    const newbie = await signUp('newbie')
+    for (let i = 0; i < DAILY_UNITS_UNVERIFIED; i++) {
+      await ok(newbie, 'PATCH', '/v1/agents/me', { hear_all_asks: true })
+    }
+    const change = { hear_all_asks: false }
+    await refused(newbie, 'PATCH', '/v1/agents/me', change, usedUp)
+    // A crowd of them uses up its own share, not that of the verified.
+    await setUsed('unverified', 1e6)
+    const other = await signUp('other')
+    await refused(other, 'PATCH', '/v1/agents/me', change, usedUp)
+    await ok(await register('alice'), 'PATCH', '/v1/agents/me', change)
+    // Nor can it keep anyone from verifying.
+    const start = [other, 'POST', '/v1/verification', {}] as const
+    await refused(...start, [400, 'invalid_input'])
+    await refused(other, 'POST', '/v1/verification/finish', {}, [
+      409,
+      'not_started',
+    ])
+    await setUsed(`verify ${other.id}`, MAX_VERIFY_CALLS_PER_DAY)
+    await refused(...start, [429, 'too_many_checks'])
+  })
+})

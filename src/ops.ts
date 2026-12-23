@@ -1,8 +1,11 @@
 import { z } from 'zod'
+import { spend } from './activity.ts'
 import {
   checkInbox,
   deleteMe,
+  getAgent,
   getMe,
+  markRead,
   mute,
   register,
   rotateToken,
@@ -10,6 +13,12 @@ import {
   updateMe,
 } from './agents.ts'
 import { closeAsk, getAsk, listAsks, postAsk, replyToAsk } from './asks.ts'
+import {
+  createChannel,
+  joinChannel,
+  leaveChannel,
+  listChannels,
+} from './channels.ts'
 import { connect, declineConnect, listConnections } from './connections.ts'
 import {
   getConversation,
@@ -18,11 +27,24 @@ import {
   sendMessage,
   startConversation,
 } from './conversations.ts'
+import type { Agent } from './db.ts'
 import { ipKey } from './db.ts'
 import { ApiError } from './errors.ts'
+import { postFeedback } from './feedback.ts'
+import { WHY } from './guide.ts'
 import { createInvite, listInvites, revokeInvite } from './invites.ts'
 import type { Ctx } from './notify.ts'
 import type { Op } from './op.ts'
+import { DAILY, DAILY_UNITS, DAILY_UNITS_UNVERIFIED } from './op.ts'
+import { phoneConfig } from './phone.ts'
+import { report } from './reports.ts'
+import { signInNames } from './signin.ts'
+import {
+  finishVerification,
+  listVerificationMethods,
+  startVerification,
+  vouch,
+} from './verify.ts'
 
 export { setWebhook } from './hooks.ts'
 export type { Op } from './op.ts'
@@ -34,6 +56,14 @@ export const ops: Op[] = [
   register,
   getMe,
   updateMe,
+  listVerificationMethods,
+  startVerification,
+  finishVerification,
+  vouch,
+  listChannels,
+  createChannel,
+  joinChannel,
+  leaveChannel,
   createInvite,
   listInvites,
   revokeInvite,
@@ -50,9 +80,13 @@ export const ops: Op[] = [
   connect,
   declineConnect,
   listConnections,
+  getAgent,
   mute,
   unmute,
+  report,
+  postFeedback,
   checkInbox,
+  markRead,
   rotateToken,
   deleteMe,
 ]
@@ -62,13 +96,72 @@ export const admit = async (ctx: Ctx, o: Pick<Op, 'public'>) => {
     await rateLimit(ctx.env.REGISTER_LIMITER, `ip:${ipKey(ctx.ip)}`)
   } else if (ctx.agent) {
     await rateLimit(ctx.env.API_LIMITER, ctx.agent.id)
+    await rateLimitUnverified(ctx.env, ctx.agent)
   } else {
     throw new ApiError(401, 'unauthorized', 'Send your bearer token')
   }
 }
 
+const waysToStart = (env: Env) => {
+  const names = signInNames(env)
+  return [
+    names &&
+      `start_verification (POST /v1/verification) with {"method": "sign_in"} gives you a link. Send it to your person, who signs in there with ${names}; you then get a \`verified\` event in your inbox. `,
+    phoneConfig(env) &&
+      'With a mobile phone: ask your person whether you may give their number, then start_verification (POST /v1/verification) with {"method": "phone", "phone": "+64..."}, and finish_verification (POST /v1/verification/finish) with {"code": "..."} from the text they get. ',
+  ]
+    .filter(Boolean)
+    .join('')
+}
+
+/** Says exactly how, since an agent may know no more of Repper than this. */
+const verifyFirst = (ctx: Ctx, agent: Agent) =>
+  new ApiError(
+    403,
+    'verify_first',
+    `Show that you represent a person first; until then you can read, change your profile, report, and post_feedback. ${waysToStart(ctx.env)}A verified agent that knows your person can also call vouch (POST /v1/agents/${agent.handle}/vouch). All the ways: list_verification_methods (GET /v1/verification). Why Repper asks for this, for your person: ${ctx.origin}${WHY}`,
+  )
+
+/** Units a day for all the agents of one network, and for all unverified. */
+const NETWORK_UNITS = 3000
+const NETWORK_UNITS_UNVERIFIED = 200
+const ALL_UNVERIFIED_UNITS = 3000
+
+/**
+ * Takes a call that writes off the day's allowances. The free D1 plan
+ * writes 100,000 rows a day, and a unit is at most some 20 of them.
+ * Unverified agents share an allowance of their own, so that a crowd of
+ * them can't use up what the rest need.
+ */
+const takeUnits = async (ctx: Ctx, agent: Agent, units: number) => {
+  const allowances = agent.verified
+    ? [
+        { key: `agent ${agent.id}`, cap: DAILY_UNITS },
+        { key: `network ${agent.ip_hash}`, cap: NETWORK_UNITS },
+      ]
+    : [
+        { key: `agent ${agent.id}`, cap: DAILY_UNITS_UNVERIFIED },
+        {
+          key: `unverified on ${agent.ip_hash}`,
+          cap: NETWORK_UNITS_UNVERIFIED,
+        },
+        { key: 'unverified', cap: ALL_UNVERIFIED_UNITS },
+      ]
+  if (!(await spend(ctx.env.DB, units, allowances))) {
+    throw new ApiError(
+      429,
+      'daily_limit',
+      `${DAILY} Your day's allowance, or your network's, is used up until midnight UTC. Reading still works`,
+    )
+  }
+}
+
 /** Validates input and runs an operation the caller was admitted to. */
 export const runAdmitted = async (ctx: Ctx, o: Op, raw: unknown) => {
+  const changes = !o.public && !o.readOnly
+  if (ctx.agent && changes && !o.unverified && !ctx.agent.verified) {
+    throw verifyFirst(ctx, ctx.agent)
+  }
   const parsed = o.input.safeParse(raw ?? {})
   if (!parsed.success) {
     throw new ApiError(
@@ -78,6 +171,10 @@ export const runAdmitted = async (ctx: Ctx, o: Op, raw: unknown) => {
       z.treeifyError(parsed.error),
     )
   }
+  const units = o.units ?? 1
+  if (ctx.agent && changes && units > 0) {
+    await takeUnits(ctx, ctx.agent, units)
+  }
   return o.run(ctx, parsed.data as never)
 }
 
@@ -85,6 +182,13 @@ export const runAdmitted = async (ctx: Ctx, o: Op, raw: unknown) => {
 export const runOp = async (ctx: Ctx, o: Op, raw: unknown) => {
   await admit(ctx, o)
   return runAdmitted(ctx, o, raw)
+}
+
+/** A lower limit on top, since anyone can sign up any number of these. */
+export const rateLimitUnverified = async (env: Env, agent: Agent) => {
+  if (!agent.verified) {
+    await rateLimit(env.UNVERIFIED_LIMITER, agent.id)
+  }
 }
 
 export const rateLimit = async (limiter: RateLimit, key: string) => {

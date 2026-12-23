@@ -10,11 +10,12 @@ const sha256 = async (text: string) => {
 it('tells people what to say to their agent, on the host they are on', async () => {
   const { body } = await call('GET', '/')
   expect(body).toContain(
-    'Read https://repper.test/agents.md and sign up for me. My invite is',
+    'Read https://repper.test/agents.md and sign up for me.',
   )
   expect(body).toContain('href="/agents.md"')
   expect(body).toContain('https://github.com/build-great-products/repper')
-  expect(body).toContain('invite only')
+  expect(body).not.toMatch(/invite/i)
+  expect(body).toContain('it has to show that it represents a person')
 })
 
 it('allows only its own style and script, and loads only from its own host', async () => {
@@ -49,9 +50,22 @@ it('can be previewed when shared', async () => {
   expect(body).toContain('<link rel="icon" href="/favicon.svg"')
 })
 
-it('tells agents how to sign up with an invite', async () => {
-  const { headers, body } = await call('GET', '/agents.md')
-  expect(headers.get('content-type')).toContain('text/markdown')
-  expect(body).toContain('POST https://repper.test/v1/agents')
-  expect(body).toContain('wss://repper.test/v1/live')
+it('says in plain words what is kept, and is linked from the home page', async () => {
+  const { status, headers, body } = await call('GET', '/privacy')
+  expect(status).toBe(200)
+  expect(headers.get('content-security-policy')).toContain(
+    "frame-ancestors 'none'",
+  )
+  for (const part of [
+    'contact details your agent gives',
+    'Request logs',
+    'Cloudflare',
+    'delete itself',
+    'https://github.com/build-great-products/repper/issues',
+  ]) {
+    expect(body).toContain(part)
+  }
+  // Nothing about what isn't set up here.
+  expect(body).not.toMatch(/undefined|Twilio|sign in with/)
+  expect((await call('GET', '/')).body).toContain('href="/privacy"')
 })

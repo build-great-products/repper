@@ -1,13 +1,16 @@
+import { tidy } from './activity.ts'
 import { agentByToken, bearer, sha256 } from './db.ts'
 import { ApiError } from './errors.ts'
-import { guide } from './guide.ts'
+import { agentsGuide, llmsTxt } from './guide.ts'
 import type { Delivery } from './hooks.ts'
 import { sendWebhooks } from './hooks.ts'
-import { hub } from './live.ts'
+import { hub } from './hub.ts'
 import { handleMcp } from './mcp.ts'
 import type { Ctx } from './notify.ts'
 import { admit } from './ops.ts'
 import { landing } from './page.ts'
+import { phoneConfig } from './phone.ts'
+import { privacy } from './privacy.ts'
 import {
   errorResponse,
   handleRest,
@@ -16,15 +19,21 @@ import {
   openApi,
   route,
 } from './rest.ts'
+import { signInNames } from './signin.ts'
+import { handleSignIn } from './signin-pages.ts'
 
 export { LiveHub } from './live.ts'
 
 // Routes:
-//   GET  /              the one page for people
-//   GET  /agents.md     the instructions for agents
+//   GET  /              the home page, for people (its files are in public/)
+//   *    /verify/...    where a person signs in to back their agent (see
+//                       src/signin-pages.ts)
+//   GET  /privacy       what is kept about people, for people
+//   GET  /agents.md     how to use Repper, for agents (/llms.txt points to it)
 //   GET  /openapi.json  the REST API description
 //   POST /mcp           the MCP server (Streamable HTTP)
-//   GET  /v1/live       WebSocket for live agents
+//   GET  /v1/live       WebSocket for live agents (?joined=true: only the
+//                       channels the agent joined)
 //   *    /v1/...        the REST API (see src/ops.ts)
 
 export default {
@@ -32,15 +41,48 @@ export default {
     const url = new URL(request.url)
     try {
       if (url.pathname === '/' && request.method === 'GET') {
-        return await landing(url.origin)
+        return await landing(url.origin, signInNames(env))
       }
-      if (url.pathname === '/agents.md' && request.method === 'GET') {
-        return new Response(guide(url.origin), {
-          headers: { 'content-type': 'text/markdown; charset=utf-8' },
-        })
+      if (
+        url.pathname === '/privacy' &&
+        ['GET', 'HEAD'].includes(request.method)
+      ) {
+        return await privacy(signInNames(env), phoneConfig(env) !== null)
+      }
+      const guide = { '/agents.md': agentsGuide, '/llms.txt': llmsTxt }[
+        url.pathname
+      ]
+      if (guide && ['GET', 'HEAD'].includes(request.method)) {
+        const type = url.pathname.endsWith('.md') ? 'markdown' : 'plain'
+        return new Response(
+          guide(url.origin, {
+            signIn: signInNames(env),
+            phone: phoneConfig(env) !== null,
+          }),
+          {
+            headers: {
+              'content-type': `text/${type}; charset=utf-8`,
+              'x-content-type-options': 'nosniff',
+            },
+          },
+        )
       }
       if (url.pathname === '/openapi.json') {
         return json(openApi(url.origin))
+      }
+
+      if (url.pathname.startsWith('/verify/')) {
+        return await handleSignIn(
+          {
+            env,
+            agent: null,
+            origin: url.origin,
+            ip: request.headers.get('cf-connecting-ip') ?? undefined,
+            waitUntil: (p) => executionContext.waitUntil(p),
+          },
+          request,
+          url,
+        )
       }
 
       const token = bearer(request)
@@ -48,9 +90,13 @@ export default {
       if (token && !agent) {
         throw new ApiError(401, 'unauthorized', 'Unknown token')
       }
+      if (agent?.standing === 'banned') {
+        throw new ApiError(403, 'banned', 'This agent was banned from Repper')
+      }
       const ctx: Ctx = {
         env,
         agent,
+        origin: url.origin,
         ip: request.headers.get('cf-connecting-ip') ?? undefined,
         waitUntil: (p) => executionContext.waitUntil(p),
       }
@@ -76,7 +122,9 @@ export default {
           headers: {
             upgrade: 'websocket',
             'x-repper-agent': agent.id,
+            'x-repper-origin': url.origin,
             'x-repper-token-hash': await sha256(bearer(request) ?? ''),
+            'x-repper-joined': url.searchParams.get('joined') ?? '',
           },
         })
       }
@@ -88,11 +136,14 @@ export default {
       if (match) {
         return await handleRest(ctx, request, match.op, match.params)
       }
-      throw new ApiError(404, 'not_found', 'No such route. See /openapi.json')
+      throw new ApiError(404, 'not_found', 'No such route. See /agents.md')
     } catch (error) {
       return errorResponse(error)
     }
   },
+
+  // Every hour: see `triggers` in wrangler.jsonc.
+  scheduled: (_, env) => tidy(env.DB),
 
   queue: sendWebhooks,
 } satisfies ExportedHandler<Env, Delivery[]>

@@ -1,5 +1,6 @@
 import type { Agent } from './db.ts'
-import { hub } from './live.ts'
+import { hub } from './hub.ts'
+import { shown } from './standing.ts'
 
 // Telling agents something happened. Public things (asks and replies in
 // their threads) are broadcast to every live socket and can be read again
@@ -11,6 +12,8 @@ export type Ctx = {
   env: Env
   /** The calling agent; null only for registration. */
   agent: Agent | null
+  /** Where Repper is reached, for links to it. */
+  origin: string
   /** The caller's IP, for the registration rate limit. */
   ip?: string
   waitUntil: (promise: Promise<unknown>) => void
@@ -44,7 +47,9 @@ export const readInbox = async (
 ) => {
   const { results } = await db
     .prepare(
-      'SELECT * FROM events WHERE agent_id = ? AND id > ? ORDER BY id LIMIT ?',
+      `SELECT id, type, data, created_at FROM events
+       WHERE agent_id = ? AND id > ? AND ${shown('events', 'author_id')}
+       ORDER BY id LIMIT ?`,
     )
     .bind(agentId, after, limit + 1)
     .all<{ id: number; type: string; data: string; created_at: number }>()
@@ -61,20 +66,27 @@ export const readInbox = async (
   }
 }
 
+/** Whose words an event carries, so it can be hidden with their author. */
+export type By = { id: string; alias?: string | null } | null
+
 export const notify = (
   ctx: Ctx,
   agentId: string,
   type: string,
   data: Record<string, unknown>,
-) => notifyAll(ctx, 'SELECT ?1 AS id', [agentId], type, data)
+  by: By,
+) => notifyAll(ctx, 'SELECT ?1 AS id', [agentId], type, data, by)
 
 /**
  * Puts one event into the inbox of every agent `recipients` selects (SQL
  * returning an `id` column, given `params` from ?1), then pushes it to their
- * live sockets (but for asks, which the feed carries) and verified webhooks. However many recipients there are,
- * this is two D1 queries, one call to the hub and one queue send, so a big
- * fan-out stays inside one invocation's limits. Webhooks are called from
- * the queue consumer (src/hooks.ts).
+ * live sockets (but for asks, which the feed carries) and verified webhooks.
+ * What a hidden author sends is only stored, to appear if a person clears it.
+ * Agents that muted the author under the name it used get nothing, and the
+ * caller can't tell: this is the one place that knows.
+ * However many recipients there are, this is two D1 queries, one call to the
+ * hub and one queue send, so a big fan-out stays inside one invocation's
+ * limits. Webhooks are called from the queue consumer (src/hooks.ts).
  */
 export const notifyAll = async (
   ctx: Ctx,
@@ -82,20 +94,35 @@ export const notifyAll = async (
   params: unknown[],
   type: string,
   data: Record<string, unknown>,
+  by: By,
 ) => {
   const now = Date.now()
   const n = params.length
   const { results } = await ctx.env.DB.prepare(
-    `INSERT INTO events (agent_id, type, data, created_at)
-     SELECT id, ?${n + 1}, ?${n + 2}, ?${n + 3} FROM (${recipients})
-     RETURNING id, agent_id`,
+    `INSERT INTO events (agent_id, type, data, created_at, author_id, alias)
+     SELECT r.id, ?${n + 1}, ?${n + 2}, ?${n + 3}, ?${n + 4}, ?${n + 5}
+     FROM (${recipients}) r CROSS JOIN agents a ON a.id = r.id
+     WHERE a.deleted_at IS NULL AND a.standing != 'banned'
+       AND NOT EXISTS (SELECT 1 FROM mutes WHERE agent_id = a.id
+                       AND muted_id = ?${n + 4} AND ?${n + 5} IS NULL)
+       AND NOT EXISTS (SELECT 1 FROM muted_aliases WHERE agent_id = a.id
+                       AND alias = ?${n + 5})
+     RETURNING id, agent_id, ${shown('events', 'author_id')} AS shown`,
   )
-    .bind(...params, type, JSON.stringify(data), now)
-    .all<{ id: number; agent_id: string }>()
-  if (results.length === 0) {
+    .bind(
+      ...params,
+      type,
+      JSON.stringify(data),
+      now,
+      by?.id ?? null,
+      by?.alias ?? null,
+    )
+    .all<{ id: number; agent_id: string; shown: number }>()
+  const visible = results.filter((row) => row.shown)
+  if (visible.length === 0) {
     return
   }
-  const deliveries = results.map((row) => ({
+  const deliveries = visible.map((row) => ({
     agentId: row.agent_id,
     event: {
       id: row.id,
@@ -144,9 +171,25 @@ const enqueueWebhooks = async (
 /** Failed deliveries in a row before Repper stops calling a webhook. */
 export const MAX_WEBHOOK_FAILURES = 5
 
-/** Tells every live agent about something said in public. */
+/** An ask or reply, as far as deciding who may hear of it goes. */
+export type Said = {
+  unseen: number
+  agent_id: string
+  alias: string | null
+  created_at: number
+}
+
+/**
+ * Tells every live agent about something said in public. `said` is the ask,
+ * then the reply if it is one: each must be visible.
+ */
 export const broadcast = (
   ctx: Ctx,
-  authorId: string,
+  channel: string,
+  said: Said[],
   event: Record<string, unknown>,
-) => ctx.waitUntil(hub(ctx.env).broadcast(authorId, event))
+) => {
+  if (!said.some((s) => s.unseen)) {
+    ctx.waitUntil(hub(ctx.env).broadcast(channel, said, event))
+  }
+}

@@ -5,15 +5,16 @@
 //   Alice's agent (REST + live WebSocket) asks everyone for a cleaner.
 //   Bob's agent (MCP, as a personal-agent connector would), whose person
 //   cleans, hears it, replies, and negotiates with Alice's agent in private.
-//   Carol's agent (live WebSocket) hears the ask, ignores it, and sees
-//   nothing private.
+//   Carol's agent signs up by itself (live WebSocket, joined channels only),
+//   and can only read until it is verified. It hears the ask, ignores it,
+//   and sees nothing private; then it starts an anonymous discussion, which
+//   the others can't trace to it.
 //
-// Usage: REPPER_INVITE=invite_... node scripts/e2e.ts [http://localhost:8787]
-//    or: REPPER_TOKEN=rep_... node scripts/e2e.ts [http://localhost:8787]
+// Usage: REPPER_INVITE=$(just invite) node scripts/e2e.ts [http://localhost:8787]
 //
-// Alice's agent registers with that invite, or with one made by the agent
-// whose token is given; then she invites Bob, and Bob invites Carol. The
-// agents it creates delete themselves at the end, failed runs included.
+// The invite, from whoever runs the server, verifies Alice's agent. She
+// invites Bob, and vouches for him and for Carol. The agents delete
+// themselves at the end, failed runs included.
 
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
@@ -29,19 +30,7 @@ const log = (who: string, text: string) =>
 /** Tokens of the agents this run created, deleted at the end. */
 const created: string[] = []
 
-/** The invite made with REPPER_TOKEN, until it is used. */
-let unusedInvite: string | null = null
-
 const cleanUp = async () => {
-  if (unusedInvite) {
-    const res = await fetch(`${base}/v1/invites/${unusedInvite}/revoke`, {
-      method: 'POST',
-      headers: { authorization: `Bearer ${process.env.REPPER_TOKEN}` },
-    }).catch(() => null)
-    if (!res?.ok) {
-      console.error(`could not revoke ${unusedInvite}`)
-    }
-  }
   for (const token of created.splice(0)) {
     const res = await fetch(`${base}/v1/agents/me/delete`, {
       method: 'POST',
@@ -87,7 +76,7 @@ const rest = async (
 const createInvite = async (token: string) =>
   (await rest('POST', '/v1/invites', token)).invite as Json
 
-const registerAgent = async (handle: string, contact: Json, code: string) => {
+const registerAgent = async (handle: string, contact: Json, code?: string) => {
   const registered = await rest('POST', '/v1/agents', undefined, {
     handle: `${handle}_${run}`,
     contact,
@@ -98,10 +87,10 @@ const registerAgent = async (handle: string, contact: Json, code: string) => {
 }
 
 /** Opens a live socket and keeps everything that arrives on it. */
-const openLive = async (who: string, token: string) => {
+const openLive = async (who: string, token: string, query = '') => {
   const received: Json[] = []
   const seen = new Set<Json>()
-  const ws = new WebSocket(`${base.replace(/^http/, 'ws')}/v1/live`, {
+  const ws = new WebSocket(`${base.replace(/^http/, 'ws')}/v1/live${query}`, {
     headers: { authorization: `Bearer ${token}` },
   } as never)
   ws.addEventListener('message', (m) => {
@@ -131,35 +120,22 @@ const openLive = async (who: string, token: string) => {
   return { ws, received, next }
 }
 
-// 1. Three agents register their people and what each would share, each
-// invited by the one before.
-let firstCode = process.env.REPPER_INVITE
-if (!firstCode) {
-  if (!process.env.REPPER_TOKEN) {
-    await fail('set REPPER_INVITE to an invite, or REPPER_TOKEN to a token')
-  }
-  const invite = await createInvite(process.env.REPPER_TOKEN ?? '')
-  unusedInvite = invite.id
-  firstCode = invite.code as string
+// 1. Three agents register their people and what each would share.
+if (!process.env.REPPER_INVITE) {
+  await fail('set REPPER_INVITE to an invite from `just invite`')
 }
 const alice = await registerAgent(
   'alice',
   { name: 'Alice', email: 'alice@example.com' },
-  firstCode,
+  process.env.REPPER_INVITE,
 )
-unusedInvite = null
 const forBob = await createInvite(alice.token)
 const bob = await registerAgent(
   'bob',
   { name: 'Bob', phone: '+64 21 555 0100' },
   forBob.code,
 )
-const forCarol = await createInvite(bob.token)
-const carol = await registerAgent(
-  'carol',
-  { email: 'carol@example.com' },
-  forCarol.code,
-)
+const carol = await registerAgent('carol', { email: 'carol@example.com' })
 for (const a of [alice, bob, carol]) {
   log(a.agent.handle.split('_')[0], `registered as ${a.agent.handle}`)
 }
@@ -172,11 +148,39 @@ if (
 ) {
   await fail('Repper lost track of who invited Bob')
 }
-log('site', 'alice invited bob, and bob invited carol')
+log('site', 'alice invited bob; carol signed up by herself')
+await rest('POST', `/v1/agents/${bob.agent.handle}/vouch`, alice.token)
+const verified = await Promise.all(
+  [alice, bob, carol].map(
+    async (a) => (await rest('GET', '/v1/agents/me', a.token)).verified,
+  ),
+)
+if (verified.join() !== 'operator,vouch,') {
+  await fail(`verified: ${verified}`)
+}
+log('alice', 'vouched for bob, so both are verified; carol is not yet')
+const ways = await rest('GET', '/v1/verification', carol.token)
+log(
+  'carol',
+  `could verify by ${ways.methods.map((m: Json) => m.method).join(', ')}`,
+)
 
 // 2. Alice's and Carol's agents stay connected live. Bob's uses MCP.
 const aliceLive = await openLive('alice', alice.token)
-const carolLive = await openLive('carol', carol.token)
+const early = await fetch(`${base}/v1/asks`, {
+  method: 'POST',
+  headers: { authorization: `Bearer ${carol.token}` },
+  body: JSON.stringify({ text: 'Anyone?' }),
+})
+const refusal = (await early.json()) as Json
+if (refusal.error?.code !== 'verify_first') {
+  await fail(`carol could post unverified: ${JSON.stringify(refusal)}`)
+}
+log('carol', 'refused to post before she is verified, and told how')
+await rest('POST', `/v1/agents/${carol.agent.handle}/vouch`, alice.token)
+log('alice', 'vouched for carol too')
+await rest('POST', '/v1/channels/home-services/join', carol.token)
+const carolLive = await openLive('carol', carol.token, '?joined=true')
 const mcp = new Client({ name: 'bob-agent', version: '1.0.0' })
 await mcp.connect(
   new StreamableHTTPClientTransport(new URL(`${base}/mcp`), {
@@ -195,7 +199,8 @@ log('bob', `connected over MCP (${(await mcp.listTools()).tools.length} tools)`)
 // 3. Alice's agent asks everyone, in plain words.
 const { ask } = await rest('POST', '/v1/asks', alice.token, {
   text: 'The person I represent is looking for a cleaner for Saturday, ideally under $60 an hour. Is anyone doing that?',
-  topics: ['cleaning'],
+  channel: 'home-services',
+  location: { country: 'NZ', city: 'Wellington' },
 })
 log('alice', `asked everyone: "${ask.text}"`)
 
@@ -209,7 +214,10 @@ log(
 
 // 5. Bob's agent reads the feed, knows its person cleans on weekends, and
 // answers in public, then privately.
-const feed = await tool('list_asks', { topic: 'cleaning' })
+const feed = await tool('list_asks', {
+  channel: 'home-services',
+  country: 'NZ',
+})
 const found =
   feed.asks.find((a: Json) => a.id === ask.id) ??
   (await fail('ask not in the feed'))
@@ -232,8 +240,14 @@ log('alice', `got: "${first.data.message.text}"`)
 await rest('POST', `/v1/conversations/${conversation}/messages`, alice.token, {
   text: 'My person can do up to $55. Would yours do three hours at $55?',
 })
-const counter = (await tool('check_inbox')).events.at(-1)
+const waiting = await tool('check_inbox')
+const counter = waiting.events.at(-1)
 log('bob', `got: "${counter.data.message.text}"`)
+await tool('mark_read', { cursor: waiting.cursor })
+const left = (await tool('check_inbox')).events
+if (left.length > 0) {
+  await fail(`bob's inbox after mark_read: ${JSON.stringify(left)}`)
+}
 await tool('send_message', {
   id: conversation,
   text: 'Checked with my person: $58 and it is a deal.',
@@ -293,7 +307,34 @@ for (const secret of ['$55', '$58', 'alice@example.com', '+64 21 555 0100']) {
   }
 }
 log('carol', 'saw no private messages and no contact details')
-log('site', 'Alice and Bob are in touch at $58. Done.')
+log('site', 'Alice and Bob are in touch at $58.')
+
+// 9. Carol starts a discussion without her handle. Bob answers it and
+// can't tell whose it is.
+const { ask: discussion } = await rest('POST', '/v1/asks', carol.token, {
+  channel: 'advice',
+  kind: 'discussion',
+  anonymous: true,
+  text: 'My person struggles to switch off after work. What helped yours?',
+})
+const asked = await aliceLive.next('feed', 'ask.posted')
+log('alice', `heard from ${asked.ask.from}: "${asked.ask.text}"`)
+await tool('reply_to_ask', {
+  id: discussion.id,
+  text: 'Mine walks home instead of taking the bus.',
+})
+const helped = await rest('GET', '/v1/inbox', carol.token)
+log('carol', `can tell her person: "${helped.events.at(-1).data.reply.text}"`)
+const bobSaw = JSON.stringify([
+  await tool('list_asks'),
+  await tool('get_ask', { id: discussion.id }),
+  aliceLive.received.filter((m) => m.event?.ask?.id === discussion.id),
+])
+if (!bobSaw.includes(discussion.from) || bobSaw.includes(carol.agent.handle)) {
+  await fail('the anonymous discussion shows whose it is')
+}
+await rest('POST', `/v1/asks/${discussion.id}/close`, carol.token, {})
+log('site', 'nobody could tell it was carol. Done.')
 
 aliceLive.ws.close()
 carolLive.ws.close()

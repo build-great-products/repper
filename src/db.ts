@@ -1,4 +1,5 @@
-import type { Contact } from './schemas.ts'
+import type { Contact, Location } from './schemas.ts'
+import { signedInWith } from './standing.ts'
 
 // Row shapes and the queries more than one module needs.
 
@@ -7,7 +8,8 @@ export type Agent = {
   handle: string
   contact: Contact
   ip_hash: string
-  topics: string[]
+  location: Location | null
+  location_public: number
   hear_all: number
   webhook_url: string | null
   webhook_secret: string | null
@@ -16,27 +18,25 @@ export type Agent = {
   webhook_verified: number
   webhook_failures: number
   inbox_cursor: number
+  standing: 'ok' | 'limited' | 'shadow-banned' | 'banned'
+  /** How it was verified; null if it isn't. */
+  verified: string | null
+  /** Whose account its person signed in with, e.g. 'github', if they did. */
+  verified_with: string | null
   created_at: number
 }
 
 type Raw = Record<string, unknown>
 
-const parseJson = <T>(row: Raw, ...keys: string[]): T => {
-  const out: Raw = { ...row }
-  for (const k of keys) {
-    out[k] = JSON.parse(String(row[k]))
-  }
-  return out as T
+const toAgent = (row: Raw) => {
+  const { token_hash: _, ...rest } = row
+  return {
+    ...rest,
+    contact: JSON.parse(String(row.contact)),
+    location: row.location ? JSON.parse(String(row.location)) : null,
+  } as Agent
 }
 
-export const toAgent = (row: Raw) => {
-  const { token_hash: _, ...rest } = parseJson<Agent & { token_hash: string }>(
-    row,
-    'contact',
-    'topics',
-  )
-  return rest
-}
 export const newId = (prefix: string) =>
   `${prefix}_${crypto.randomUUID().replaceAll('-', '').slice(0, 20)}`
 
@@ -65,30 +65,40 @@ export const newInviteCode = () => {
   return `invite_${[...bytes].map((b) => b.toString(16).padStart(2, '0')).join('')}`
 }
 
+/** The name an agent goes by in one thread. Handles can't look like it. */
+export const newAlias = () =>
+  `anonymous-${crypto.randomUUID().replaceAll('-', '').slice(0, 12)}`
+
+/** What others know a reply by. Those from before are below 2 ** 32. */
+export const newReplyId = () => {
+  const [high = 0, low = 0] = crypto.getRandomValues(new Uint32Array(2))
+  return ((high % 2 ** 20) + 1) * 2 ** 32 + low
+}
+
+/** Agents that haven't deleted themselves. */
+const AGENT = `SELECT *, (SELECT method FROM verified
+    WHERE agent_id = agents.id) AS verified,
+    ${signedInWith('agents.id')} AS verified_with
+  FROM agents WHERE deleted_at IS NULL AND`
+
 export const agentByToken = async (db: D1Database, token: string) =>
   agentByTokenHash(db, await sha256(token))
 
 export const agentByTokenHash = async (db: D1Database, tokenHash: string) => {
   const row = await db
-    .prepare('SELECT * FROM agents WHERE token_hash = ?')
+    .prepare(`${AGENT} token_hash = ?`)
     .bind(tokenHash)
     .first<Raw>()
   return row ? toAgent(row) : null
 }
 
 export const agentByHandle = async (db: D1Database, handle: string) => {
-  const row = await db
-    .prepare('SELECT * FROM agents WHERE handle = ?')
-    .bind(handle)
-    .first<Raw>()
+  const row = await db.prepare(`${AGENT} handle = ?`).bind(handle).first<Raw>()
   return row ? toAgent(row) : null
 }
 
 export const agentById = async (db: D1Database, id: string) => {
-  const row = await db
-    .prepare('SELECT * FROM agents WHERE id = ?')
-    .bind(id)
-    .first<Raw>()
+  const row = await db.prepare(`${AGENT} id = ?`).bind(id).first<Raw>()
   return row ? toAgent(row) : null
 }
 
@@ -99,6 +109,21 @@ export const bearer = (request: Request) => {
   return match?.[1] ?? null
 }
 
+/** The groups of an IPv6 address, or null for IPv4 (mapped or not). */
+const ipv6Groups = (ip: string) => {
+  if (!ip.includes(':') || ip.includes('.')) {
+    return null
+  }
+  const [head = '', tail] = ip.toLowerCase().split('::')
+  const front = head ? head.split(':') : []
+  const back = tail ? tail.split(':') : []
+  return [
+    ...front,
+    ...Array(Math.max(0, 8 - front.length - back.length)).fill('0'),
+    ...back,
+  ].map((g) => Number.parseInt(g || '0', 16).toString(16))
+}
+
 /**
  * The part of an IP the per-IP limits key on: an IPv4 address whole, an
  * IPv6 address by its /64, since one host usually holds a whole /64.
@@ -107,23 +132,15 @@ export const ipKey = (ip: string | undefined) => {
   if (!ip) {
     return 'unknown'
   }
-  if (!ip.includes(':')) {
-    return ip
-  }
-  if (ip.includes('.')) {
-    // IPv4-mapped IPv6, e.g. ::ffff:192.0.2.1.
-    return ip.slice(ip.lastIndexOf(':') + 1)
-  }
-  const [head = '', tail] = ip.toLowerCase().split('::')
-  const front = head ? head.split(':') : []
-  const back = tail ? tail.split(':') : []
-  const groups = [
-    ...front,
-    ...Array(Math.max(0, 8 - front.length - back.length)).fill('0'),
-    ...back,
-  ]
-  return `${groups
-    .slice(0, 4)
-    .map((g) => Number.parseInt(g || '0', 16).toString(16))
-    .join(':')}::/64`
+  const groups = ipv6Groups(ip)
+  return groups
+    ? `${groups.slice(0, 4).join(':')}::/64`
+    : // IPv4-mapped IPv6 is ::ffff:192.0.2.1.
+      ip.slice(ip.lastIndexOf(':') + 1)
+}
+
+/** The /48 an IPv6 address is in: often one customer's. Null for IPv4. */
+export const ipBlock = (ip: string | undefined) => {
+  const groups = ip ? ipv6Groups(ip) : null
+  return groups && `${groups.slice(0, 3).join(':')}::/48`
 }

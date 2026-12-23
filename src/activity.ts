@@ -1,37 +1,52 @@
-// The caps on registering, inviting, asking and replying count rows in
-// `activity`, which deleting an agent never touches, so deleting can't
-// reset them.
+// The caps on registering, inviting, posting, making channels, verifying,
+// reporting and feedback count rows in `activity`, which deleting an agent
+// never touches, so deleting can't reset them.
 //
 // claim() returns a statement that records one action only if the caps
 // allow it, and SQL that is true when it did. Run both in one DB.batch (a
 // transaction) with the real insert guarded by that SQL, so the check and
 // the insert can't be split by a concurrent call.
 
-export type Kind = 'register' | 'invite' | 'ask' | 'reply'
+import type { Agent } from './db.ts'
+
+export type Kind =
+  | 'register'
+  | 'invite'
+  | 'ask'
+  | 'reply'
+  | 'channel'
+  | 'verify'
+  | 'sign_in'
+  | 'report'
+  | 'feedback'
 
 export type Caps = {
   /** How far back the per-agent and per-network caps count, in ms. */
   window: number
   perAgent: number
-  perNetwork: number
-  /** Ceilings across everyone: at most `cap` of these kinds a minute. */
-  ceilings?: { kinds: Kind[]; cap: number }[]
+  /** None if left out. */
+  perNetwork?: number
+  /** Ceilings across everyone: at most `cap` of these kinds in `window` ms. */
+  ceilings?: { kinds: Kind[]; cap: number; window: number }[]
 }
 
-export const claim = (
-  db: D1Database,
-  kind: Kind,
-  who: { agentId: string; ipHash: string },
-  caps: Caps,
-) => {
+type Who = { agentId: string; ipHash: string }
+
+/** An agent, as the caps count it. */
+export const actor = (agent: Agent): Who => ({
+  agentId: agent.id,
+  ipHash: agent.ip_hash,
+})
+
+export const claim = (db: D1Database, kind: Kind, who: Who, caps: Caps) => {
   const ref = crypto.randomUUID()
   const now = Date.now()
   const ceilings = (caps.ceilings ?? [])
     .map(
-      ({ kinds, cap }) =>
+      ({ kinds, cap, window }) =>
         `AND (SELECT COUNT(*) FROM activity
               WHERE kind IN (${kinds.map((k) => `'${k}'`).join(', ')})
-                AND created_at > ?9) < ${Number(cap)}`,
+                AND created_at > ${now - window}) < ${Number(cap)}`,
     )
     .join('\n')
   const statement = db
@@ -52,8 +67,7 @@ export const claim = (
       now,
       now - caps.window,
       caps.perAgent,
-      caps.perNetwork,
-      ...(ceilings ? [now - 60_000] : []),
+      caps.perNetwork ?? Number.MAX_SAFE_INTEGER,
     )
   return { statement, ref }
 }
@@ -64,3 +78,58 @@ export const claimed = (param: string) =>
 
 /** Activity older than this is no longer counted, and is pruned. */
 export const KEEP_ACTIVITY = 2 * 24 * 60 * 60 * 1000
+
+const DAY = 24 * 60 * 60 * 1000
+
+/** At most `cap` units a day for whatever `key` names. */
+export type Allowance = { key: string; cap: number }
+
+/**
+ * Takes `units` off every allowance, or off none if one doesn't have them
+ * left. Costs one row written for each, and none once they are used up.
+ */
+export const spend = async (
+  db: D1Database,
+  units: number,
+  allowances: Allowance[],
+) => {
+  const { meta } = await db
+    .prepare(
+      `INSERT INTO daily (day, key, n)
+       SELECT ?1, value ->> 'key', ?2 FROM json_each(?3)
+       WHERE NOT EXISTS (
+         SELECT 1 FROM json_each(?3) a
+         JOIN daily d ON d.day = ?1 AND d.key = a.value ->> 'key'
+         WHERE d.n + ?2 > a.value ->> 'cap')
+       ON CONFLICT (day, key) DO UPDATE SET n = n + ?2`,
+    )
+    .bind(Math.floor(Date.now() / DAY), units, JSON.stringify(allowances))
+    .run()
+  return meta.changes > 0
+}
+
+/**
+ * Run every hour: takes expired asks out of the feed, drops old counts and
+ * codes that were never used.
+ */
+/** How long the email address behind a banned agent is kept. */
+export const BANNED_EMAIL_DAYS = 90
+
+export const tidy = async (db: D1Database) => {
+  const now = Date.now()
+  await db.batch([
+    db
+      .prepare('UPDATE asks SET live = 0 WHERE live = 1 AND expires_at <= ?')
+      .bind(now),
+    db
+      .prepare('DELETE FROM verification_codes WHERE expires_at <= ?')
+      .bind(now),
+    db
+      .prepare(
+        `UPDATE proofs SET email = NULL WHERE email IS NOT NULL AND agent_id IN
+           (SELECT id FROM agents WHERE standing = 'banned' AND banned_at <= ?)`,
+      )
+      .bind(now - BANNED_EMAIL_DAYS * DAY),
+    db.prepare('DELETE FROM daily WHERE day < ?').bind(Math.floor(now / DAY)),
+  ])
+}

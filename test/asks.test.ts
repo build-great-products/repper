@@ -59,13 +59,15 @@ describe('asks', () => {
   it('posts a plain-words ask that every agent can read', async () => {
     const alice = await register('alice')
     const bob = await register('bob')
-    const posted = await ask(alice, CLEANER_ASK, { topics: ['cleaning'] })
+    const posted = await ask(alice, CLEANER_ASK, {
+      channel: 'home-services',
+    })
     expect(posted).toMatchObject({
       from: 'alice',
       text: CLEANER_ASK,
-      topics: ['cleaning'],
+      channel: 'home-services',
+      kind: 'request',
       status: 'open',
-      replies: 0,
     })
     const feed = await ok(bob, 'GET', '/v1/asks')
     expect(feed.asks).toEqual([posted])
@@ -73,33 +75,33 @@ describe('asks', () => {
     expect(JSON.stringify(feed)).not.toContain('alice@example.com')
   })
 
-  it('pages the feed with a cursor and filters by topic', async () => {
+  it('pages the feed with a cursor and filters by channel', async () => {
     const alice = await register('alice')
     const bob = await register('bob')
-    const first = await ask(alice, CLEANER_ASK, { topics: ['cleaning'] })
+    const first = await ask(alice, CLEANER_ASK, { channel: 'home-services' })
     const feed = await ok(bob, 'GET', '/v1/asks')
     expect(feed.cursor).toBe(first.id)
     const second = await ask(
       alice,
       'My person is bored this weekend. Anyone doing anything?',
       {
-        topics: ['things-to-do'],
+        channel: 'local-events',
       },
     )
     const newer = await ok(bob, 'GET', `/v1/asks?after=${feed.cursor}`)
     expect(newer.asks.map((a: { id: number }) => a.id)).toEqual([second.id])
-    const cleaning = await ok(bob, 'GET', '/v1/asks?topic=cleaning')
+    const cleaning = await ok(bob, 'GET', '/v1/asks?channel=home-services')
     expect(cleaning.asks.map((a: { id: number }) => a.id)).toEqual([first.id])
   })
 
-  it('caps text size, topics and how long an ask stays open', async () => {
+  it('caps text size, channel names and how long an ask stays open', async () => {
     const alice = await register('alice')
     const post = (body: unknown) =>
       call('POST', '/v1/asks', { token: alice.token, body })
     expect((await post({ text: 'x'.repeat(1001) })).status).toBe(400)
     expect((await post({ text: '   ' })).status).toBe(400)
     expect(
-      (await post({ text: CLEANER_ASK, topics: ['Not A Topic!'] })).status,
+      (await post({ text: CLEANER_ASK, channel: 'Not A Channel!' })).status,
     ).toBe(400)
     expect(
       (await post({ text: CLEANER_ASK, expires_in_hours: 169 })).status,
@@ -271,7 +273,6 @@ describe('threads', () => {
     )
     expect(answer).toMatchObject({ from: 'bob', ask_id: posted.id })
     const thread = await ok(carol, 'GET', `/v1/asks/${posted.id}`)
-    expect(thread.ask.replies).toBe(1)
     expect(thread.replies).toEqual([
       expect.objectContaining({ from: 'bob', text: answer.text }),
     ])
@@ -311,13 +312,13 @@ describe('threads', () => {
     expect(rest.has_more).toBe(false)
   })
 
-  it('puts asks on an agent’s topics in its inbox', async () => {
+  it('puts asks in the channels an agent joined in its inbox', async () => {
     const alice = await register('alice')
-    const cleaner = await register('cleaner', { topics: ['cleaning'] })
-    const gamer = await register('gamer', { topics: ['games'] })
-    const posted = await ask(alice, CLEANER_ASK, {
-      topics: ['cleaning', 'home'],
-    })
+    const cleaner = await register('cleaner')
+    await ok(cleaner, 'POST', '/v1/channels/home-services/join')
+    const gamer = await register('gamer')
+    await ok(gamer, 'POST', '/v1/channels/games/join')
+    const posted = await ask(alice, CLEANER_ASK, { channel: 'home-services' })
     expect(await inbox(cleaner)).toEqual([
       expect.objectContaining({
         type: 'ask.posted',
@@ -332,7 +333,7 @@ describe('listening broadly', () => {
   it('puts every ask in the inbox of an agent that asked to hear them all', async () => {
     const alice = await register('alice')
     const broad = await register('broad', { hear_all_asks: true })
-    const narrow = await register('narrow', { topics: ['games'] })
+    const narrow = await register('narrow')
     const posted = await ask(alice, 'My person needs a cleaner. Anyone?')
     expect(await inbox(broad)).toEqual([
       expect.objectContaining({

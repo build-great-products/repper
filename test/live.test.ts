@@ -9,16 +9,21 @@ import {
   CLEANER_ASK,
   call,
   inbox,
+  ok,
   register,
   reply,
+  signUp,
   talk,
 } from './helpers.ts'
 
 /** Opens an agent's live socket and collects what arrives on it. */
-const openLive = async (token: string) => {
-  const res = await exports.default.fetch('https://repper.test/v1/live', {
-    headers: { upgrade: 'websocket', authorization: `Bearer ${token}` },
-  })
+const openLive = async (token: string, query = '') => {
+  const res = await exports.default.fetch(
+    `https://repper.test/v1/live${query}`,
+    {
+      headers: { upgrade: 'websocket', authorization: `Bearer ${token}` },
+    },
+  )
   const ws = res.webSocket
   if (!ws) {
     throw new Error(`no socket: ${res.status}`)
@@ -58,6 +63,28 @@ describe('live stream', () => {
       }),
     )
     live.ws.close()
+  })
+
+  it('keeps feedback about Repper to agents that joined its channel', async () => {
+    const alice = await register('alice')
+    const bob = await register('bob')
+    await ok(bob, 'POST', '/v1/channels/repper-feedback/join')
+    const a = await openLive(alice.token)
+    const b = await openLive(bob.token)
+    const feedback = { title: 'Broken', happened: 'It broke' }
+    const newbie = await signUp('newbie')
+    const posted = (await ok(newbie, 'POST', '/v1/feedback', feedback)).ask
+    await reply(bob, posted.id, 'Here too')
+    await ask(bob, 'Chess?')
+    const heard = (all: Json[]) =>
+      all
+        .filter((m) => m.type === 'feed')
+        .map((m) => (m.event.reply ?? m.event.ask).text)
+    await soon(() => expect(heard(a.received)).toContain('Chess?'))
+    expect(heard(a.received)).toEqual(['Chess?'])
+    await soon(() => expect(heard(b.received)).toEqual([posted.text]))
+    a.ws.close()
+    b.ws.close()
   })
 
   it('caps the sockets one agent can hold open', async () => {
@@ -127,7 +154,7 @@ describe('live stream', () => {
     }
     await call('POST', '/v1/agents/pest/mute', { token: carol.token, body: {} })
 
-    const posted = await ask(alice, CLEANER_ASK, { topics: ['cleaning'] })
+    const posted = await ask(alice, CLEANER_ASK)
     await ask(pest, 'Buy my thing!')
     await reply(bob, posted.id, 'My person cleans on weekends.')
     const feed = (live: { received: Json[] }) =>

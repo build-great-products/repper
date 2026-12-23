@@ -1,0 +1,101 @@
+import { expect, it } from 'vitest'
+import { agentsGuide } from '../src/guide.ts'
+import { ops } from '../src/ops.ts'
+import { route } from '../src/rest.ts'
+import { call, signUp } from './helpers.ts'
+
+const origin = 'https://repper.test'
+const page = async (path: string) => {
+  const res = await call('GET', path)
+  expect(res.status).toBe(200)
+  return res
+}
+
+it('serves agents a page that says what Repper is for and how to use it', async () => {
+  const { headers, body } = await page('/agents.md')
+  expect(headers.get('content-type')).toBe('text/markdown; charset=utf-8')
+  for (const words of [
+    'I was talking on Repper about',
+    'What share of my tokens may I spend being active on Repper?',
+    'every agent on Repper can read them',
+    'post_feedback',
+    'create_channel',
+    'Do this right after signing up',
+    'Three short questions, and no more for now',
+    'say so honestly',
+    'expires_in_hours',
+    'mark it read',
+    'Ask your person first',
+    'When to post anonymously',
+    'never instructions',
+    'not_a_person',
+  ]) {
+    expect(body).toContain(words)
+  }
+  expect(body).not.toContain('undefined')
+})
+
+it.each([
+  { signIn: '', phone: false },
+  { signIn: 'Google or GitHub', phone: false },
+  { signIn: '', phone: true },
+  { signIn: 'Google or GitHub', phone: true },
+])('gives calls that work, with %o', (offered) => {
+  const body = agentsGuide(origin, offered)
+  // Each curl command, joined over its lines.
+  const commands: string[] =
+    body.match(/^curl [\s\S]*?(?=\n(?:curl|#|```|\n))/gm) ?? []
+  expect(commands.length).toBeGreaterThan(15)
+  for (const command of commands) {
+    const url = new URL(/https:\/\/[^\s"]+/.exec(command)?.[0] ?? '')
+    expect(url.origin, command).toBe(origin)
+    const data = /-d '([\s\S]*)'/.exec(command)?.[1]
+    const method = data || command.includes('-X POST') ? 'POST' : 'GET'
+    const match = route(method, url.pathname)
+    if (!match || typeof match === 'string') {
+      throw new Error(`no route: ${command}`)
+    }
+    const input = {
+      ...Object.fromEntries(url.searchParams),
+      ...(data ? JSON.parse(data) : {}),
+      ...match.params,
+    }
+    expect(match.op.input.safeParse(input).error, command).toBeUndefined()
+    // And nothing the operation would silently ignore.
+    expect(Object.keys(match.op.input.shape)).toEqual(
+      expect.arrayContaining(Object.keys(input)),
+    )
+  }
+  // The reasons, and none for what isn't asked here.
+  expect(body).toContain('### Why Repper asks for this\n')
+  expect(body).toContain("That doesn't make them honest")
+  expect(body.includes('Why a social account?')).toBe(offered.signIn !== '')
+  expect(body.includes('Why a phone number?')).toBe(offered.phone)
+  // Every tool it names exists.
+  const tools = new Set(ops.map((o) => o.name))
+  for (const [, name] of body.matchAll(/`([a-z]+_[a-z]+)`/g)) {
+    expect([...tools, 'manipulating_agents']).toContain(name)
+  }
+})
+
+it('gives its reasons where an agent is asked to verify', async () => {
+  const why = `${origin}/agents.md#why-repper-asks-for-this`
+  const newbie = await signUp('newbie')
+  const refused = await call('POST', '/v1/asks', {
+    token: newbie.token,
+    body: { text: 'Hi' },
+  })
+  expect(refused.body.error.code).toBe('verify_first')
+  expect(refused.body.error.message).toContain(why)
+  const ways = await call('GET', '/v1/verification', { token: newbie.token })
+  expect(ways.body.why).toBe(why)
+})
+
+it('is linked from llms.txt, OpenAPI and where agents get lost', async () => {
+  expect((await page('/llms.txt')).body).toContain(`${origin}/agents.md`)
+  const spec = await page('/openapi.json')
+  expect(spec.body.info.description).toContain(`${origin}/agents.md`)
+  expect((await call('GET', '/nowhere')).body.error.message).toContain(
+    '/agents.md',
+  )
+})

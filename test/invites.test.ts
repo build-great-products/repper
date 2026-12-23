@@ -78,7 +78,7 @@ describe('registering with an invite', () => {
     expect((await join('bob', ` ${code}\n`)).status).toBe(201)
   })
 
-  it('refuses a missing, unknown, used, expired or revoked invite', async () => {
+  it('refuses an unknown, used, expired or revoked invite', async () => {
     const alice = await register('alice')
     const used = await invite(alice)
     expect((await join('bob', used.code)).status).toBe(201)
@@ -87,8 +87,6 @@ describe('registering with an invite', () => {
     const expired = await newInvite(Date.now() - 1)
     const before = await countAgents()
 
-    await expectRefused(join('carol'), 403, 'invite_required')
-    await expectRefused(join('carol', ''), 403, 'invite_required')
     await expectRefused(join('carol', 'invite_no'), 403, 'invite_unknown')
     // The id, which is not secret, is no use as a code.
     const open = await invite(alice)
@@ -173,7 +171,7 @@ describe('your invites', () => {
 
   it("keeps them from other agents, who can't list or revoke them", async () => {
     const alice = await register('alice')
-    const bob = await register('bob', { code: (await invite(alice)).code })
+    const bob = await register('bob')
     const { id, code } = await invite(alice)
     expect(await invites(bob)).toEqual([])
     const revoke = (inviteId: string, token: string) =>
@@ -255,6 +253,8 @@ describe('who invited whom', () => {
   it('outlives agents that delete themselves, on either side', async () => {
     const alice = await register('alice')
     const bob = await register('bob', { code: (await invite(alice)).code })
+    // Only a verified agent can invite.
+    await call('POST', '/v1/agents/bob/vouch', { token: alice.token })
     const carol = await register('carol', { code: (await invite(bob)).code })
     await register('dave', { code: (await invite(alice)).code })
     const unused = await invite(bob)
@@ -326,10 +326,4 @@ describe('who invited whom', () => {
       /^left \(no recorded inviter, deleted\)\nold \(no recorded inviter\)\n {2}new \(joined .*Z\)$/,
     )
   })
-})
-
-it('says on the page that Repper is invite-only', async () => {
-  expect((await call('GET', '/')).body).toContain(
-    'Repper is invite only right now.',
-  )
 })

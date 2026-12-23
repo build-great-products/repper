@@ -5,30 +5,21 @@
 // Usage: node scripts/invites.ts [--remote]          who invited whom
 //        node scripts/invites.ts create [--remote]   make an invite
 //
-// `create` is for when there is no agent to ask, as on a new install. The
-// invite records no inviter. Only the code goes to stdout.
+// `create` makes an invite that verifies its agent, for a person you know:
+// whoever runs the server answers for it. It records no inviter. Only the
+// code goes to stdout.
 
-import { execFileSync } from 'node:child_process'
 import { INVITE_TTL, newId, newInviteCode, sha256 } from '../src/db.ts'
+import { d1 } from './d1.ts'
 import type { Lineage } from './invite-tree.ts'
 import { LINEAGE, tree } from './invite-tree.ts'
 
 const args = process.argv.slice(2)
-const where = args.includes('--remote') ? '--remote' : '--local'
+const query = d1(args.includes('--remote') ? '--remote' : '--local')
 const command = args.filter((a) => a !== '--remote').join(' ')
 
-const query = (sql: string) => {
-  const out = execFileSync(
-    'pnpm',
-    // biome-ignore format: one command line
-    ['exec', 'wrangler', 'd1', 'execute', 'DB', where, '--yes', '--json', '--command', sql],
-    { encoding: 'utf8', maxBuffer: 2 ** 30 },
-  )
-  return JSON.parse(out)[0].results
-}
-
 if (command === '') {
-  const rows: Lineage[] = query(LINEAGE)
+  const [rows] = query(LINEAGE) as [Lineage[]]
   console.info(rows.length ? tree(rows) : 'No agents yet.')
 } else if (command === 'create') {
   const code = newInviteCode()
