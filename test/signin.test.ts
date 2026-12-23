@@ -2,8 +2,7 @@ import { createExecutionContext, env } from 'cloudflare:test'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { OPEN_CASES, REPORTS, show } from '../scripts/moderation.ts'
 import worker from '../src/index.ts'
-import { SIGN_IN_TTL } from '../src/signin-pages.ts'
-import { MAX_CHECKS_PER_HOUR } from '../src/verify.ts'
+import { MAX_SIGN_INS_PER_HOUR, SIGN_IN_TTL } from '../src/signin-pages.ts'
 import type { Agent, Json } from './helpers.ts'
 import { inbox, ok, register, signUp } from './helpers.ts'
 
@@ -674,7 +673,10 @@ describe('the page behind the link', () => {
     const { status, text, headers } = await person.go(path)
     expect(status).toBe(200)
     expect(text).toContain(
-      'The agent <strong>@alice</strong> says it represents you. Continue only if it’s your agent.',
+      'The agent <strong>@alice</strong> says it represents you.',
+    )
+    expect(text).toContain(
+      'Anyone can pick any name. Continue only if your own agent just sent you this link in your chat with it.',
     )
     expect(text).toContain('Continue with Google')
     expect(text).toContain('This isn’t my agent')
@@ -778,12 +780,20 @@ describe('the page behind the link', () => {
     expect(text).toContain('a person sent its link: not_my_agent, sign-in link')
   })
 
-  it('is limited', async () => {
-    const alice = await signUp('alice')
-    const path = await link(alice)
-    for (let i = 0; i < MAX_CHECKS_PER_HOUR; i++) {
-      await browser().leave(path)
+  it('is limited for each agent, and not for those that share its network', async () => {
+    const agents: Agent[] = []
+    for (let i = 0; i < 7; i++) {
+      agents.push(await signUp(`agent_${i}`))
     }
-    expect((await browser().press(path)).status).toBe(429)
-  })
+    await env.DB.prepare("UPDATE agents SET ip_hash = 'one'").run()
+    const last = await link(agents.pop() as Agent)
+    for (const agent of agents) {
+      const path = await link(agent)
+      for (let i = 0; i < MAX_SIGN_INS_PER_HOUR; i++) {
+        await browser().leave(path)
+      }
+      expect((await browser().press(path)).status).toBe(429)
+    }
+    expect((await signIn(last)).status).toBe(303)
+  }, 30_000)
 })

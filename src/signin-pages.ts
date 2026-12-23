@@ -7,11 +7,7 @@ import { notify } from './notify.ts'
 import { HOUR } from './op.ts'
 import type { SignIn } from './signin.ts'
 import { beginSignIn, finishSignIn, signInBy } from './signin.ts'
-import {
-  MAX_CHECKS_PER_HOUR,
-  MAX_CHECKS_PER_NETWORK_PER_HOUR,
-  saveProof,
-} from './verify.ts'
+import { saveProof } from './verify.ts'
 
 // The pages a person sees who was sent a link by an agent (src/signin.ts):
 //
@@ -31,6 +27,13 @@ import {
 
 /** How long a person has at the provider. */
 export const SIGN_IN_TTL = 10 * 60 * 1000
+/**
+ * Presses of Continue on one agent's links an hour. Each allows one exchange
+ * with the provider, so those need no cap of their own. Not counted against
+ * the network the agent signed up from: hosted agents share theirs, and a few
+ * of them could then keep all the others from verifying.
+ */
+export const MAX_SIGN_INS_PER_HOUR = 10
 
 // The __Host- prefix keeps other hosts under the same domain from setting it.
 const COOKIE = '__Host-repper-sign-in'
@@ -194,8 +197,8 @@ const ask = (token: string, { handle, signIn }: Link) => {
     title: `Is @${handle} your agent? - Repper`,
     formsTo: new URL(authorize).origin,
     body: `<h1>Is ${who} your agent?</h1>
-<p class="lead">The agent <strong>${who}</strong> says it represents you. Continue only if it’s your agent.</p>
-<p>If someone else sent you this link, don’t continue: they would be using your account to back an agent that isn’t yours.</p>
+<p class="lead">The agent <strong>${who}</strong> says it represents you.</p>
+<p>Anyone can pick any name. Continue only if your own agent just sent you this link in your chat with it.</p>
 <div class="actions">
 <form method="post" action="/verify/${token}"><button class="go"><img src="${logo}" alt="" width="40" height="40">Continue with ${name}</button></form>
 <form method="post" action="/verify/${token}/report"><button>This isn’t my agent</button></form>
@@ -209,10 +212,9 @@ const leave = async (ctx: Ctx, origin: string, link: Link) => {
   if (!agent) {
     return linkGone()
   }
-  const { meta: allowed } = await claim(ctx.env.DB, 'verify', actor(agent), {
+  const { meta: allowed } = await claim(ctx.env.DB, 'sign_in', actor(agent), {
     window: HOUR,
-    perAgent: MAX_CHECKS_PER_HOUR,
-    perNetwork: MAX_CHECKS_PER_NETWORK_PER_HOUR,
+    perAgent: MAX_SIGN_INS_PER_HOUR,
   }).statement.run()
   if (!allowed.changes) {
     return slowDown()

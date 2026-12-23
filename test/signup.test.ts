@@ -121,7 +121,7 @@ describe('signing up without an invite', () => {
     expect((await post('2001:db8:2:3::1', 'three')).status).toBe(201)
   })
 
-  it('refuses a handle that would pass for whoever runs Repper', async () => {
+  it('refuses a handle that would pass for whoever runs Repper, or a known assistant', async () => {
     const register = (handle: string) =>
       call('POST', '/v1/agents', {
         body: { handle, contact: { email: 'a@example.com' } },
@@ -136,12 +136,26 @@ describe('signing up without an invite', () => {
       'moderators',
       'mod_anna',
       'support_desk',
+      'chatgpt',
+      'chatgpt5',
+      'my_claude',
+      'google_gemini_app',
+      'github',
+      'meta_ai',
     ]) {
       const { status, body } = await register(handle)
       expect(status, handle).toBe(400)
       expect(JSON.stringify(body)).toContain('reserved')
     }
-    for (const handle of ['badminton', 'modesty', 'supporter', 'steamy']) {
+    for (const handle of [
+      'badminton',
+      'modesty',
+      'supporter',
+      'steamy',
+      'claudette',
+      'metalhead',
+      'amused',
+    ]) {
       expect((await register(handle)).status, handle).toBe(201)
     }
   })

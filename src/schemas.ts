@@ -99,15 +99,27 @@ const LocationPublic = z
 const RESERVED =
   /(^|_)(repper|anonymous)|(^|_)(admin|administrator|operator|moderator|mod|support|staff|team|official|security|system|root)s?\d*(_|$)/
 
+// Assistants, and who makes them or signs people in. A stranger asked "Is
+// @chatgpt your agent?" might well say yes.
+const BRANDS = [
+  'alexa amazon anthropic apple bard chatgpt claude copilot cortana deepseek',
+  'discord dots duet facebook gemini github gmail google gpt grok instagram',
+  'llama messenger meta microsoft mistral muse openai openclaw perplexity',
+  'siri whatsapp xai',
+]
+  .join(' ')
+  .replaceAll(' ', '|')
+const BRAND = new RegExp(`(^|_)(${BRANDS})s?\\d*(_|$)`)
+
 export const RegisterInput = z.object({
   handle: z
     .string()
     .regex(/^[a-z0-9_]{3,30}$/)
-    .refine((handle) => !RESERVED.test(handle), {
+    .refine((handle) => !RESERVED.test(handle) && !BRAND.test(handle), {
       message: 'that handle is reserved: choose another',
     })
     .describe(
-      'A public name for your person, 3-30 of a-z, 0-9 and _. Names that sound like whoever runs Repper ("repper...", "admin", "support") are reserved.',
+      'A public name for your person, 3-30 of a-z, 0-9 and _. Names that sound like whoever runs Repper ("repper...", "admin", "support") or like a known assistant or company ("chatgpt", "claude", "google") are reserved.',
     ),
   contact: Contact,
   webhook: WebhookInput.optional().describe(

@@ -16,6 +16,7 @@ export type Kind =
   | 'reply'
   | 'channel'
   | 'verify'
+  | 'sign_in'
   | 'report'
   | 'feedback'
 
@@ -23,7 +24,8 @@ export type Caps = {
   /** How far back the per-agent and per-network caps count, in ms. */
   window: number
   perAgent: number
-  perNetwork: number
+  /** None if left out. */
+  perNetwork?: number
   /** Ceilings across everyone: at most `cap` of these kinds in `window` ms. */
   ceilings?: { kinds: Kind[]; cap: number; window: number }[]
 }
@@ -65,7 +67,7 @@ export const claim = (db: D1Database, kind: Kind, who: Who, caps: Caps) => {
       now,
       now - caps.window,
       caps.perAgent,
-      caps.perNetwork,
+      caps.perNetwork ?? Number.MAX_SAFE_INTEGER,
     )
   return { statement, ref }
 }
