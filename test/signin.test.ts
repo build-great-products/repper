@@ -24,11 +24,15 @@ const SECRETS = {
   DISCORD_CLIENT_SECRET: 'discord hush',
   FACEBOOK_CLIENT_ID: '966242223397117',
   FACEBOOK_CLIENT_SECRET: 'facebook hush',
+  LINKEDIN_CLIENT_ID: '78repper',
+  LINKEDIN_CLIENT_SECRET: 'linkedin hush',
   IDENTITY_HASH_KEY: 'pepper',
   EMAIL_KEY: 'locksmith',
 }
-type Name = 'google' | 'github' | 'discord' | 'facebook'
-const NAMES: Name[] = ['google', 'github', 'discord', 'facebook']
+type Name = 'google' | 'github' | 'discord' | 'facebook' | 'linkedin'
+const NAMES: Name[] = ['google', 'github', 'discord', 'facebook', 'linkedin']
+/** Those without PKCE, which are sent nothing of it. */
+const NO_PKCE: Name[] = ['facebook', 'linkedin']
 const DAY = 24 * 60 * 60 * 1000
 /** A Discord id made at `ms`. */
 const snowflake = (ms: number) =>
@@ -66,6 +70,13 @@ const SITES: Record<
     token: 'https://graph.facebook.com/v27.0/oauth/access_token',
     user: 'https://graph.facebook.com/v27.0/me?fields=id,email,permissions',
     id: '10158123456789012',
+  },
+  linkedin: {
+    goesTo: 'https://www.linkedin.com/oauth/v2/authorization',
+    ask: { scope: 'openid email' },
+    token: 'https://www.linkedin.com/oauth/v2/accessToken',
+    user: 'https://api.linkedin.com/v2/userinfo',
+    id: '782bbtaQ-x',
   },
 }
 const ORIGIN = 'https://repper.test'
@@ -236,6 +247,7 @@ beforeEach(() => {
     },
     discord: { id: SITES.discord.id, ...PERSONAL },
     facebook: { id: SITES.facebook.id },
+    linkedin: { id: SITES.linkedin.id, ...PERSONAL },
   }
   const at = (address: string) => ({ address, verified: true })
   emails = {
@@ -243,6 +255,7 @@ beforeEach(() => {
     github: at('liddell.h@example.com'),
     discord: at('liddell.d@example.com'),
     facebook: at('liddell.f@example.com'),
+    linkedin: at('liddell.l@example.com'),
   }
   withheld = false
   claims = {}
@@ -295,6 +308,11 @@ beforeEach(() => {
           ...(email ? { email: email.address } : {}),
           permissions: { data: [{ permission: 'email', status }] },
         },
+        linkedin: {
+          sub: accounts.linkedin.id,
+          email: email?.address,
+          email_verified: email?.verified,
+        },
       }[name]
       return Response.json({ ...accounts[name], ...more })
     }
@@ -324,8 +342,7 @@ beforeEach(() => {
     const NAME = name.toUpperCase() as 'GOOGLE'
     if (
       !asked ||
-      // Facebook has no PKCE, and is sent nothing of it.
-      (name === 'facebook'
+      (NO_PKCE.includes(name)
         ? form.has('code_verifier') || asked.has('code_challenge')
         : base64url(new Uint8Array(hash)) !== asked.get('code_challenge')) ||
       form.get('redirect_uri') !== asked.get('redirect_uri') ||
@@ -396,23 +413,28 @@ describe('signing in with an account', () => {
       (await api(newbie, '/v1/verification', undefined, secrets)).body.methods
     const all = await methods(SECRETS)
     expect(all.map((m: Json) => m.method)).toEqual(['sign_in', 'vouch'])
-    expect(all[0].title).toContain('Google, GitHub, Discord or Facebook')
+    expect(all[0].title).toContain(
+      'Google, GitHub, Discord, Facebook or LinkedIn',
+    )
     const path = await link(newbie)
     const buttons = async (secrets: Record<string, string>) => {
       const text = await (await send(path, {}, secrets)).text()
-      return [...text.matchAll(/Continue with (\w+)</g)].map(([, n]) => n)
+      return [...text.matchAll(/(?:Continue|Sign in) with (\w+)[<"]/g)].map(
+        ([, n]) => n,
+      )
     }
     expect(await buttons(SECRETS)).toEqual([
       'Google',
       'GitHub',
       'Discord',
       'Facebook',
+      'LinkedIn',
     ])
     for (const missing of Object.keys(SECRETS)) {
       const secrets = { ...SECRETS, [missing]: '' }
       const name = NAMES.find((n) => missing.startsWith(n.toUpperCase()))
       const left = await buttons(secrets)
-      expect(left).toHaveLength(name ? 3 : 0)
+      expect(left).toHaveLength(name ? NAMES.length - 1 : 0)
       expect(left.map((n) => n?.toLowerCase())).not.toContain(name)
       if (name) {
         const headers = { origin: ORIGIN }
@@ -439,14 +461,14 @@ describe('signing in with an account', () => {
     // The guide, the home page and the refusal say so too.
     const text = async (page: string, secrets?: Record<string, string>) =>
       (await send(page, {}, secrets)).text()
-    const names = 'sign in with Google, GitHub, Discord or Facebook'
+    const names = 'sign in with Google, GitHub, Discord, Facebook or LinkedIn'
     expect(await text('/agents.md')).toContain(names)
     expect(await text('/agents.md', {})).not.toContain('Discord')
     expect(await text('/')).toContain(names)
     expect(await text('/', {})).not.toContain('Discord')
     expect(await text('/agents.md')).toContain('/privacy')
     expect(await text('/privacy')).toContain(
-      'Google, GitHub, Discord or Facebook',
+      'Google, GitHub, Discord, Facebook or LinkedIn',
     )
     expect(await text('/privacy')).toContain('for 90 days after it is banned')
     for (const page of ['/privacy', path]) {
@@ -491,7 +513,7 @@ describe('signing in with an account', () => {
         ...(name === 'google'
           ? { nonce: expect.stringMatching(/^[0-9a-f]{64}$/) }
           : {}),
-        ...(name === 'facebook'
+        ...(NO_PKCE.includes(name)
           ? {}
           : {
               code_challenge: expect.stringMatching(/^[\w-]{43}$/),
@@ -546,7 +568,8 @@ describe('signing in with an account', () => {
   it('tells accounts of different providers apart', async () => {
     accounts.google.id = '80351110224678912'
     accounts.facebook.id = '80351110224678912'
-    for (const name of ['google', 'discord', 'facebook'] as const) {
+    accounts.linkedin.id = '80351110224678912'
+    for (const name of NAMES.filter((n) => n !== 'github')) {
       const agent = await signUp(`by_${name.slice(0, 3)}`)
       expect((await signIn(await link(agent), name)).status).toBe(303)
     }
@@ -606,7 +629,7 @@ describe('signing in with an account', () => {
     },
   )
 
-  it.each(['google', 'github', 'discord'] as const)(
+  it.each(['google', 'github', 'discord', 'linkedin'] as const)(
     'refuses a %s account whose email is not verified',
     async (name) => {
       const alice = await signUp('alice')
@@ -621,6 +644,16 @@ describe('signing in with an account', () => {
       expect((await signIn(path, name)).status).toBe(303)
     },
   )
+
+  it('refuses a LinkedIn account when it isn’t said that its email is verified', async () => {
+    const alice = await signUp('alice')
+    userAnswer = () =>
+      Response.json({ sub: 'a', email: 'liddell.new@example.com' })
+    const res = await signIn(await link(alice), 'linkedin')
+    expect(res.status).toBe(403)
+    expect(res.text).toContain('isn’t verified yet')
+    expect(await verifiedAs(alice)).toBeNull()
+  })
 
   it.each(['discord', 'facebook'] as const)(
     'goes by the %s account alone when it has no email',
@@ -1023,6 +1056,8 @@ describe('the address, for getting an agent back', () => {
       true,
       true,
       true,
+      // Never banned.
+      true,
     ])
     expect(left.every((k) => k?.email_hash)).toBe(true)
   })
@@ -1181,6 +1216,9 @@ describe('an account that must fail', () => {
     ],
     ['facebook', 'no id', () => ({ name: 'Alice' })],
     ['facebook', 'an id that is no number', () => ({ id: 'me' })],
+    ['linkedin', 'no id', () => ({ name: 'Alice' })],
+    ['linkedin', 'an id that is a number', () => ({ sub: 7 })],
+    ['linkedin', 'an empty id', () => ({ sub: '' })],
   ]
   it.each(users)('from %s, with %s', async (name, _, user) => {
     quiet()
@@ -1190,7 +1228,7 @@ describe('an account that must fail', () => {
     expect(await verifiedAs(alice)).toBeNull()
   })
 
-  it.each(['github', 'discord', 'facebook'] as const)(
+  it.each(['github', 'discord', 'facebook', 'linkedin'] as const)(
     'when %s won’t say whose it is',
     async (name) => {
       quiet()
@@ -1257,7 +1295,7 @@ describe('the page behind the link', () => {
       expect(csp).not.toContain('script-src')
       expect(csp).toContain(
         text.includes('<form')
-          ? "form-action 'self' https://accounts.google.com https://github.com https://discord.com https://www.facebook.com https://*.facebook.com;"
+          ? "form-action 'self' https://accounts.google.com https://github.com https://discord.com https://www.facebook.com https://*.facebook.com https://www.linkedin.com;"
           : "form-action 'none';",
       )
       const style = /<style>([\s\S]*?)<\/style>/.exec(text)?.[1] ?? ''

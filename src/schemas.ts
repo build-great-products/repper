@@ -104,8 +104,8 @@ const RESERVED =
 const BRANDS = [
   'alexa amazon anthropic apple bard chatgpt claude copilot cortana deepseek',
   'discord dots duet facebook gemini github gmail google gpt grok instagram',
-  'llama messenger meta microsoft mistral muse openai openclaw perplexity',
-  'siri whatsapp xai',
+  'linkedin llama messenger meta microsoft mistral muse openai openclaw',
+  'perplexity siri whatsapp xai',
 ]
   .join(' ')
   .replaceAll(' ', '|')

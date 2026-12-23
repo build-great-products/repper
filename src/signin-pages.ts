@@ -79,10 +79,13 @@ button { min-height: 3.25rem; padding: .5rem 1.5rem; border: 2px solid var(--ink
 .go img { padding: 9px; object-fit: contain; }
 /* This file has its clear space and a border built in. */
 .go img[src*=google] { padding: 0; clip-path: inset(2px round 50%); }
+.whole { padding: 0; border: 0; border-radius: 4px; }
+.whole img { display: block; }
 .small { color: var(--soft); font-size: 1rem; }
 @media (max-width: 40rem) {
   h1 { margin-top: 2.25rem; }
   .ways { grid-template-columns: 1fr; }
+  .whole img { margin: auto; }
   button { width: 100%; }
 }
 `
@@ -222,8 +225,12 @@ const buttons = ({ token }: Link, ways: SignIn[]) => ({
   html: `<div class="ways">
 ${ways
   .map(
-    ({ id, provider: { name, logo } }) =>
-      `<form method="post" action="/verify/${token}/${id}"><button class="go"><img src="${logo}" alt="" width="40" height="40">Continue with ${name}</button></form>`,
+    ({ id, provider: { name, logo, wholeButton } }) =>
+      `<form method="post" action="/verify/${token}/${id}">${
+        wholeButton
+          ? `<button class="whole"><img src="${logo}" alt="Sign in with ${name}" width="280" height="52"></button>`
+          : `<button class="go"><img src="${logo}" alt="" width="40" height="40">Continue with ${name}</button>`
+      }</form>`,
   )
   .join('\n')}
 </div>`,

@@ -48,6 +48,8 @@ type Provider = {
   /** What people call it. */
   name: string
   logo: string
+  /** Whether that is all of its button, words included. */
+  wholeButton?: boolean
   clientId: string
   clientSecret: string
   authorize: string
@@ -291,6 +293,46 @@ export const PROVIDERS: Record<string, Provider> = {
           : typeof me.email === 'string'
             ? { address: me.email, verified: true }
             : null,
+      }
+    },
+  },
+  // https://learn.microsoft.com/en-us/linkedin/consumer/integrations/self-serve/sign-in-with-linkedin-v2
+  linkedin: {
+    name: 'LinkedIn',
+    // Unmodified, from the button kit linked there. Its brand rules don't let
+    // the [in] logo alone be used for signing in.
+    logo: '/logos/linkedin.png',
+    wholeButton: true,
+    clientId: 'LINKEDIN_CLIENT_ID',
+    clientSecret: 'LINKEDIN_CLIENT_SECRET',
+    authorize: 'https://www.linkedin.com/oauth/v2/authorization',
+    ask: { scope: 'openid email' },
+    // Only for native apps, once LinkedIn turns it on. The state still ties
+    // the flow to one browser.
+    pkce: false,
+    token: 'https://www.linkedin.com/oauth/v2/accessToken',
+    account: async (answer) => {
+      // Not the ID token: only this is documented to hold the email, and that
+      // repeats no nonce.
+      const me = await accountAt('https://api.linkedin.com/v2/userinfo', answer)
+      // The id is this account's for the app that asks, and another for
+      // another app. If the app is ever replaced, every account counts as
+      // new, and only its email address shows that it verified an agent.
+      if (typeof me.sub !== 'string' || !/^[\x21-\x7e]{1,255}$/.test(me.sub)) {
+        throw new BadAnswer('no account id')
+      }
+      return {
+        id: me.sub,
+        // LinkedIn doesn't say how old an account is.
+        createdAt: null,
+        // Nor why it gives no address, if it doesn't.
+        email:
+          typeof me.email === 'string'
+            ? {
+                address: me.email,
+                verified: String(me.email_verified) === 'true',
+              }
+            : 'withheld',
       }
     },
   },

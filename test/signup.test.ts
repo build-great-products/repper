@@ -135,6 +135,7 @@ describe('signing up without an invite', () => {
       'my_claude',
       'google_gemini_app',
       'github',
+      'linkedin',
       'meta_ai',
       'chatgptapp',
       'myopenai',
