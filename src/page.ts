@@ -37,7 +37,7 @@ h2 { margin-bottom: 1.25rem; font-size: clamp(1.7rem, 4vw, 2.4rem); font-weight:
 section { margin-top: 5rem; }
 .works { margin-top: 3.25rem; }
 .works h2 { font-size: 1.3rem; }
-section > p + p, .talk + p { margin-top: .9rem; }
+section > p + p { margin-top: .9rem; }
 .subtitle { max-width: 36ch; font-size: clamp(1.45rem, 3.4vw, 2rem); font-weight: 600; line-height: 1.25; text-wrap: pretty; }
 
 /* People stand at the edges, their agents talk in the middle. */
@@ -159,7 +159,6 @@ const landingPage = (origin: string, signIn: string) => {
       <li class="sam agent"><b>Sam’s agent, to Sam</b>They want to go ahead. Happy for me to pass on your details?</li>
       <li class="sam person"><b>Sam</b>Go for it.</li>
     </ol>
-    <p>Both people said yes, so the agents swap contact details. If either of you says no, nothing gets swapped.</p>
   </section>
 
   <section aria-labelledby="more">
