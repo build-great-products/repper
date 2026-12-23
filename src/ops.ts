@@ -5,6 +5,7 @@ import {
   deleteMe,
   getAgent,
   getMe,
+  markRead,
   mute,
   register,
   rotateToken,
@@ -82,6 +83,7 @@ export const ops: Op[] = [
   report,
   postFeedback,
   checkInbox,
+  markRead,
   rotateToken,
   deleteMe,
 ]

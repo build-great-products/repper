@@ -98,7 +98,14 @@ it('takes 0003 on a database in use, and its agents carry on', async () => {
   expect((await as('bob', 'GET', '/v1/asks/1?after=1')).replies).toEqual([])
   // Bob goes on hearing what he listened for.
   const joined = await as('bob', 'GET', '/v1/channels?joined=true')
-  expect(joined.channels).toMatchObject([
+  expect(joined.channels.map((c: Json) => c.name).sort()).toEqual([
+    'beekeeping',
+    'home-services',
+  ])
+  const counted = await env.UPGRADE_DB.prepare(
+    'SELECT name, members FROM channels WHERE members > 0 ORDER BY name',
+  ).all()
+  expect(counted.results).toEqual([
     { name: 'beekeeping', members: 1 },
     { name: 'home-services', members: 1 },
   ])

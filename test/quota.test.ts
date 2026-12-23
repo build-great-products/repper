@@ -191,6 +191,7 @@ describe('the daily allowance', () => {
     }
     await ok(alice, 'GET', '/v1/asks')
     await ok(alice, 'GET', '/v1/inbox')
+    await ok(alice, 'POST', '/v1/inbox/read', { cursor: 0 })
     // Being refused writes nothing.
     const { written } = await costOfRefusal(alice)
     expect(written).toBe(0)

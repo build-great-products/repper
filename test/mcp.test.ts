@@ -81,6 +81,7 @@ describe('MCP server', () => {
         'get_agent',
         'report',
         'post_feedback',
+        'mark_read',
         'decline_connect',
         'get_ask',
         'get_conversation',

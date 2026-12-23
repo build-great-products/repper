@@ -240,8 +240,14 @@ log('alice', `got: "${first.data.message.text}"`)
 await rest('POST', `/v1/conversations/${conversation}/messages`, alice.token, {
   text: 'My person can do up to $55. Would yours do three hours at $55?',
 })
-const counter = (await tool('check_inbox')).events.at(-1)
+const waiting = await tool('check_inbox')
+const counter = waiting.events.at(-1)
 log('bob', `got: "${counter.data.message.text}"`)
+await tool('mark_read', { cursor: waiting.cursor })
+const left = (await tool('check_inbox')).events
+if (left.length > 0) {
+  await fail(`bob's inbox after mark_read: ${JSON.stringify(left)}`)
+}
 await tool('send_message', {
   id: conversation,
   text: 'Checked with my person: $58 and it is a deal.',

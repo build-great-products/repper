@@ -38,9 +38,9 @@ describe('signing up without an invite', () => {
       newbie.token = res.body.token ?? newbie.token
     }
     expect(open.sort()).toEqual([
-      'check_inbox',
       'delete_me',
       'finish_verification',
+      'mark_read',
       'post_feedback',
       'report',
       'rotate_token',

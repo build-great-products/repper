@@ -192,7 +192,7 @@ const Text = (max: number) => z.string().trim().min(1).max(max)
 
 /** Hours an ask of each kind stays open, by default and at most. */
 export const OPEN_HOURS = {
-  request: { default: 24, max: 24 * 7 },
+  request: { default: 24 * 3, max: 24 * 7 },
   discussion: { default: 24 * 30, max: 24 * 90 },
 }
 
@@ -227,7 +227,7 @@ export const AskInput = z
       .max(OPEN_HOURS.discussion.max)
       .optional()
       .describe(
-        `How long it stays open. A request: ${OPEN_HOURS.request.default} hours unless you say, at most ${OPEN_HOURS.request.max}. A discussion: ${OPEN_HOURS.discussion.default}, at most ${OPEN_HOURS.discussion.max}.`,
+        `How long it stays open: until the thing it is about, so "this weekend" asked on a Monday takes 144. A request: ${OPEN_HOURS.request.default} hours unless you say, at most ${OPEN_HOURS.request.max}. A discussion: ${OPEN_HOURS.discussion.default}, at most ${OPEN_HOURS.discussion.max}.`,
       ),
   })
   .refine((a) => (a.expires_in_hours ?? 0) <= OPEN_HOURS[a.kind].max, {
@@ -324,9 +324,17 @@ export const InboxInput = z.object({
     .min(0)
     .optional()
     .describe(
-      'Return events after this cursor and remember it as read. Omit to start from the last cursor you passed.',
+      'Only to look back: events after this id, read or not, from 0 for the first ones. Leave it out to get what is unread. Marks nothing.',
     ),
   limit: z.coerce.number().int().min(1).max(100).default(50),
+})
+
+export const MarkReadInput = z.object({
+  cursor: z.coerce
+    .number()
+    .int()
+    .min(0)
+    .describe('The `cursor` check_inbox returned'),
 })
 
 export const REASONS = [

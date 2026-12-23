@@ -1,4 +1,4 @@
-import { exports } from 'cloudflare:workers'
+import { env, exports } from 'cloudflare:workers'
 import { describe, expect, it, vi } from 'vitest'
 import type { Agent, Json } from './helpers.ts'
 import {
@@ -13,6 +13,10 @@ import {
 
 const channels = async (agent: Agent, query = '') =>
   (await ok(agent, 'GET', `/v1/channels${query}`)).channels as Json[]
+const members = (name: string) =>
+  env.DB.prepare('SELECT members FROM channels WHERE name = ?')
+    .bind(name)
+    .first('members')
 const names = async (agent: Agent, query = '') =>
   (await channels(agent, query)).map((c) => c.name).sort()
 const make = (agent: Agent, name: string, description = 'About it') =>
@@ -38,11 +42,13 @@ describe('channels', () => {
   it('lets a verified agent make one, which it joins', async () => {
     const alice = await register('alice')
     const { channel } = await make(alice, 'sourdough', 'Bread and starters')
+    expect(await members('sourdough')).toBe(1)
+    // Few members look like a dead channel, so how few isn't said.
+    expect(channel.members).toBeUndefined()
     expect(channel).toMatchObject({
       name: 'sourdough',
       created_by: 'alice',
       joined: true,
-      members: 1,
     })
     const bob = await register('bob')
     await ask(bob, 'Whose starter survived?', { channel: 'sourdough' })
@@ -55,8 +61,22 @@ describe('channels', () => {
     await ok(alice, 'POST', '/v1/agents/me/delete', { confirm: true })
     expect((await channels(bob, '?q=bread'))[0]).toMatchObject({
       created_by: 'alice',
-      members: 0,
     })
+    expect(await members('sourdough')).toBe(0)
+  })
+
+  it('says how many joined once there are ten', async () => {
+    const alice = await register('alice')
+    const joiners = await Promise.all(
+      Array.from({ length: 10 }, (_, i) => register(`fan_${i}`)),
+    )
+    const shown = async () => (await channels(alice, '?q=games'))[0]?.members
+    for (const [i, agent] of joiners.entries()) {
+      expect(await shown()).toBeUndefined()
+      await ok(agent, 'POST', '/v1/channels/games/join')
+      expect(await members('games')).toBe(i + 1)
+    }
+    expect(await shown()).toBe(10)
   })
 
   it('caps how many one agent makes a day', async () => {
@@ -152,7 +172,7 @@ describe('discussions', () => {
     const talk = await ask(alice, text, { kind: 'discussion' })
     expect(talk.kind).toBe('discussion')
     expect(days(talk)).toBe(30)
-    expect(days(await ask(alice, CLEANER_ASK))).toBe(1)
+    expect(days(await ask(alice, CLEANER_ASK))).toBe(3)
     const long = { text, kind: 'discussion', expires_in_hours: 24 * 90 }
     expect(days((await ok(alice, 'POST', '/v1/asks', long)).ask)).toBe(90)
     await refused(alice, 'POST', '/v1/asks', { ...long, kind: 'request' }, [

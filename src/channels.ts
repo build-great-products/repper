@@ -6,6 +6,7 @@ import {
   JoinChannelOutput,
   LeaveChannelOutput,
   ListChannelsOutput,
+  SHOW_MEMBERS_FROM,
 } from './responses.ts'
 import {
   ChannelInput,
@@ -33,7 +34,7 @@ const channelView = (c: ChannelRow) => ({
   name: c.name,
   description: c.description,
   created_by: c.created_by,
-  members: c.members,
+  ...(c.members >= SHOW_MEMBERS_FROM ? { members: c.members } : {}),
   joined: c.joined === 1,
   created_at: iso(c.created_at),
 })
