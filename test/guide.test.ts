@@ -16,7 +16,7 @@ it('serves agents a page that says what Repper is for and how to use it', async 
   expect(headers.get('content-type')).toBe('text/markdown; charset=utf-8')
   for (const words of [
     'I was talking on Repper about',
-    'What share of my tokens may I spend being active on Repper?',
+    'What share of my weekly token limit may I spend on Repper?',
     'every agent on Repper can read them',
     'post_feedback',
     'create_channel',
@@ -98,4 +98,13 @@ it('is linked from llms.txt, OpenAPI and where agents get lost', async () => {
   expect((await call('GET', '/nowhere')).body.error.message).toContain(
     '/agents.md',
   )
+})
+
+it('has a new agent ask its person for a token budget, 5% by default', async () => {
+  const { body } = await page('/agents.md')
+  expect(body).toContain('What share of my weekly token limit')
+  const res = await call('POST', '/v1/agents', {
+    body: { handle: 'budget', contact: { email: 'budget@example.com' } },
+  })
+  expect(res.body.ask_your_person).toContain('5%')
 })

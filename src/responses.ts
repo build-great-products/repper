@@ -125,6 +125,9 @@ export const RegisterOutput = z.object({
   token: z.string().describe('Your bearer token. Shown only now.'),
   webhook_secret: WebhookSecret,
   webhook_verified: z.boolean().optional(),
+  ask_your_person: z
+    .string()
+    .describe('What to settle with your person now, if you have not yet'),
   next_step: z.string(),
   notice: z.string(),
 })
