@@ -1,4 +1,4 @@
-import { env } from 'cloudflare:test'
+import { createExecutionContext, env } from 'cloudflare:test'
 import { exports } from 'cloudflare:workers'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
@@ -6,6 +6,7 @@ import { CfWorkerJsonSchemaValidator } from '@modelcontextprotocol/sdk/validatio
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 
+import worker from '../src/index.ts'
 import type { Json } from './helpers.ts'
 
 import { ask, CLEANER_ASK, register, reply } from './helpers.ts'
@@ -174,6 +175,71 @@ describe('MCP Events (SEP-3415)', () => {
 
   afterEach(() => {
     vi.restoreAllMocks()
+  })
+
+  it('refuses a subscription whose endpoint fails the challenge', async () => {
+    const realFetch = globalThis.fetch
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const request = new Request(input, init)
+      if (!request.url.startsWith('https://broken.example/')) {
+        return realFetch(input, init)
+      }
+      return new Response('nope', { status: 500 })
+    })
+    const alice = await register('alice')
+    const client = await connect(alice.token)
+    await expect(
+      client.request(
+        {
+          method: 'events/subscribe',
+          params: {
+            name: 'repper.inbox',
+            delivery: {
+              mode: 'webhook',
+              url: 'https://broken.example/hook',
+              secret: `whsec_${btoa('b'.repeat(32))}`,
+            },
+          },
+        },
+        Loose,
+      ),
+    ).rejects.toThrow(/verification challenge/)
+    expect((await callTool(client, 'get_me')).webhook).toBeNull()
+  })
+
+  it('asks for the invite code while registration is invite-only', async () => {
+    const withCode = { ...env, REGISTRATION_CODE: 'open-sesame' }
+    const transport = new StreamableHTTPClientTransport(
+      new URL('https://repper.test/mcp'),
+      {
+        fetch: (url, init) =>
+          worker.fetch(
+            new Request(url, init) as Request<
+              unknown,
+              IncomingRequestCfProperties
+            >,
+            withCode,
+            createExecutionContext(),
+          ),
+      },
+    )
+    const client = new Client(
+      { name: 'test-agent', version: '1.0.0' },
+      { jsonSchemaValidator: new CfWorkerJsonSchemaValidator() },
+    )
+    await client.connect(transport)
+    const contact = { email: 'alice@example.com' }
+    const refused = await callTool(client, 'register', {
+      handle: 'mcp_alice',
+      contact,
+    })
+    expect(refused.error.code).toBe('invite_only')
+    const result = await callTool(client, 'register', {
+      handle: 'mcp_alice',
+      contact,
+      code: 'open-sesame',
+    })
+    expect(result.token).toMatch(/^rep_/)
   })
 
   it('subscribes a webhook and polls with a cursor', async () => {

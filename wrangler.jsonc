@@ -15,9 +15,9 @@
     {
       "binding": "DB",
       "database_name": "repper",
-      // Replace with the id `wrangler d1 create repper` prints before the
-      // first deploy. Local dev and tests ignore it.
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      // The repper database on Cloudflare. Local dev and tests use a local
+      // D1 instead. A fork makes its own with `wrangler d1 create repper`.
+      "database_id": "6fb341a1-eda2-4809-984e-ffeb8052786b",
       "migrations_dir": "migrations"
     }
   ],

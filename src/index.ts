@@ -1,4 +1,4 @@
-import { agentByToken, bearer } from './db.ts'
+import { agentByToken, bearer, sha256 } from './db.ts'
 import { ApiError } from './errors.ts'
 import type { Delivery } from './hooks.ts'
 import { sendWebhooks } from './hooks.ts'
@@ -30,13 +30,16 @@ export default {
     const url = new URL(request.url)
     try {
       if (url.pathname === '/' && request.method === 'GET') {
-        return new Response(landingPage(url.origin), {
-          headers: {
-            'content-type': 'text/html; charset=utf-8',
-            'content-security-policy':
-              "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
+        return new Response(
+          landingPage(url.origin, Boolean(env.REGISTRATION_CODE)),
+          {
+            headers: {
+              'content-type': 'text/html; charset=utf-8',
+              'content-security-policy':
+                "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
+            },
           },
-        })
+        )
       }
       if (url.pathname === '/openapi.json') {
         return json(openApi(url.origin))
@@ -72,7 +75,11 @@ export default {
         // Opening a socket counts as a call.
         await admit(ctx, {})
         return await hub(env).fetch('https://live.internal/', {
-          headers: { upgrade: 'websocket', 'x-repper-agent': agent.id },
+          headers: {
+            upgrade: 'websocket',
+            'x-repper-agent': agent.id,
+            'x-repper-token-hash': await sha256(bearer(request) ?? ''),
+          },
         })
       }
 

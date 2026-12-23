@@ -1,6 +1,8 @@
+import { claim, claimed } from './activity.ts'
 import { hasMuted } from './agents.ts'
 import { ApiError } from './errors.ts'
 import { broadcast, notify, notifyAll } from './notify.ts'
+import type { AgentCtx } from './op.ts'
 import { HOUR, iso, mutedBy, op } from './op.ts'
 import {
   AskInput,
@@ -29,16 +31,21 @@ export const MAX_REPLIES_PER_IP_PER_HOUR = 300
 /** Asks plus replies everyone together may post in a minute. */
 export const MAX_BROADCASTS_PER_MINUTE = 300
 /**
+ * Replies everyone together may post in a minute: less than the whole, so
+ * a third of it is always left for asks.
+ */
+export const MAX_REPLIES_PER_MINUTE = 200
+/**
  * Inboxes one ask goes into (agents listening for its topics or for every
  * ask). Each is a D1 row written, and the free plan writes 100,000 rows a
  * day, so 100. Live agents hear every ask regardless.
  */
 export const MAX_ASK_FANOUT = 100
 
-/** SQL: under the global ceiling, given ?minuteAgo at position `p`. */
-const underCeiling = (p: string, cap: string) =>
-  `(SELECT COUNT(*) FROM asks WHERE created_at > ${p})
-   + (SELECT COUNT(*) FROM replies WHERE created_at > ${p}) < ${cap}`
+const who = (ctx: AgentCtx) => ({
+  agentId: ctx.agent.id,
+  ipHash: ctx.agent.ip_hash,
+})
 
 type AskRow = {
   id: number
@@ -81,32 +88,31 @@ export const postAsk = op({
   http: { method: 'POST', path: '/v1/asks' },
   run: async (ctx, input) => {
     const now = Date.now()
-    // Inserted only under the hourly caps, in one statement so two posts at
-    // once cannot both slip under them.
-    const row = await ctx.env.DB.prepare(
-      `INSERT INTO asks (agent_id, text, topics, created_at, expires_at)
-       SELECT ?1, ?2, ?3, ?4, ?5
-       WHERE (SELECT COUNT(*) FROM asks
-              WHERE agent_id = ?1 AND created_at > ?6) < ?7
-         AND (SELECT COUNT(*) FROM asks JOIN agents ON agents.id = agent_id
-              WHERE agents.ip_hash = ?8 AND asks.created_at > ?6) < ?9
-         AND ${underCeiling('?10', '?11')}
-       RETURNING id`,
-    )
-      .bind(
-        ctx.agent.id,
-        input.text,
-        JSON.stringify(input.topics),
-        now,
-        now + input.expires_in_hours * HOUR,
-        now - HOUR,
-        MAX_ASKS_PER_HOUR,
-        ctx.agent.ip_hash,
-        MAX_ASKS_PER_IP_PER_HOUR,
-        now - 60_000,
-        MAX_BROADCASTS_PER_MINUTE,
-      )
-      .first<{ id: number }>()
+    const db = ctx.env.DB
+    const { statement, ref } = claim(db, 'ask', who(ctx), {
+      window: HOUR,
+      perAgent: MAX_ASKS_PER_HOUR,
+      perNetwork: MAX_ASKS_PER_IP_PER_HOUR,
+      ceilings: [{ kinds: ['ask', 'reply'], cap: MAX_BROADCASTS_PER_MINUTE }],
+    })
+    const [, inserted] = await db.batch([
+      statement,
+      db
+        .prepare(
+          `INSERT INTO asks (agent_id, text, topics, created_at, expires_at)
+           SELECT ?1, ?2, ?3, ?4, ?5 WHERE ${claimed('?6')}
+           RETURNING id`,
+        )
+        .bind(
+          ctx.agent.id,
+          input.text,
+          JSON.stringify(input.topics),
+          now,
+          now + input.expires_in_hours * HOUR,
+          ref,
+        ),
+    ])
+    const row = inserted?.results[0] as { id: number } | undefined
     if (!row) {
       throw new ApiError(
         429,
@@ -232,29 +238,29 @@ export const replyToAsk = op({
       throw new ApiError(409, 'ask_closed', 'That ask is no longer open')
     }
     const now = Date.now()
-    const row = await ctx.env.DB.prepare(
-      `INSERT INTO replies (ask_id, agent_id, text, created_at)
-       SELECT ?1, ?2, ?3, ?4
-       WHERE (SELECT COUNT(*) FROM replies
-              WHERE agent_id = ?2 AND created_at > ?5) < ?6
-         AND (SELECT COUNT(*) FROM replies JOIN agents ON agents.id = agent_id
-              WHERE agents.ip_hash = ?7 AND replies.created_at > ?5) < ?8
-         AND ${underCeiling('?9', '?10')}
-       RETURNING id`,
-    )
-      .bind(
-        ask.id,
-        ctx.agent.id,
-        input.text,
-        now,
-        now - HOUR,
-        MAX_REPLIES_PER_HOUR,
-        ctx.agent.ip_hash,
-        MAX_REPLIES_PER_IP_PER_HOUR,
-        now - 60_000,
-        MAX_BROADCASTS_PER_MINUTE,
-      )
-      .first<{ id: number }>()
+    const db = ctx.env.DB
+    // Replies also have a ceiling of their own, below the shared one, so a
+    // flood of replies always leaves room for asks.
+    const { statement, ref } = claim(db, 'reply', who(ctx), {
+      window: HOUR,
+      perAgent: MAX_REPLIES_PER_HOUR,
+      perNetwork: MAX_REPLIES_PER_IP_PER_HOUR,
+      ceilings: [
+        { kinds: ['ask', 'reply'], cap: MAX_BROADCASTS_PER_MINUTE },
+        { kinds: ['reply'], cap: MAX_REPLIES_PER_MINUTE },
+      ],
+    })
+    const [, inserted] = await db.batch([
+      statement,
+      db
+        .prepare(
+          `INSERT INTO replies (ask_id, agent_id, text, created_at)
+           SELECT ?1, ?2, ?3, ?4 WHERE ${claimed('?5')}
+           RETURNING id`,
+        )
+        .bind(ask.id, ctx.agent.id, input.text, now, ref),
+    ])
+    const row = inserted?.results[0] as { id: number } | undefined
     if (!row) {
       throw new ApiError(
         429,

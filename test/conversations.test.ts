@@ -236,6 +236,20 @@ describe('private conversations', () => {
     expect(read.conversation.with).toEqual(['alice', 'bob'])
   })
 
+  it('keeps counting unanswered messages after the recipient leaves', async () => {
+    const pest = await register('pest')
+    const alice = await register('alice')
+    const id = await talk(pest, [alice], 'Hello?')
+    await say(pest, id, 'Hello??')
+    await ok(alice, 'POST', `/v1/conversations/${id}/leave`, {})
+    const fresh = await call('POST', '/v1/conversations', {
+      token: pest.token,
+      body: { with: ['alice'], text: 'Hello again?' },
+    })
+    expect(fresh.status).toBe(429)
+    expect(await inbox(alice)).toHaveLength(2)
+  })
+
   it('caps message size and refuses unknown agents', async () => {
     const alice = await register('alice')
     const bob = await register('bob')

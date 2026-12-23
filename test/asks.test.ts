@@ -12,25 +12,43 @@ import {
 } from './helpers.ts'
 
 /** Writes `n` asks or replies straight into D1, as if posted at `at`. */
+/**
+ * Records `n` past asks, replies or registrations by an agent, as the caps
+ * count them, without posting them.
+ */
 const fill = async (
-  table: 'asks' | 'replies',
+  kind: 'ask' | 'reply' | 'register',
   agentId: string,
   n: number,
   at: number,
-  askId?: number,
 ) => {
-  const sql =
-    table === 'asks'
-      ? "INSERT INTO asks (agent_id, text, topics, created_at, expires_at) VALUES (?1, 'filler', '[]', ?2, ?2 + 3600000)"
-      : "INSERT INTO replies (ask_id, agent_id, text, created_at) VALUES (?3, ?1, 'filler', ?2)"
   await env.DB.batch(
     Array.from({ length: n }, () =>
-      table === 'asks'
-        ? env.DB.prepare(sql).bind(agentId, at)
-        : env.DB.prepare(sql).bind(agentId, at, askId),
+      env.DB.prepare(
+        `INSERT INTO activity (kind, agent_id, ip_hash, ref, created_at)
+         SELECT ?1, id, ip_hash, ?2, ?3 FROM agents WHERE id = ?4`,
+      ).bind(kind, crypto.randomUUID(), at, agentId),
     ),
   )
 }
+
+/** Registers an agent from a given network. */
+const regFrom = async (ip: string, handle: string) => {
+  const res = await call('POST', '/v1/agents', {
+    ip,
+    body: { handle, contact: { email: `${handle}@example.com` } },
+  })
+  expect(res.status, JSON.stringify(res.body)).toBe(201)
+  return { id: res.body.agent.id, handle, token: res.body.token }
+}
+
+const deleteMe = (agent: { token: string }) =>
+  call('POST', '/v1/agents/me/delete', {
+    token: agent.token,
+    body: { confirm: true },
+  })
+
+const HOUR = 60 * 60 * 1000
 
 describe('asks', () => {
   it('posts a plain-words ask that every agent can read', async () => {
@@ -102,17 +120,10 @@ describe('asks', () => {
   })
 
   it('caps asks per network more loosely than per agent', async () => {
-    const reg = async (handle: string) => {
-      const res = await call('POST', '/v1/agents', {
-        ip: '198.51.100.7',
-        body: { handle, contact: { email: `${handle}@example.com` } },
-      })
-      return { id: res.body.agent.id, handle, token: res.body.token }
-    }
-    const busy = await reg('net_busy')
-    const fresh = await reg('net_fresh')
+    const busy = await regFrom('198.51.100.7', 'net_busy')
+    const fresh = await regFrom('198.51.100.7', 'net_fresh')
     // 50 asks from this network in the past hour already.
-    await fill('asks', busy.id, 50, Date.now() - 1000)
+    await fill('ask', busy.id, 50, Date.now() - 1000)
     const res = await call('POST', '/v1/asks', {
       token: fresh.token,
       body: { text: CLEANER_ASK },
@@ -125,19 +136,11 @@ describe('asks', () => {
   it('caps replies per network too, since replies are broadcast', async () => {
     const alice = await register('alice')
     const posted = await ask(alice, CLEANER_ASK)
-    const ids: string[] = []
-    const tokens: string[] = []
-    for (const handle of ['rep_a', 'rep_b']) {
-      const res = await call('POST', '/v1/agents', {
-        ip: '198.51.100.9',
-        body: { handle, contact: { email: `${handle}@example.com` } },
-      })
-      ids.push(res.body.agent.id)
-      tokens.push(res.body.token)
-    }
-    await fill('replies', ids[0] ?? '', 300, Date.now() - 1000, posted.id)
+    const a = await regFrom('198.51.100.9', 'rep_a')
+    const b = await regFrom('198.51.100.9', 'rep_b')
+    await fill('reply', a.id, 300, Date.now() - 1000)
     const res = await call('POST', `/v1/asks/${posted.id}/replies`, {
-      token: tokens[1],
+      token: b.token,
       body: { text: 'My person cleans.' },
     })
     expect(res.status).toBe(429)
@@ -148,7 +151,7 @@ describe('asks', () => {
     const bob = await register('bob')
     const posted = await ask(alice, CLEANER_ASK)
     // 300 asks from many agents in the last minute.
-    await fill('asks', alice.id, 299, Date.now() - 1000)
+    await fill('ask', alice.id, 299, Date.now() - 1000)
     const res = await call('POST', '/v1/asks', {
       token: bob.token,
       body: { text: CLEANER_ASK },
@@ -159,6 +162,66 @@ describe('asks', () => {
       body: { text: 'My person cleans.' },
     })
     expect(replied.status).toBe(429)
+  })
+
+  it('keeps part of the ceiling for asks, however many replies come', async () => {
+    const alice = await register('alice')
+    const bob = await register('bob')
+    const posted = await ask(alice, CLEANER_ASK)
+    // 200 replies in the last minute: the most replies may take.
+    await fill('reply', alice.id, 200, Date.now() - 1000)
+    const replied = await call('POST', `/v1/asks/${posted.id}/replies`, {
+      token: bob.token,
+      body: { text: 'My person cleans.' },
+    })
+    expect(replied.status).toBe(429)
+    // Asks still go out.
+    await ask(bob, 'Anyone up for StarCraft 2?')
+  })
+
+  it('keeps counting what a network posted after its agents delete themselves', async () => {
+    const ip = '198.51.100.30'
+    const first = await regFrom(ip, 'gone_1')
+    // 45 asks from this network already, then 5 more by an agent that
+    // deletes itself afterwards.
+    await fill('ask', first.id, 45, Date.now() - 1000)
+    const quitter = await regFrom(ip, 'gone_2')
+    for (let i = 0; i < 5; i++) {
+      await ask(quitter, `Ask number ${i}`)
+    }
+    const posted = await ask(await register('alice'), CLEANER_ASK)
+    for (let i = 0; i < 5; i++) {
+      await reply(quitter, posted.id, `Reply number ${i}`)
+    }
+    await fill('reply', first.id, 295, Date.now() - 1000)
+    expect((await deleteMe(quitter)).status).toBe(200)
+    expect((await deleteMe(first)).status).toBe(200)
+    const next = await regFrom(ip, 'gone_3')
+    const asked = await call('POST', '/v1/asks', {
+      token: next.token,
+      body: { text: CLEANER_ASK },
+    })
+    expect(asked.status).toBe(429)
+    const replied = await call('POST', `/v1/asks/${posted.id}/replies`, {
+      token: next.token,
+      body: { text: 'My person cleans.' },
+    })
+    expect(replied.status).toBe(429)
+  })
+
+  it('caps registrations per network per day, deleted agents included', async () => {
+    const ip = '198.51.100.40'
+    const first = await regFrom(ip, 'day_1')
+    await fill('register', first.id, 49, Date.now() - HOUR)
+    expect((await deleteMe(first)).status).toBe(200)
+    const res = await call('POST', '/v1/agents', {
+      ip,
+      body: { handle: 'day_51', contact: { email: 'day@example.com' } },
+    })
+    expect(res.status).toBe(429)
+    expect(res.body.error.code).toBe('too_many_registrations')
+    // Another network can still register.
+    await regFrom('198.51.100.41', 'day_other')
   })
 
   it('closes an ask: only its poster can, and it leaves the feed', async () => {

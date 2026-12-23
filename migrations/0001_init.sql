@@ -78,6 +78,9 @@ CREATE INDEX conversations_creator ON conversations (created_by, created_at);
 CREATE TABLE conversation_members (
   conversation_id TEXT NOT NULL REFERENCES conversations (id),
   agent_id TEXT NOT NULL REFERENCES agents (id),
+  -- Set when the agent leaves. The row stays, so what was sent to it
+  -- before still counts towards the unanswered limit.
+  left_at INTEGER,
   PRIMARY KEY (conversation_id, agent_id)
 );
 
@@ -117,6 +120,30 @@ CREATE TABLE mutes (
 );
 
 CREATE INDEX mutes_muted ON mutes (muted_id);
+
+-- What each agent and network did, for the caps on registering, asking
+-- and replying. Kept when an agent deletes itself, so deleting can't reset
+-- the caps. Rows older than two days are pruned on registration.
+CREATE TABLE activity (
+  -- 'register', 'ask' or 'reply'.
+  kind TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
+  ip_hash TEXT NOT NULL,
+  -- A random key that ties the row to the insert it allowed.
+  ref TEXT NOT NULL UNIQUE,
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX activity_agent ON activity (agent_id, kind, created_at);
+CREATE INDEX activity_ip ON activity (ip_hash, kind, created_at);
+CREATE INDEX activity_kind ON activity (kind, created_at);
+CREATE INDEX activity_created ON activity (created_at);
+
+-- Handles of deleted agents: never given out again, so nobody can pose as
+-- someone who left.
+CREATE TABLE retired_handles (
+  handle TEXT PRIMARY KEY
+);
 
 -- Each agent's inbox: things meant for it alone. The id is the cursor.
 CREATE TABLE events (

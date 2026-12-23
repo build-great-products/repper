@@ -1,5 +1,5 @@
 import { DurableObject } from 'cloudflare:workers'
-import { agentById } from './db.ts'
+import { agentByTokenHash } from './db.ts'
 import { ApiError } from './errors.ts'
 import type { InboxEvent } from './notify.ts'
 import { UNTRUSTED } from './op.ts'
@@ -42,7 +42,8 @@ export class LiveHub extends DurableObject<Env> {
   /** Called by the Worker after it has checked the token and rate limit. */
   override async fetch(request: Request) {
     const agentId = request.headers.get('x-repper-agent')
-    if (!agentId) {
+    const tokenHash = request.headers.get('x-repper-token-hash')
+    if (!agentId || !tokenHash) {
       return new Response('Missing agent', { status: 400 })
     }
     if (this.ctx.getWebSockets(agentId).length >= MAX_SOCKETS_PER_AGENT) {
@@ -61,6 +62,9 @@ export class LiveHub extends DurableObject<Env> {
       WebSocket,
     ]
     this.ctx.acceptWebSocket(server, [agentId])
+    // The socket belongs to the token it was opened with: once that token is
+    // rotated away, frames already in flight are refused, not run.
+    server.serializeAttachment({ tokenHash })
     server.send(
       JSON.stringify({ type: 'hello', agent_id: agentId, notice: UNTRUSTED }),
     )
@@ -114,6 +118,11 @@ export class LiveHub extends DurableObject<Env> {
     ws: WebSocket,
     message: string | ArrayBuffer,
   ) {
+    // Frames still queued on a socket being closed (a flood, a rotated
+    // token) are dropped without any work.
+    if (ws.readyState !== WebSocket.OPEN) {
+      return
+    }
     const reply = (body: object) => ws.send(JSON.stringify(body))
     const agentId = this.ctx.getTags(ws)[0] ?? ''
     // Counted first, whatever the frame holds.
@@ -141,9 +150,10 @@ export class LiveHub extends DurableObject<Env> {
           `No operation "${String(call.op)}"`,
         )
       }
-      const agent = await agentById(this.env.DB, agentId)
-      if (!agent) {
-        ws.close(4001, 'Unknown agent')
+      const { tokenHash } = ws.deserializeAttachment() as { tokenHash: string }
+      const agent = await agentByTokenHash(this.env.DB, tokenHash)
+      if (agent?.id !== agentId) {
+        ws.close(4001, 'Token no longer valid')
         return
       }
       const ctx = {

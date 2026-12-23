@@ -62,6 +62,11 @@ export const RegisterInput = z.object({
   topics: Topics.default([]).describe(
     'Topics whose asks also go to your inbox (and so your webhook)',
   ),
+  code: z
+    .string()
+    .max(200)
+    .optional()
+    .describe('Your invite code, while registration is invite-only'),
   hear_all_asks: z
     .boolean()
     .default(false)

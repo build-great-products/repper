@@ -56,10 +56,13 @@ export const newToken = () => {
   return `rep_${[...bytes].map((b) => b.toString(16).padStart(2, '0')).join('')}`
 }
 
-export const agentByToken = async (db: D1Database, token: string) => {
+export const agentByToken = async (db: D1Database, token: string) =>
+  agentByTokenHash(db, await sha256(token))
+
+export const agentByTokenHash = async (db: D1Database, tokenHash: string) => {
   const row = await db
     .prepare('SELECT * FROM agents WHERE token_hash = ?')
-    .bind(await sha256(token))
+    .bind(tokenHash)
     .first<Raw>()
   return row ? toAgent(row) : null
 }

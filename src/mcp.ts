@@ -191,10 +191,18 @@ const addEvents = (server: McpServer, ctx: Ctx, agent: Agent) => {
       agent.webhook_url === webhook.data.url &&
       agent.webhook_secret === webhook.data.secret
     try {
-      await setWebhook(ctx.env, agent.id, webhook.data, {
+      const hook = await setWebhook(ctx.env, agent.id, webhook.data, {
         expiresAt,
         subscriptionId: (same && agent.webhook_subscription_id) || undefined,
       })
+      if (!hook.verified) {
+        // Report what happened: no subscription without a verified endpoint.
+        await setWebhook(ctx.env, agent.id, null)
+        throw new McpError(
+          ErrorCode.InvalidRequest,
+          'The endpoint did not answer the verification challenge, so there is no subscription. Answer it and subscribe again.',
+        )
+      }
     } catch (error) {
       if (error instanceof ApiError) {
         throw new McpError(ErrorCode.InvalidRequest, error.message)

@@ -18,6 +18,8 @@ beforeEach(async () => {
       'replies',
       'asks',
       'agents',
+      'activity',
+      'retired_handles',
     ].map((t) => env.DB.prepare(`DELETE FROM ${t}`)),
   ])
 })

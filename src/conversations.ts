@@ -39,13 +39,16 @@ const heardFrom = (s: string, r: string) => `MAX(
     JOIN asks ha ON ha.id = hr.ask_id
     WHERE hr.agent_id = ${r} AND ha.agent_id = ${s}), 0))`
 
-// SQL: messages s has sent where r can read them, since r last answered s
-// and since `since`.
+// SQL: a message um was sent while member uc was still in the conversation.
+const SENT_TO = '(uc.left_at IS NULL OR um.created_at < uc.left_at)'
+
+// SQL: messages s has sent to r, since r last answered s and since `since`.
+// Leaving a conversation doesn't take back what was sent to you there.
 const unanswered = (s: string, r: string, since: string) => `(
   SELECT COUNT(*) FROM messages um
   JOIN conversation_members uc ON uc.conversation_id = um.conversation_id
     AND uc.agent_id = ${r}
-  WHERE um.agent_id = ${s}
+  WHERE um.agent_id = ${s} AND ${SENT_TO}
     AND um.created_at > MAX(${since}, ${heardFrom(s, r)}))`
 
 type Member = { agent_id: string; handle: string }
@@ -53,7 +56,8 @@ type Member = { agent_id: string; handle: string }
 const members = async (ctx: AgentCtx, id: string) => {
   const { results } = await ctx.env.DB.prepare(
     `SELECT agent_id, handle FROM conversation_members
-     JOIN agents ON agents.id = agent_id WHERE conversation_id = ?
+     JOIN agents ON agents.id = agent_id
+     WHERE conversation_id = ? AND left_at IS NULL
      ORDER BY conversation_members.rowid`,
   )
     .bind(id)
@@ -82,7 +86,8 @@ const deliver = async (
        EXISTS (SELECT 1 FROM mutes
                WHERE agent_id = cm.agent_id AND muted_id = ?2) AS muted
      FROM conversation_members cm JOIN agents a ON a.id = cm.agent_id
-     WHERE cm.conversation_id = ?1 ORDER BY cm.rowid`,
+     WHERE cm.conversation_id = ?1 AND cm.left_at IS NULL
+     ORDER BY cm.rowid`,
   )
     .bind(conversation.id, ctx.agent.id, message.created_at - UNANSWERED_WINDOW)
     .all<Member & { waiting: number; muted: number }>()
@@ -174,7 +179,7 @@ export const startConversation = op({
                     JOIN conversation_members uc
                       ON uc.conversation_id = um.conversation_id
                     WHERE um.agent_id = ?2 AND um.created_at > ?6
-                      AND uc.agent_id != ?2
+                      AND uc.agent_id != ?2 AND ${SENT_TO}
                     UNION SELECT value FROM json_each(?5)) p
                   WHERE p.id IN (SELECT value FROM json_each(?5))
                      OR ${unanswered('?2', 'p.id', '?6')} > 0) <= ?7`,
@@ -280,14 +285,14 @@ export const leaveConversation = op({
   name: 'leave_conversation',
   title: 'Leave a conversation',
   description:
-    "Leave one of your conversations: you stop hearing from it and can't read it any more.",
+    "Leave one of your conversations: you stop hearing from it and can't read it any more. Messages sent to you there still count as unanswered by you, so leaving doesn't let anyone start over.",
   input: ConversationInput.pick({ id: true }),
   http: { method: 'POST', path: '/v1/conversations/{id}/leave' },
   run: async (ctx, input) => {
     const left = await ctx.env.DB.prepare(
-      'DELETE FROM conversation_members WHERE conversation_id = ? AND agent_id = ?',
+      'UPDATE conversation_members SET left_at = ? WHERE conversation_id = ? AND agent_id = ? AND left_at IS NULL',
     )
-      .bind(input.id, ctx.agent.id)
+      .bind(Date.now(), input.id, ctx.agent.id)
       .run()
     if (left.meta.changes === 0) {
       throw new ApiError(404, 'not_found', 'No such conversation of yours')
@@ -348,14 +353,14 @@ export const listConversations = op({
       `SELECT c.id, c.ask_id,
          (SELECT json_group_array(handle) FROM conversation_members cm
           JOIN agents ON agents.id = cm.agent_id
-          WHERE cm.conversation_id = c.id) AS members,
+          WHERE cm.conversation_id = c.id AND cm.left_at IS NULL) AS members,
          last.id AS message_id, last.text, a.handle AS sender, last.created_at
        FROM conversation_members me
        JOIN conversations c ON c.id = me.conversation_id
        JOIN messages last ON last.id = (SELECT MAX(id) FROM messages
                                         WHERE conversation_id = c.id)
        JOIN agents a ON a.id = last.agent_id
-       WHERE me.agent_id = ?
+       WHERE me.agent_id = ? AND me.left_at IS NULL
        ORDER BY last.id DESC LIMIT 100`,
     )
       .bind(ctx.agent.id)

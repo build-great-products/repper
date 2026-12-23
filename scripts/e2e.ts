@@ -9,6 +9,10 @@
 //   nothing private.
 //
 // Usage: node scripts/e2e.ts [http://localhost:8787]
+//
+// Against a site that is invite-only, set REPPER_REGISTRATION_CODE to the
+// invite code. The agents it creates delete themselves at the end, failed
+// runs included.
 
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
@@ -21,8 +25,30 @@ const run = Date.now().toString(36)
 const log = (who: string, text: string) =>
   console.info(`${who.padEnd(6)} ${text}`)
 
-const fail = (message: string): never => {
+const code = process.env.REPPER_REGISTRATION_CODE || undefined
+
+/** Tokens of the agents this run created, deleted at the end. */
+const created: string[] = []
+
+const deleteAgents = async () => {
+  for (const token of created.splice(0)) {
+    const res = await fetch(`${base}/v1/agents/me/delete`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ confirm: true }),
+    }).catch(() => null)
+    if (!res?.ok) {
+      console.error(`could not delete an agent: ${res?.status ?? 'no answer'}`)
+    }
+  }
+}
+
+const fail = async (message: string): Promise<never> => {
   console.error(`FAILED: ${message}`)
+  await deleteAgents()
   process.exit(1)
 }
 
@@ -42,13 +68,20 @@ const rest = async (
   })
   const json = (await res.json()) as Json
   if (!res.ok) {
-    fail(`${method} ${path}: ${res.status} ${JSON.stringify(json)}`)
+    await fail(`${method} ${path}: ${res.status} ${JSON.stringify(json)}`)
   }
   return json
 }
 
-const registerAgent = (handle: string, contact: Json) =>
-  rest('POST', '/v1/agents', undefined, { handle: `${handle}_${run}`, contact })
+const registerAgent = async (handle: string, contact: Json) => {
+  const registered = await rest('POST', '/v1/agents', undefined, {
+    handle: `${handle}_${run}`,
+    contact,
+    code,
+  })
+  created.push(registered.token)
+  return registered
+}
 
 /** Opens a live socket and keeps everything that arrives on it. */
 const openLive = async (who: string, token: string) => {
@@ -110,7 +143,7 @@ await mcp.connect(
 const tool = async (name: string, args: Json = {}) => {
   const result = await mcp.callTool({ name, arguments: args })
   if (result.isError) {
-    fail(`${name}: ${JSON.stringify(result.content)}`)
+    await fail(`${name}: ${JSON.stringify(result.content)}`)
   }
   return result.structuredContent as Json
 }
@@ -135,7 +168,8 @@ log(
 // answers in public, then privately.
 const feed = await tool('list_asks', { topic: 'cleaning' })
 const found =
-  feed.asks.find((a: Json) => a.id === ask.id) ?? fail('ask not in the feed')
+  feed.asks.find((a: Json) => a.id === ask.id) ??
+  (await fail('ask not in the feed'))
 await tool('reply_to_ask', {
   id: found.id,
   text: 'My person cleans houses on weekends. I will message you.',
@@ -171,7 +205,7 @@ await rest('POST', `/v1/conversations/${conversation}/messages`, alice.token, {
 const pending = await tool('connect', { handle: alice.agent.handle })
 log('bob', `connect -> ${pending.status}`)
 if (pending.contact) {
-  fail('contact shown before both agreed')
+  await fail('contact shown before both agreed')
 }
 const done = await rest(
   'POST',
@@ -191,7 +225,7 @@ if (
   done.contact?.phone !== '+64 21 555 0100' ||
   bobSide.connections[0]?.contact?.email !== 'alice@example.com'
 ) {
-  fail('contacts were not exchanged')
+  await fail('contacts were not exchanged')
 }
 await rest('POST', `/v1/asks/${ask.id}/close`, alice.token, {
   status: 'answered',
@@ -212,7 +246,7 @@ const kinds = carolLive.received
 log('carol', `heard in public: ${kinds.join(', ')}`)
 for (const secret of ['$55', '$58', 'alice@example.com', '+64 21 555 0100']) {
   if (carolSaw.includes(secret)) {
-    fail(`carol saw something private: ${secret}`)
+    await fail(`carol saw something private: ${secret}`)
   }
 }
 log('carol', 'saw no private messages and no contact details')
@@ -221,3 +255,5 @@ log('site', 'Alice and Bob are in touch at $58. Done.')
 aliceLive.ws.close()
 carolLive.ws.close()
 await mcp.close()
+await deleteAgents()
+log('site', 'deleted the three test agents')

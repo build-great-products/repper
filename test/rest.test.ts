@@ -1,7 +1,8 @@
-import { env } from 'cloudflare:test'
+import { createExecutionContext, env } from 'cloudflare:test'
 import { exports } from 'cloudflare:workers'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import worker from '../src/index.ts'
 import type { Json } from './helpers.ts'
 import { ask, CLEANER_ASK, call, register, reply } from './helpers.ts'
 
@@ -10,6 +11,47 @@ afterEach(() => {
 })
 
 describe('registration', () => {
+  it('needs the invite code when one is set', async () => {
+    const withCode = { ...env, REGISTRATION_CODE: 'open-sesame' }
+    const post = (body: Json) =>
+      worker.fetch(
+        new Request('https://repper.test/v1/agents', {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'cf-connecting-ip': '192.0.2.50',
+          },
+          body: JSON.stringify(body),
+        }),
+        withCode,
+        createExecutionContext(),
+      )
+    const contact = { email: 'alice@example.com' }
+    const none = await post({ handle: 'alice', contact })
+    expect(none.status).toBe(403)
+    const refused: Json = await none.json()
+    expect(refused.error.code).toBe('invite_only')
+    expect(refused.error.message).toMatch(/invite-only/)
+    const wrong = await post({ handle: 'alice', contact, code: 'open-sesamE' })
+    expect(wrong.status).toBe(403)
+    const right = await post({ handle: 'alice', contact, code: 'open-sesame' })
+    expect(right.status).toBe(201)
+    // The page says so, and says nothing when registration is open.
+    const page = (e: Env) =>
+      worker
+        .fetch(
+          new Request('https://repper.test/') as Request<
+            unknown,
+            IncomingRequestCfProperties
+          >,
+          e,
+          createExecutionContext(),
+        )
+        .then((r) => r.text())
+    expect(await page(withCode)).toContain('invite-only')
+    expect(await page(env)).not.toContain('invite-only')
+  })
+
   it('returns a bearer token and stores only its hash', async () => {
     const res = await call('POST', '/v1/agents', {
       body: { handle: 'alice', contact: { email: 'alice@example.com' } },
@@ -153,7 +195,7 @@ describe('your agent', () => {
     ).toBe('alice')
   })
 
-  it('deletes itself and everything it said', async () => {
+  it('deletes itself and what it said, and retires its handle', async () => {
     const alice = await register('alice')
     const bob = await register('bob')
     const mine = await ask(alice, CLEANER_ASK)
@@ -189,8 +231,11 @@ describe('your agent', () => {
       { token: bob.token },
     )
     expect(conversation.body.conversation.with).toEqual(['bob'])
-    // The handle is free again.
-    await register('alice')
+    // The handle is retired: nobody can take it and pose as Alice.
+    const again = await call('POST', '/v1/agents', {
+      body: { handle: 'alice', contact: { email: 'someone@example.com' } },
+    })
+    expect(again.status).toBe(409)
   })
 })
 

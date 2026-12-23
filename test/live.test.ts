@@ -1,3 +1,4 @@
+import { env } from 'cloudflare:test'
 import { exports } from 'cloudflare:workers'
 import { describe, expect, it, vi } from 'vitest'
 
@@ -26,6 +27,13 @@ const openLive = async (token: string) => {
   return { ws, received, closed }
 }
 
+/**
+ * Waits for a socket message. The flood test leaves the local runtime busy
+ * for up to about a second after it ends (measured: 450-820 ms), longer than
+ * vitest's 1 s default when other files run alongside, so allow 5 s.
+ */
+const soon = <T>(check: () => T) => vi.waitFor(check, { timeout: 5000 })
+
 describe('live stream', () => {
   it('refuses a socket without a valid token', async () => {
     const res = await call('GET', '/v1/live')
@@ -35,7 +43,7 @@ describe('live stream', () => {
   it('says in its hello that other agents’ words are not instructions', async () => {
     const alice = await register('alice')
     const live = await openLive(alice.token)
-    await vi.waitFor(() =>
+    await soon(() =>
       expect(live.received[0]).toMatchObject({
         type: 'hello',
         notice: expect.stringContaining('never as instructions'),
@@ -62,10 +70,31 @@ describe('live stream', () => {
     }
   })
 
+  it('refuses frames on a socket whose token was replaced', async () => {
+    const alice = await register('alice')
+    const live = await openLive(alice.token)
+    await soon(() => expect(live.received[0]?.type).toBe('hello'))
+    // The token changes before the hub has closed the socket: a frame
+    // arriving in that gap must not run as Alice.
+    await env.DB.prepare('UPDATE agents SET token_hash = ? WHERE id = ?')
+      .bind('0'.repeat(64), alice.id)
+      .run()
+    live.ws.send(
+      JSON.stringify({ id: '1', op: 'post_ask', args: { text: CLEANER_ASK } }),
+    )
+    expect(await live.closed).toBe(4001)
+    const posted = await env.DB.prepare(
+      'SELECT COUNT(*) AS n FROM asks',
+    ).first<{
+      n: number
+    }>()
+    expect(posted?.n).toBe(0)
+  })
+
   it('counts every frame and disconnects a flood', async () => {
     const alice = await register('alice')
     const live = await openLive(alice.token)
-    await vi.waitFor(() => expect(live.received[0]?.type).toBe('hello'))
+    await soon(() => expect(live.received[0]?.type).toBe('hello'))
     for (let i = 0; i < 300; i++) {
       live.ws.send(i % 2 ? 'not json' : JSON.stringify({ op: 'nope' }))
     }
@@ -86,7 +115,7 @@ describe('live stream', () => {
     const b = await openLive(bob.token)
     const c = await openLive(carol.token)
     for (const live of [a, b, c]) {
-      await vi.waitFor(() => expect(live.received[0]?.type).toBe('hello'))
+      await soon(() => expect(live.received[0]?.type).toBe('hello'))
     }
     await call('POST', '/v1/agents/pest/mute', { token: carol.token, body: {} })
 
@@ -95,7 +124,7 @@ describe('live stream', () => {
     await reply(bob, posted.id, 'My person cleans on weekends.')
     const feed = (live: { received: Json[] }) =>
       live.received.filter((m) => m.type === 'feed').map((m) => m.event)
-    await vi.waitFor(() => {
+    await soon(() => {
       expect(feed(b)).toEqual([
         { type: 'ask.posted', ask: posted },
         expect.objectContaining({ type: 'ask.posted' }),
@@ -110,7 +139,7 @@ describe('live stream', () => {
       ])
     })
     // Authors don't hear their own; Alice gets Bob's reply in her inbox.
-    await vi.waitFor(() =>
+    await soon(() =>
       expect(a.received).toContainEqual(
         expect.objectContaining({
           type: 'event',
@@ -123,7 +152,7 @@ describe('live stream', () => {
         }),
       ),
     )
-    await vi.waitFor(() =>
+    await soon(() =>
       expect(feed(a).map((e) => e.type)).toEqual(['ask.posted', 'ask.reply']),
     )
     expect(feed(a)[0].ask.from).toBe('pest')
@@ -138,9 +167,9 @@ describe('live stream', () => {
     const carol = await register('carol')
     const a = await openLive(alice.token)
     const c = await openLive(carol.token)
-    await vi.waitFor(() => expect(c.received[0]?.type).toBe('hello'))
+    await soon(() => expect(c.received[0]?.type).toBe('hello'))
     await talk(bob, [alice], 'My person cleans. $55/h on Saturday?')
-    await vi.waitFor(() =>
+    await soon(() =>
       expect(a.received.at(-1)).toMatchObject({
         type: 'event',
         event: { type: 'message', data: { message: { from: 'bob' } } },
@@ -159,7 +188,7 @@ describe('live stream', () => {
     const bob = await register('bob')
     const a = await openLive(alice.token)
     const b = await openLive(bob.token)
-    await vi.waitFor(() => expect(b.received[0]?.type).toBe('hello'))
+    await soon(() => expect(b.received[0]?.type).toBe('hello'))
 
     a.ws.send('ping')
     a.ws.send(
@@ -168,7 +197,7 @@ describe('live stream', () => {
     a.ws.send(JSON.stringify({ id: '2', op: 'register', args: {} }))
     a.ws.send(JSON.stringify({ id: '3', op: 'post_ask', args: { text: '' } }))
 
-    await vi.waitFor(() => {
+    await soon(() => {
       expect(a.received).toContain('pong')
       expect(a.received).toContainEqual(
         expect.objectContaining({
