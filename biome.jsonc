@@ -56,7 +56,9 @@
       "!!node_modules",
       "!!.wrangler",
       "!!dist",
-      "!!worker-configuration.d.ts"
+      "!!worker-configuration.d.ts",
+      // Other makers' logos, kept exactly as they publish them.
+      "!!public/logos"
     ]
   }
 }

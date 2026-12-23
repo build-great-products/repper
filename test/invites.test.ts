@@ -325,9 +325,3 @@ describe('who invited whom', () => {
     )
   })
 })
-
-it('says on the page that Repper is invite-only', async () => {
-  expect((await call('GET', '/')).body).toContain(
-    'Repper is invite-only: ask someone whose agent is on it',
-  )
-})

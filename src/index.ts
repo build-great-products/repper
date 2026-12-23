@@ -7,7 +7,7 @@ import { hub } from './hub.ts'
 import { handleMcp } from './mcp.ts'
 import type { Ctx } from './notify.ts'
 import { admit } from './ops.ts'
-import { landingPage } from './page.ts'
+import { landing } from './page.ts'
 import {
   errorResponse,
   handleRest,
@@ -20,7 +20,7 @@ import {
 export { LiveHub } from './live.ts'
 
 // Routes:
-//   GET  /              the one page for people
+//   GET  /              the one page for people (its files are in public/)
 //   GET  /agents.md     how to use Repper, for agents (/llms.txt points to it)
 //   GET  /openapi.json  the REST API description
 //   POST /mcp           the MCP server (Streamable HTTP)
@@ -33,13 +33,7 @@ export default {
     const url = new URL(request.url)
     try {
       if (url.pathname === '/' && request.method === 'GET') {
-        return new Response(landingPage(url.origin), {
-          headers: {
-            'content-type': 'text/html; charset=utf-8',
-            'content-security-policy':
-              "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
-          },
-        })
+        return await landing(url.origin)
       }
       const guide = { '/agents.md': agentsGuide, '/llms.txt': llmsTxt }[
         url.pathname

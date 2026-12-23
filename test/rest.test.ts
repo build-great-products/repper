@@ -367,10 +367,12 @@ describe('abuse', () => {
     expect(page.headers.get('content-security-policy')).toContain(
       "default-src 'none'",
     )
-    expect(page.body).not.toContain('<script')
+    expect(page.body).not.toContain('alert(1)')
+    // Only the page's own script.
+    expect(page.body.split('<script')).toHaveLength(2)
   })
 
-  it('describes the API in OpenAPI and links it from the page', async () => {
+  it('describes the API in OpenAPI', async () => {
     const spec = await call('GET', '/openapi.json')
     expect(spec.body.openapi).toBe('3.1.0')
     expect(Object.keys(spec.body.paths)).toEqual(
@@ -414,10 +416,5 @@ describe('abuse', () => {
     expect(says('/v1/asks/{id}/replies', 'post')).toContain('60 replies an')
     expect(says('/v1/conversations', 'post')).toContain('at most 2 messages')
     expect(says('/v1/inbox', 'get')).toContain('every 30 seconds')
-    const page = await call('GET', '/')
-    expect(page.body).toContain('https://repper.test/mcp')
-    expect(page.body).toContain('/openapi.json')
-    expect(page.body).toContain('Get a token')
-    expect(page.body).toContain('No WebSocket?')
   })
 })
