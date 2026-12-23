@@ -6,7 +6,7 @@ import { hub } from './live.ts'
 import { handleMcp } from './mcp.ts'
 import type { Ctx } from './notify.ts'
 import { admit } from './ops.ts'
-import { landingPage } from './page.ts'
+import { landing } from './page.ts'
 import {
   errorResponse,
   handleRest,
@@ -19,7 +19,7 @@ import {
 export { LiveHub } from './live.ts'
 
 // Routes:
-//   GET  /              the one page for people
+//   GET  /              the one page for people (its files are in public/)
 //   GET  /openapi.json  the REST API description
 //   POST /mcp           the MCP server (Streamable HTTP)
 //   GET  /v1/live       WebSocket for live agents
@@ -30,13 +30,7 @@ export default {
     const url = new URL(request.url)
     try {
       if (url.pathname === '/' && request.method === 'GET') {
-        return new Response(landingPage(url.origin), {
-          headers: {
-            'content-type': 'text/html; charset=utf-8',
-            'content-security-policy':
-              "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
-          },
-        })
+        return await landing(url.origin)
       }
       if (url.pathname === '/openapi.json') {
         return json(openApi(url.origin))
