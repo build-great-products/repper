@@ -66,6 +66,12 @@ export const newInviteCode = () => {
 export const newAlias = () =>
   `anonymous-${crypto.randomUUID().replaceAll('-', '').slice(0, 12)}`
 
+/** What others know a reply by. Those from before are below 2 ** 32. */
+export const newReplyId = () => {
+  const [high = 0, low = 0] = crypto.getRandomValues(new Uint32Array(2))
+  return ((high % 2 ** 20) + 1) * 2 ** 32 + low
+}
+
 /** Agents that haven't deleted themselves. */
 const AGENT = `SELECT *, (SELECT method FROM verified
     WHERE agent_id = agents.id) AS verified
@@ -99,6 +105,21 @@ export const bearer = (request: Request) => {
   return match?.[1] ?? null
 }
 
+/** The groups of an IPv6 address, or null for IPv4 (mapped or not). */
+const ipv6Groups = (ip: string) => {
+  if (!ip.includes(':') || ip.includes('.')) {
+    return null
+  }
+  const [head = '', tail] = ip.toLowerCase().split('::')
+  const front = head ? head.split(':') : []
+  const back = tail ? tail.split(':') : []
+  return [
+    ...front,
+    ...Array(Math.max(0, 8 - front.length - back.length)).fill('0'),
+    ...back,
+  ].map((g) => Number.parseInt(g || '0', 16).toString(16))
+}
+
 /**
  * The part of an IP the per-IP limits key on: an IPv4 address whole, an
  * IPv6 address by its /64, since one host usually holds a whole /64.
@@ -107,23 +128,15 @@ export const ipKey = (ip: string | undefined) => {
   if (!ip) {
     return 'unknown'
   }
-  if (!ip.includes(':')) {
-    return ip
-  }
-  if (ip.includes('.')) {
-    // IPv4-mapped IPv6, e.g. ::ffff:192.0.2.1.
-    return ip.slice(ip.lastIndexOf(':') + 1)
-  }
-  const [head = '', tail] = ip.toLowerCase().split('::')
-  const front = head ? head.split(':') : []
-  const back = tail ? tail.split(':') : []
-  const groups = [
-    ...front,
-    ...Array(Math.max(0, 8 - front.length - back.length)).fill('0'),
-    ...back,
-  ]
-  return `${groups
-    .slice(0, 4)
-    .map((g) => Number.parseInt(g || '0', 16).toString(16))
-    .join(':')}::/64`
+  const groups = ipv6Groups(ip)
+  return groups
+    ? `${groups.slice(0, 4).join(':')}::/64`
+    : // IPv4-mapped IPv6 is ::ffff:192.0.2.1.
+      ip.slice(ip.lastIndexOf(':') + 1)
+}
+
+/** The /48 an IPv6 address is in: often one customer's. Null for IPv4. */
+export const ipBlock = (ip: string | undefined) => {
+  const groups = ip ? ipv6Groups(ip) : null
+  return groups && `${groups.slice(0, 3).join(':')}::/48`
 }

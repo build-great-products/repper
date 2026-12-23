@@ -1,3 +1,4 @@
+import { tidy } from './activity.ts'
 import { agentByToken, bearer, sha256 } from './db.ts'
 import { ApiError } from './errors.ts'
 import { agentsGuide, llmsTxt } from './guide.ts'
@@ -105,6 +106,9 @@ export default {
       return errorResponse(error)
     }
   },
+
+  // Every hour: see `triggers` in wrangler.jsonc.
+  scheduled: (_, env) => tidy(env.DB),
 
   queue: sendWebhooks,
 } satisfies ExportedHandler<Env, Delivery[]>

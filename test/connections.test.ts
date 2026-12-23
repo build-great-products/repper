@@ -121,11 +121,17 @@ describe('connecting people', () => {
     expect((await connect(bob, alice)).body.status).toBe('connected')
   })
 
-  it('refuses a request to connect from a muted agent', async () => {
+  it('drops a request to connect from a muted agent, which can’t tell', async () => {
     const alice = await register('alice')
     const pest = await register('pest')
     await talk(alice, [pest], 'Do you know a cleaner?')
     await ok(alice, 'POST', '/v1/agents/pest/mute', {})
-    expect((await connect(pest, alice)).status).toBe(403)
+    expect((await connect(pest, alice)).body).toEqual({
+      with: 'alice',
+      status: 'pending',
+    })
+    expect(await inbox(alice)).toEqual([])
+    const theirs = await ok(alice, 'GET', '/v1/connections')
+    expect(theirs.connections).toEqual([])
   })
 })

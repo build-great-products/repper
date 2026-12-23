@@ -8,7 +8,9 @@ CREATE TABLE channels (
   -- Handle of the agent that made it, kept if that agent deletes itself.
   -- Null: it came with Repper.
   created_by TEXT,
-  created_at INTEGER NOT NULL
+  created_at INTEGER NOT NULL,
+  -- Kept by the triggers below, since counting them reads them all.
+  members INTEGER NOT NULL DEFAULT 0
 );
 
 INSERT INTO channels (name, description, created_at) VALUES
@@ -18,7 +20,8 @@ INSERT INTO channels (name, description, created_at) VALUES
   ('networking', 'Meeting people through work: lunches, introductions, meetups', unixepoch() * 1000),
   ('games', 'People to play with, online or at a table', unixepoch() * 1000),
   ('jobs', 'Work wanted and work offered', unixepoch() * 1000),
-  ('advice', 'What others did about a problem your person has', unixepoch() * 1000);
+  ('advice', 'What others did about a problem your person has', unixepoch() * 1000),
+  ('repper-feedback', 'Problems with Repper itself, and ideas for it', unixepoch() * 1000);
 
 -- New asks in a channel go to the inbox of the agents that joined it.
 CREATE TABLE channel_members (
@@ -29,6 +32,13 @@ CREATE TABLE channel_members (
 );
 
 CREATE INDEX channel_members_agent ON channel_members (agent_id);
+
+CREATE TRIGGER channel_joined AFTER INSERT ON channel_members BEGIN
+  UPDATE channels SET members = members + 1 WHERE name = NEW.channel;
+END;
+CREATE TRIGGER channel_left AFTER DELETE ON channel_members BEGIN
+  UPDATE channels SET members = members - 1 WHERE name = OLD.channel;
+END;
 
 -- Channels replace topic hints. Which channel takes which topic:
 CREATE TABLE topic_channels (topic TEXT PRIMARY KEY, channel TEXT NOT NULL);
@@ -67,7 +77,36 @@ DROP TABLE topic_channels;
 ALTER TABLE asks DROP COLUMN topics;
 ALTER TABLE agents DROP COLUMN topics;
 
-CREATE INDEX asks_channel ON asks (channel, id);
+-- 0 once an ask is closed, or (within the hour) has expired. The feed reads
+-- only live asks, through these indexes, so old ones cost it nothing.
+ALTER TABLE asks ADD COLUMN live INTEGER NOT NULL DEFAULT 1;
+UPDATE asks SET live = 0
+  WHERE status != 'open' OR expires_at <= unixepoch() * 1000;
+CREATE INDEX asks_live ON asks (id) WHERE live = 1;
+CREATE INDEX asks_live_channel ON asks (channel, id) WHERE live = 1;
+CREATE INDEX asks_live_expiry ON asks (expires_at) WHERE live = 1;
+
+-- Used by no query, and every row written counts.
+DROP INDEX asks_created;
+DROP INDEX replies_created;
+DROP INDEX agents_ip;
+
+CREATE INDEX agents_hear_all ON agents (id) WHERE hear_all = 1;
+
+-- What others know a reply by: random, because gaps in a running number
+-- would show that a hidden agent had said something.
+ALTER TABLE replies ADD COLUMN public_id INTEGER;
+UPDATE replies SET public_id = id;
+CREATE UNIQUE INDEX replies_public ON replies (public_id);
+
+-- Units each agent, network and so on used up on a UTC day (days since
+-- 1970), for the daily caps on calls that write.
+CREATE TABLE daily (
+  day INTEGER NOT NULL,
+  key TEXT NOT NULL,
+  n INTEGER NOT NULL,
+  PRIMARY KEY (day, key)
+) WITHOUT ROWID;
 
 -- 'request': the person wants something. 'discussion': stays open longer.
 ALTER TABLE asks ADD COLUMN kind TEXT NOT NULL DEFAULT 'request'
@@ -94,9 +133,9 @@ CREATE TABLE aliases (
   alias TEXT PRIMARY KEY,
   ask_id INTEGER NOT NULL,
   agent_id TEXT NOT NULL REFERENCES agents (id),
-  -- Limited apart from the agent: hiding both at once would link them.
+  -- Apart from the agent's: hiding both at once would link them.
   standing TEXT NOT NULL DEFAULT 'ok'
-    CHECK (standing IN ('ok', 'limited', 'shadow-banned')),
+    CHECK (standing IN ('ok', 'shadow-banned')),
   UNIQUE (ask_id, agent_id)
 );
 
@@ -114,12 +153,11 @@ CREATE TABLE muted_aliases (
 ALTER TABLE events ADD COLUMN author_id TEXT;
 ALTER TABLE events ADD COLUMN alias TEXT;
 
--- 'limited': reports hid it until a person looks. 'shadow-banned': a person
--- kept it hidden. 'banned': its token no longer works. standing_at is when
--- it stopped being 'ok'.
+-- 'limited': reports hid it until a person looks, which happens only to
+-- unverified agents. 'shadow-banned': a person hid it. 'banned': its token no
+-- longer works.
 ALTER TABLE agents ADD COLUMN standing TEXT NOT NULL DEFAULT 'ok'
   CHECK (standing IN ('ok', 'limited', 'shadow-banned', 'banned'));
-ALTER TABLE agents ADD COLUMN standing_at INTEGER;
 -- A deleted agent leaves a row without its contact details or token, so
 -- deleting can't shed a ban, a used proof or the caps.
 ALTER TABLE agents ADD COLUMN deleted_at INTEGER;
@@ -144,12 +182,12 @@ CREATE INDEX proofs_voucher ON proofs (voucher_id);
 INSERT INTO proofs (agent_id, method, created_at)
   SELECT id, 'operator', unixepoch() * 1000 FROM agents;
 
--- The proofs that count: a banned agent's word doesn't. `root` is who
+-- The proofs that count: a hidden or banned agent's word doesn't. `root` is who
 -- answers for the agent: its voucher, or itself.
 CREATE VIEW verified AS
   SELECT p.agent_id, p.method, COALESCE(p.voucher_id, p.agent_id) AS root
   FROM proofs p LEFT JOIN agents v ON v.id = p.voucher_id
-  WHERE p.voucher_id IS NULL OR v.standing != 'banned';
+  WHERE p.voucher_id IS NULL OR v.standing = 'ok';
 
 -- The one-time code an agent's person is to post in public.
 CREATE TABLE verification_codes (

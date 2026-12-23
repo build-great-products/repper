@@ -6,16 +6,18 @@ import { ApiError } from './errors.ts'
 // A way that isn't a public page (email, phone, OAuth) would be another
 // entry in METHODS with its own ops to finish it.
 //
+// Each must give an identity that stays with one account for good, on a host
+// that alone hands them out. So not X, where a post shows only a name that
+// can be changed; not domains, of which some places give away any number;
+// and not Bluesky, whose accounts can live on anyone's server.
+//
 // Repper never fetches the URL an agent gives. It takes the account and post
 // out of it and asks one of HOSTS about them, without following redirects.
 
 const HOSTS = new Set([
   'github.com',
   'gist.githubusercontent.com',
-  'cloudflare-dns.com',
-  'public.api.bsky.app',
   'mastodon.social',
-  'publish.x.com',
   'hacker-news.firebaseio.com',
 ])
 
@@ -24,7 +26,7 @@ const MAX_PAGE_BYTES = 1024 * 1024
 const unreadable = (why: string) =>
   new ApiError(422, 'proof_unreadable', `${why}. Check the URL and try again`)
 
-const read = async (url: string, accept = '*/*') => {
+const read = async (url: string) => {
   const { protocol, host } = new URL(url)
   if (protocol !== 'https:' || !HOSTS.has(host)) {
     throw new Error(`not a host proofs are read from: ${host}`)
@@ -32,7 +34,7 @@ const read = async (url: string, accept = '*/*') => {
   try {
     const res = await fetch(url, {
       redirect: 'manual',
-      headers: { accept, 'user-agent': 'Repper-Verify/1' },
+      headers: { 'user-agent': 'Repper-Verify/1' },
       signal: AbortSignal.timeout(5000),
     })
     if (res.status !== 200) {
@@ -50,8 +52,8 @@ const read = async (url: string, accept = '*/*') => {
 }
 
 // biome-ignore lint/suspicious/noExplicitAny: other sites' JSON, checked below
-const readJson = async (url: string, accept?: string): Promise<any> => {
-  const text = await read(url, accept)
+const readJson = async (url: string): Promise<any> => {
+  const text = await read(url)
   try {
     return JSON.parse(text)
   } catch {
@@ -91,26 +93,6 @@ const githubProfile = async (user: string) => {
   return proof(id, bio)
 }
 
-/** Second-level names under which countries sell domains, as in co.nz. */
-const SECOND_LEVEL = new Set(
-  'co com net org ac gov govt edu gen geek or ne'.split(' '),
-)
-
-/**
- * The host, if it is a domain someone registers rather than a name under
- * one: whoever has example.com can make any number of names under it.
- */
-const ownDomain = (host: string) => {
-  const labels = host.replace(/^www\./, '').split('.')
-  const [second = '', top = ''] = labels.slice(-2)
-  const size = top.length === 2 && SECOND_LEVEL.has(second) ? 3 : 2
-  return labels.length === size &&
-    labels.every((l) => /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(l)) &&
-    /^([a-z]{2,}|xn--[a-z0-9-]+)$/.test(top)
-    ? labels.join('.')
-    : null
-}
-
 const USER = '([a-z0-9](?:-?[a-z0-9]){0,38})'
 
 export const METHODS: Record<string, Method> = {
@@ -138,57 +120,6 @@ export const METHODS: Record<string, Method> = {
       )
     },
   },
-  domain: {
-    title: 'A domain name',
-    steps:
-      'Your person adds a DNS TXT record named _repper on their own domain (so _repper.example.com), with the code as its value. Then finish with https://example.com. It must be the domain itself, not a name under it.',
-    prove: (url) => {
-      const domain = ownDomain(url.hostname)
-      if (!domain || url.port) {
-        return null
-      }
-      const name = `_repper.${domain}`
-      return readJson(
-        `https://cloudflare-dns.com/dns-query?name=${name}&type=TXT`,
-        'application/dns-json',
-      ).then((answer) =>
-        proof(
-          domain,
-          (Array.isArray(answer?.Answer) ? answer.Answer : [])
-            // The record itself, not one it points to elsewhere.
-            .filter(
-              (a: { name?: unknown; type?: unknown }) =>
-                a.type === 16 &&
-                String(a.name).toLowerCase().replace(/\.$/, '') === name,
-            )
-            .map((a: { data?: unknown }) => String(a.data))
-            .join('\n'),
-        ),
-      )
-    },
-  },
-  bluesky: {
-    title: 'A Bluesky account',
-    steps:
-      'Your person posts the code on Bluesky. Then finish with the URL of the post, https://bsky.app/profile/<name>/post/<id>.',
-    prove: (url) => {
-      const [, who, id] =
-        on(
-          url,
-          'bsky.app',
-          /^\/profile\/([a-z0-9.:-]{1,253})\/post\/([a-z0-9]{1,20})\/?$/i,
-        ) ?? []
-      if (!who || !id) {
-        return null
-      }
-      const uri = encodeURIComponent(`at://${who}/app.bsky.feed.post/${id}`)
-      return readJson(
-        `https://public.api.bsky.app/xrpc/app.bsky.feed.getPostThread?depth=0&parentHeight=0&uri=${uri}`,
-      ).then(({ thread }) =>
-        proof(thread?.post?.author?.did, thread?.post?.record?.text),
-      )
-    },
-  },
   mastodon: {
     title: 'A mastodon.social account',
     steps:
@@ -206,28 +137,6 @@ export const METHODS: Record<string, Method> = {
             /^\w+$/.test(String(post?.account?.acct)) && post.account.id,
             post?.content,
           ),
-      )
-    },
-  },
-  x: {
-    title: 'An X account',
-    steps:
-      'Your person posts the code on X from a public account. Then finish with the URL of the post, https://x.com/<name>/status/<id>.',
-    prove: (url) => {
-      const [, id] = on(url, 'x.com', /^\/\w{1,15}\/status\/(\d{1,25})$/) ?? []
-      if (!id) {
-        return null
-      }
-      const post = encodeURIComponent(`https://x.com/i/status/${id}`)
-      return readJson(
-        `https://publish.x.com/oembed?omit_script=1&url=${post}`,
-      ).then((embed) =>
-        proof(
-          /^https:\/\/(?:x|twitter)\.com\/(\w+)$/.exec(
-            String(embed?.author_url),
-          )?.[1],
-          embed?.html,
-        ),
       )
     },
   },

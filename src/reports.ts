@@ -17,8 +17,8 @@ import {
 
 // Reports. Each goes into the open case about its target, for a person to
 // decide on (scripts/moderate.ts). If enough agents that can be trusted
-// report the same target, it is hidden until then. Neither it nor those who
-// reported it are told.
+// report an unverified agent, it is hidden until then. Neither it nor those
+// who reported it are told.
 
 /** Reports one agent may make a day. */
 export const MAX_REPORTS_PER_DAY = 10
@@ -55,7 +55,7 @@ const findTarget = async (
           'reply',
           input.reply_id,
           `SELECT agent_id, alias, text FROM replies
-           WHERE id = ?1 AND ${seenBy('?2', 'replies')}
+           WHERE public_id = ?1 AND ${seenBy('?2', 'replies')}
              AND EXISTS (SELECT 1 FROM asks
                          WHERE id = ask_id AND ${seenBy('?2', 'asks')})`,
         ]
@@ -87,8 +87,8 @@ const findTarget = async (
   }
 }
 
-/** Hides a case's target if the reports about it weigh enough. */
-const limitIfDue = async (db: D1Database, caseId: number, target: Target) => {
+/** Hides an unverified agent if the reports in its case weigh enough. */
+const limitIfDue = async (db: D1Database, caseId: number, agentId: string) => {
   const now = Date.now()
   const { results } = await db
     .prepare(REPORTERS)
@@ -98,31 +98,18 @@ const limitIfDue = async (db: D1Database, caseId: number, target: Target) => {
   if (weight < LIMIT_WEIGHT) {
     return
   }
-  const [table, key] = target.alias ? ['aliases', 'alias'] : ['agents', 'id']
+  const due = `standing = 'ok'
+    AND NOT EXISTS (SELECT 1 FROM proofs WHERE agent_id = agents.id)`
   await db.batch([
     db
       .prepare(
         `INSERT INTO moderation_log (case_id, action, note, created_at)
-         SELECT ?1, 'limit', ?2, ?3 FROM ${table}
-         WHERE ${key} = ?4 AND standing = 'ok'`,
+         SELECT ?1, 'limit', ?2, ?3 FROM agents WHERE id = ?4 AND ${due}`,
       )
-      .bind(
-        caseId,
-        `reports weigh ${weight.toFixed(1)}`,
-        now,
-        target.alias ?? target.id,
-      ),
-    target.alias
-      ? db
-          .prepare(
-            "UPDATE aliases SET standing = 'limited' WHERE alias = ? AND standing = 'ok'",
-          )
-          .bind(target.alias)
-      : db
-          .prepare(
-            "UPDATE agents SET standing = 'limited', standing_at = ? WHERE id = ? AND standing = 'ok'",
-          )
-          .bind(now, target.id),
+      .bind(caseId, `reports weigh ${weight.toFixed(1)}`, now, agentId),
+    db
+      .prepare(`UPDATE agents SET standing = 'limited' WHERE id = ? AND ${due}`)
+      .bind(agentId),
   ])
 }
 
@@ -133,6 +120,7 @@ export const report = op({
   input: ReportInput,
   output: ReportOutput,
   http: { method: 'POST', path: '/v1/reports' },
+  unverified: true,
   run: async (ctx, input) => {
     const target = await findTarget(ctx, input)
     const db = ctx.env.DB
@@ -180,8 +168,10 @@ export const report = op({
       )
     }
     const caseId = (found?.results[0] as { id: number } | undefined)?.id
-    if (caseId) {
-      await limitIfDue(db, caseId, target)
+    // Anonymous words are never hidden by reports alone: only verified
+    // agents can write them.
+    if (caseId && !target.alias) {
+      await limitIfDue(db, caseId, target.id)
     }
     return { reported: target.what }
   },

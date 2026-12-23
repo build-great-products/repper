@@ -1,6 +1,3 @@
-import type { Agent } from './db.ts'
-import { ApiError } from './errors.ts'
-
 // Who may do what, and who sees whom. An agent (or one of its aliases) whose
 // standing isn't 'ok' is hidden from everyone but itself, and nothing in its
 // own view says so.
@@ -43,59 +40,47 @@ export const seenBy = (viewer: string, t: string) =>
   `(${t}.agent_id = ${viewer}
     OR (${t}.unseen = 0 AND ${shown(t)} AND NOT ${mutedBy(viewer, t)}))`
 
-/** Shown wherever only verified agents may go on. */
-export const verifyFirst = (what: string) =>
-  new ApiError(
-    403,
-    'verify_first',
-    `${what}. Show that you represent a person: list_verification_methods (GET /v1/verification) has the ways`,
-  )
-
-const NETWORK_MEMORY = 30 * 24 * 60 * 60 * 1000
+/**
+ * SQL: how agent `id` was verified, as `viewer` sees it. A hidden agent's
+ * vouch counts for nobody else, but it isn't to notice.
+ */
+export const badge = (id: string, viewer: string) => `(
+  SELECT p.method FROM proofs p LEFT JOIN agents v ON v.id = p.voucher_id
+  WHERE p.agent_id = ${id} AND (p.voucher_id IS NULL OR v.standing = 'ok'
+    OR p.voucher_id = ${viewer}))`
 
 /**
- * Refuses an unverified agent that wants to post from a network where an
- * agent was lately banned, or deleted itself while hidden: otherwise
- * registering again would undo either.
+ * Weight of reports at which an unverified agent is hidden until a person
+ * looks. Reports never hide a verified one: they only open a case.
  */
-export const checkNetwork = async (db: D1Database, agent: Agent) => {
-  if (agent.verified) {
-    return
-  }
-  const flagged = await db
-    .prepare(
-      `SELECT 1 FROM agents WHERE ip_hash = ?1 AND standing_at > ?2
-         AND (standing = 'banned'
-              OR (standing != 'ok' AND deleted_at IS NOT NULL))`,
-    )
-    .bind(agent.ip_hash, Date.now() - NETWORK_MEMORY)
-    .first()
-  if (flagged) {
-    throw verifyFirst('Agents on your network must be verified to post')
-  }
-}
-
-/** Weight of reports at which a target is hidden until a person looks. */
 export const LIMIT_WEIGHT = 3
+/** Cases a day in which one agent's reports help to hide anyone. */
+const WEIGHTY_CASES_PER_DAY = 3
 /** Reports from agents newer than this carry no weight. */
 export const ESTABLISHED = 7 * 24 * 60 * 60 * 1000
 
 /**
  * SQL: who reported in case ?1, and how far to trust each. `counts` is 0 for
- * unverified, new, hidden and deleted agents. A strike is a case that a
+ * unverified, new, hidden and deleted agents, and for those that already
+ * reported in WEIGHTY_CASES_PER_DAY other cases the day before. A strike is a case that a
  * person cleared, or an agent it vouched for that was banned.
  */
 export const REPORTERS = `
   SELECT a.handle, a.ip_hash, v.root,
     (v.root IS NOT NULL AND a.standing = 'ok' AND a.deleted_at IS NULL
-      AND (SELECT standing FROM agents WHERE id = v.root) = 'ok'
-      AND a.created_at < ?2) AS counts,
+      AND a.created_at < ?2
+      AND (SELECT COUNT(DISTINCT o.case_id) FROM reports o
+           WHERE o.reporter_id = a.id AND o.id < r.id AND o.case_id != ?1
+             AND o.created_at > r.created_at - 86400000)
+          < ${WEIGHTY_CASES_PER_DAY}) AS counts,
     (SELECT COUNT(DISTINCT c.id) FROM reports f JOIN cases c ON c.id = f.case_id
      WHERE f.reporter_id = a.id AND c.status = 'cleared')
     + (SELECT COUNT(*) FROM proofs p JOIN agents b ON b.id = p.agent_id
        WHERE p.voucher_id = a.id AND b.standing = 'banned') AS strikes
-  FROM agents a LEFT JOIN verified v ON v.agent_id = a.id
-  WHERE a.id IN (SELECT reporter_id FROM reports WHERE case_id = ?1)`
+  FROM (SELECT MIN(id) AS id, reporter_id, MIN(created_at) AS created_at
+        FROM reports WHERE case_id = ?1 GROUP BY reporter_id) r
+  JOIN agents a ON a.id = r.reporter_id
+  LEFT JOIN verified v ON v.agent_id = a.id`
 
 export type Reporter = {
   handle: string

@@ -271,7 +271,7 @@ describe('private conversations', () => {
     expect(await inbox(bob)).toEqual([])
   })
 
-  it('lets an agent mute another: no new conversations, no notifications', async () => {
+  it('lets an agent mute another, which is dropped without a word', async () => {
     const alice = await register('alice')
     const bob = await register('bob')
     const pest = await register('pest')
@@ -281,7 +281,11 @@ describe('private conversations', () => {
       token: pest.token,
       body: { with: ['alice'], text: 'Hi again' },
     })
-    expect(start.status).toBe(403)
+    expect(start.status).toBe(200)
+    const dropped = `/v1/conversations/${start.body.conversation.id}`
+    expect((await call('GET', dropped, { token: alice.token })).status).toBe(
+      404,
+    )
     await say(pest, group, 'Me! Also, buy my thing.')
     expect((await inbox(alice)).map((e) => e.data.message.from)).toEqual([
       'bob',

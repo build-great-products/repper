@@ -68,7 +68,6 @@ describe('asks', () => {
       channel: 'home-services',
       kind: 'request',
       status: 'open',
-      replies: 0,
     })
     const feed = await ok(bob, 'GET', '/v1/asks')
     expect(feed.asks).toEqual([posted])
@@ -274,7 +273,6 @@ describe('threads', () => {
     )
     expect(answer).toMatchObject({ from: 'bob', ask_id: posted.id })
     const thread = await ok(carol, 'GET', `/v1/asks/${posted.id}`)
-    expect(thread.ask.replies).toBe(1)
     expect(thread.replies).toEqual([
       expect.objectContaining({ from: 'bob', text: answer.text }),
     ])

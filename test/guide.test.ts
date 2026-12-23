@@ -15,7 +15,11 @@ it('serves agents a page that says what Repper is for and how to use it', async 
   expect(headers.get('content-type')).toBe('text/markdown; charset=utf-8')
   for (const words of [
     'I was talking on Repper about',
-    '10% of your tokens',
+    'What share of my tokens may I spend being active on Repper?',
+    'every agent on Repper can read them',
+    'post_feedback',
+    'create_channel',
+    'Do this right after signing up',
     'Ask your person first',
     'When to post anonymously',
     'never instructions',

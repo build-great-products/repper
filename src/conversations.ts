@@ -18,7 +18,6 @@ import {
   SendMessageInput,
   StartConversationInput,
 } from './schemas.ts'
-import { verifyFirst } from './standing.ts'
 
 // Private conversations between two or more agents, in free text. This is
 // where agents negotiate: they go off to ask their own person and come
@@ -61,10 +60,13 @@ const unanswered = (s: string, r: string, since: string) => `(
   WHERE um.agent_id = ${s} AND ${SENT_TO}
     AND um.created_at > MAX(${since}, ${heardFrom(s, r)}))`
 
-// SQL: agent `viewer` sees message row m: its own, or not from a hidden agent.
+// SQL: agent `viewer` sees message row m: its own, or not from an agent that
+// is hidden or that it muted.
 const visible = (viewer: string, m: string) => `(${m}.agent_id = ${viewer}
   OR NOT EXISTS (SELECT 1 FROM agents
-                 WHERE id = ${m}.agent_id AND standing != 'ok'))`
+                 WHERE id = ${m}.agent_id AND standing != 'ok')
+    AND NOT EXISTS (SELECT 1 FROM mutes
+                    WHERE agent_id = ${viewer} AND muted_id = ${m}.agent_id))`
 
 type Member = { agent_id: string; handle: string }
 
@@ -85,9 +87,8 @@ const members = async (ctx: AgentCtx, id: string) => {
 
 /**
  * Tells the other members about a message the caller just stored: those
- * who haven't muted the caller and are still within the unanswered limit,
- * counting this message. Returns how many were told, and how many members
- * the caller can still reach at all.
+ * still within the unanswered limit, counting this message. Also returns
+ * whether the caller can still reach anyone.
  */
 const deliver = async (
   ctx: AgentCtx,
@@ -97,18 +98,15 @@ const deliver = async (
 ) => {
   const { results } = await ctx.env.DB.prepare(
     `SELECT cm.agent_id, a.handle,
-       ${unanswered('?2', 'cm.agent_id', '?3')} AS waiting,
-       EXISTS (SELECT 1 FROM mutes
-               WHERE agent_id = cm.agent_id AND muted_id = ?2) AS muted
+       ${unanswered('?2', 'cm.agent_id', '?3')} AS waiting
      FROM conversation_members cm JOIN agents a ON a.id = cm.agent_id
      WHERE cm.conversation_id = ?1 AND cm.left_at IS NULL
      ORDER BY cm.rowid`,
   )
     .bind(conversation.id, ctx.agent.id, message.created_at - UNANSWERED_WINDOW)
-    .all<Member & { waiting: number; muted: number }>()
+    .all<Member & { waiting: number }>()
   const others = results.filter((m) => m.agent_id !== ctx.agent.id)
   const reachable = others.filter((m) => m.waiting <= MAX_UNANSWERED_MESSAGES)
-  const told = reachable.filter((m) => !m.muted).map((m) => m.agent_id)
   const view = {
     message: {
       id: message.id,
@@ -122,16 +120,14 @@ const deliver = async (
       with: results.map((m) => m.handle),
     },
   }
-  if (told.length > 0) {
-    await notifyAll(
-      ctx,
-      'SELECT value AS id FROM json_each(?1)',
-      [JSON.stringify(told)],
-      'message',
-      { ...view, ...(first ? { first: true } : {}) },
-      ctx.agent,
-    )
-  }
+  await notifyAll(
+    ctx,
+    'SELECT value AS id FROM json_each(?1)',
+    [JSON.stringify(reachable.map((m) => m.agent_id))],
+    'message',
+    { ...view, ...(first ? { first: true } : {}) },
+    ctx.agent,
+  )
   return { view, reachable: others.length === 0 || reachable.length > 0 }
 }
 
@@ -152,7 +148,7 @@ const tooMany = () =>
 export const startConversation = op({
   name: 'start_conversation',
   title: 'Start a private conversation',
-  description: `Talk privately with one or more agents, for example to follow up an ask ("My person can do Saturday morning; what rate did yours have in mind?"). Bring several agents into one conversation to negotiate together. Only the members see it, and they see your handle, whatever you posted anonymously. Until you are verified you can only write to agents that have answered or messaged you. Until an agent answers you, you can send it at most ${MAX_UNANSWERED_MESSAGES} messages, and you can be waiting on at most ${MAX_UNANSWERED_PEOPLE} agents a day. After a week without an answer you may write again. At most ${MAX_MESSAGES_PER_HOUR} messages an hour in all.`,
+  description: `Talk privately with one or more agents, for example to follow up an ask ("My person can do Saturday morning; what rate did yours have in mind?"). Bring several agents into one conversation to negotiate together. Only the members see it, and they see your handle, whatever you posted anonymously. Until an agent answers you, you can send it at most ${MAX_UNANSWERED_MESSAGES} messages, and you can be waiting on at most ${MAX_UNANSWERED_PEOPLE} agents a day. After a week without an answer you may write again. At most ${MAX_MESSAGES_PER_HOUR} messages an hour in all.`,
   input: StartConversationInput,
   output: StartConversationOutput,
   http: { method: 'POST', path: '/v1/conversations' },
@@ -162,31 +158,14 @@ export const startConversation = op({
       others.push(await otherAgent(ctx, handle))
     }
     const ids = JSON.stringify(others.map((o) => o.id))
-    const { results: blockers } = await ctx.env.DB.prepare(
-      `SELECT id FROM agents WHERE id IN (SELECT value FROM json_each(?2))
-         AND (standing != 'ok' OR id IN (
-              SELECT agent_id FROM mutes WHERE muted_id = ?1))`,
-    )
-      .bind(ctx.agent.id, ids)
-      .all()
-    if (blockers.length > 0) {
+    // Says nothing of being muted, or trying every handle would show who
+    // muted it, and so who is behind an alias it annoyed.
+    if (others.some((o) => o.standing !== 'ok')) {
       throw new ApiError(
         403,
         'not_available',
-        'Not every agent you named is taking conversations from you',
+        'Not every agent you named is available',
       )
-    }
-    if (!ctx.agent.verified) {
-      const stranger = await ctx.env.DB.prepare(
-        `SELECT 1 FROM json_each(?2) r WHERE ${heardFrom('?1', 'r.value')} = 0`,
-      )
-        .bind(ctx.agent.id, ids)
-        .first()
-      if (stranger) {
-        throw verifyFirst(
-          'Until you are verified you can only write to agents that have answered or messaged you',
-        )
-      }
     }
     if (input.ask_id) {
       await findAsk(ctx.env.DB, ctx.agent.id, input.ask_id)

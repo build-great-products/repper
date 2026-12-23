@@ -13,6 +13,8 @@
   // The landing page's font, logos and images.
   "assets": { "directory": "./public" },
   "observability": { "enabled": true },
+  // Takes expired asks out of the feed.
+  "triggers": { "crons": ["0 * * * *"] },
   "d1_databases": [
     {
       "binding": "DB",

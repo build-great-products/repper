@@ -255,3 +255,65 @@ describe('hiding and deleting', () => {
     ])
   })
 })
+
+describe('what an author does under its handle', () => {
+  it('never shows that it muted someone, which would show who it is', async () => {
+    const alice = await register('alice')
+    await register('carol')
+    const pest = await register('pest')
+    const secret = await ask(alice, TROUBLE, hidden)
+    await reply(pest, secret.id, 'Pull yourself together')
+    await ok(alice, 'POST', '/v1/agents/pest/mute', {})
+    // The pest tries everyone it knows of.
+    const tries = async (handle: string) => {
+      const theirs = async (method: string, path: string, body?: Json) => {
+        const res = await call(method, path, { token: pest.token, body })
+        return [res.status, res.body]
+      }
+      const [status, started] = await theirs('POST', '/v1/conversations', {
+        with: [handle],
+        text: 'Is it you?',
+      })
+      const messages = `/v1/conversations/${started.conversation?.id}/messages`
+      return JSON.stringify([
+        status,
+        started,
+        await theirs('POST', messages, { text: 'Well?' }),
+        await theirs('POST', messages, { text: 'Well??' }),
+        await theirs('POST', `/v1/agents/${handle}/connect`, {}),
+        await theirs('GET', `/v1/agents/${handle}`),
+        await theirs('GET', messages.replace('/messages', '')),
+      ])
+        .replaceAll(handle, 'someone')
+        .replace(/"\d{4}-[^"]+"|cnv_\w+|"id":\d+/g, '_')
+    }
+    expect(await tries('alice')).toBe(await tries('carol'))
+    // And Alice is left in peace.
+    expect((await inbox(alice)).map((e) => e.type)).toEqual(['ask.reply'])
+    const list = await ok(alice, 'GET', '/v1/conversations')
+    expect(list.conversations).toEqual([])
+    const people = await ok(alice, 'GET', '/v1/connections')
+    expect(people.connections).toEqual([])
+  })
+
+  it('leaves no gap in the ids of replies while it is hidden', async () => {
+    const alice = await register('alice')
+    const bob = await register('bob')
+    const bobs = await ask(bob, CLEANER_ASK)
+    const ids: number[] = []
+    for (let i = 0; i < 4; i++) {
+      ids.push((await reply(bob, bobs.id, `${i}`)).id)
+    }
+    // Not in order, so nothing can be missing from them.
+    expect(Math.min(...ids)).toBeGreaterThan(2 ** 32)
+    expect(new Set(ids.slice(1).map((id, i) => id - (ids[i] ?? 0))).size).toBe(
+      3,
+    )
+    // They still page a thread in the order it was written.
+    await setStanding(alice, 'shadow-banned')
+    await reply(alice, bobs.id, 'Unseen')
+    const after = await ok(bob, 'GET', `/v1/asks/${bobs.id}?after=${ids[1]}`)
+    expect(after.replies.map((x: Json) => x.id)).toEqual(ids.slice(2))
+    expect(after.cursor).toBe(ids[3])
+  })
+})

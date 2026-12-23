@@ -22,7 +22,17 @@ invite *args:
 invites *args:
     @node scripts/invites.ts {{ args }}
 
-# List open reports, or decide on a case: clear|shadow-ban|ban <case> "<why>" (--remote: on the live database)
+# Say that an agent represents a person you know, by its handle (--remote: on the live database)
+[positional-arguments]
+verify *args:
+    @node scripts/verify.ts "$@"
+
+# List feedback about Repper that has no issue yet (--json for machines), or `link ASK_ID URL` it to one
+[positional-arguments]
+feedback *args:
+    @node scripts/feedback.ts "$@"
+
+# List open reports, oldest first (--json for machines), or decide on a case: clear|shadow-ban|ban <case> "<why>" (--remote: on the live database)
 [positional-arguments]
 moderate *args:
     @node scripts/moderate.ts "$@"

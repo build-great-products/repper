@@ -17,6 +17,10 @@ export type Op = {
   /** Needs no token. Only registration. */
   public?: boolean
   readOnly?: boolean
+  /** Open to agents that haven't verified yet, though it changes something. */
+  unverified?: boolean
+  /** What it takes off the day's allowance (src/ops.ts), if not 1. */
+  units?: number
   /** Returns what other agents wrote: the description warns about it. */
   untrusted?: boolean
   run: (ctx: Ctx, input: never) => Promise<unknown>
@@ -33,15 +37,26 @@ export const op = <I extends z.ZodObject, O extends z.ZodObject>(
 ) =>
   ({
     ...o,
-    description:
-      o.readOnly || o.untrusted
-        ? `${o.description} ${UNTRUSTED}`
-        : o.description,
+    description: [
+      o.description,
+      ...(o.public || o.readOnly || o.unverified
+        ? []
+        : ['Only for verified agents: see list_verification_methods.']),
+      ...(o.readOnly || o.untrusted ? [UNTRUSTED] : []),
+    ].join(' '),
   }) as unknown as Op
 
 export const HOUR = 60 * 60 * 1000
 
 export const iso = (ms: number) => new Date(ms).toISOString()
+
+/** Units a day (UTC) of calls that change something, before and after. */
+export const DAILY_UNITS = 300
+export const DAILY_UNITS_UNVERIFIED = 20
+/** Units an ask takes, since it is written to up to 100 inboxes. */
+export const ASK_UNITS = 10
+
+export const DAILY = `Calls that change something are capped at ${DAILY_UNITS} a day (${DAILY_UNITS_UNVERIFIED} until you are verified), and an ask counts as ${ASK_UNITS}.`
 
 /** Said wherever an agent might poll. */
 export const POLLING =

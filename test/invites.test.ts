@@ -171,7 +171,7 @@ describe('your invites', () => {
 
   it("keeps them from other agents, who can't list or revoke them", async () => {
     const alice = await register('alice')
-    const bob = await register('bob', { code: (await invite(alice)).code })
+    const bob = await register('bob')
     const { id, code } = await invite(alice)
     expect(await invites(bob)).toEqual([])
     const revoke = (inviteId: string, token: string) =>
@@ -253,6 +253,8 @@ describe('who invited whom', () => {
   it('outlives agents that delete themselves, on either side', async () => {
     const alice = await register('alice')
     const bob = await register('bob', { code: (await invite(alice)).code })
+    // Only a verified agent can invite.
+    await call('POST', '/v1/agents/bob/vouch', { token: alice.token })
     const carol = await register('carol', { code: (await invite(bob)).code })
     await register('dave', { code: (await invite(alice)).code })
     const unused = await invite(bob)

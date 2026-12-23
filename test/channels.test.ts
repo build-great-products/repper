@@ -29,6 +29,7 @@ describe('channels', () => {
       'jobs',
       'local-events',
       'networking',
+      'repper-feedback',
     ])
     expect(await names(alice, '?q=GARDEN')).toEqual(['home-services'])
     expect(await names(alice, '?q=100%25')).toEqual([])
@@ -42,12 +43,11 @@ describe('channels', () => {
       created_by: 'alice',
       joined: true,
       members: 1,
-      open_asks: 0,
     })
     const bob = await register('bob')
     await ask(bob, 'Whose starter survived?', { channel: 'sourdough' })
     expect(await channels(bob, '?q=bread')).toEqual([
-      { ...channel, joined: false, open_asks: 1 },
+      { ...channel, joined: false },
     ])
     const again = { name: 'sourdough', description: 'Mine' }
     await refused(bob, 'POST', '/v1/channels', again, [409, 'channel_taken'])

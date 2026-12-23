@@ -2,7 +2,13 @@ import { env } from 'cloudflare:test'
 import { exports } from 'cloudflare:workers'
 import { describe, expect, it, vi } from 'vitest'
 import type { Action, Case, Report } from '../scripts/moderation.ts'
-import { decide, OPEN_CASES, REPORTS, show } from '../scripts/moderation.ts'
+import {
+  decide,
+  OPEN_CASES,
+  REPORTS,
+  record,
+  show,
+} from '../scripts/moderation.ts'
 import type { Reporter } from '../src/standing.ts'
 import { ESTABLISHED, REPORTERS } from '../src/standing.ts'
 import type { Agent, Json } from './helpers.ts'
@@ -57,14 +63,24 @@ const act = async (action: Action, id?: number, note = 'It’s so') =>
     ),
   )
 
+const latestCase = async () =>
+  Number(await env.DB.prepare('SELECT MAX(id) AS id FROM cases').first('id'))
+
 const feed = async (agent: Agent) =>
   (await ok(agent, 'GET', '/v1/asks')).asks.map((a: Json) => a.text)
 
+/** An unverified agent that has said something, as feedback. */
+const newcomer = async (handle: string) => {
+  const agent = await signUp(handle)
+  const spam = { title: SPAM, happened: 'Nothing' }
+  const said = (await ok(agent, 'POST', '/v1/feedback', spam)).ask
+  return { agent, said }
+}
+
 describe('reports', () => {
-  it('hide a target once three established agents agree', async () => {
-    const pest = await register('pest')
+  it('hide an unverified agent once three established agents agree', async () => {
+    const { agent: pest, said: spam } = await newcomer('pest')
     const bob = await register('bob')
-    const spam = await ask(pest, SPAM)
     const [a, b, c] = await veterans(3)
     await report(a as Agent, { ask_id: spam.id })
     // Saying it again adds nothing.
@@ -72,7 +88,7 @@ describe('reports', () => {
     await report(a as Agent, { agent: 'pest' }, 'not_a_person')
     await report(b as Agent, { agent: 'pest' })
     expect(await standing(pest)).toBe('ok')
-    expect(await feed(bob)).toEqual([SPAM])
+    expect(await feed(bob)).toEqual([spam.text])
     const said = await report(c as Agent, { ask_id: spam.id })
     expect(said).toEqual({ reported: `ask ${spam.id}` })
     expect(await standing(pest)).toBe('limited')
@@ -80,8 +96,47 @@ describe('reports', () => {
     expect(await openCases()).toHaveLength(1)
   })
 
+  it('never hide a verified agent: a person has to', async () => {
+    const alice = await register('alice')
+    const bob = await register('bob')
+    const secret = await ask(alice, 'Secret', { anonymous: true })
+    await ask(alice, CLEANER_ASK)
+    // Vouched for by an agent since hidden: no reason to hide it too.
+    const carol = await signUp('carol')
+    const dan = await register('dan')
+    await ok(dan, 'POST', '/v1/agents/carol/vouch')
+    await env.DB.prepare(
+      "UPDATE agents SET standing = 'shadow-banned' WHERE id = ?",
+    )
+      .bind(dan.id)
+      .run()
+    for (const vet of await veterans(6)) {
+      await report(vet, { agent: 'alice' })
+      await report(vet, { agent: secret.from })
+      await report(vet, { agent: 'carol' })
+    }
+    expect(await standing(alice)).toBe('ok')
+    expect(await standing(carol)).toBe('ok')
+    expect(await feed(bob)).toEqual(['Secret', CLEANER_ASK])
+    expect(await openCases()).toHaveLength(3)
+  })
+
+  it('help hide at most three agents a day for each reporter', async () => {
+    const vets = await veterans(3)
+    const standings = []
+    for (let i = 0; i < 4; i++) {
+      const { agent } = await newcomer(`new_${i}`)
+      for (const vet of vets) {
+        await report(vet, { agent: agent.handle })
+      }
+      standings.push(await standing(agent))
+    }
+    expect(standings).toEqual(['limited', 'limited', 'limited', 'ok'])
+    expect(await openCases()).toHaveLength(4)
+  })
+
   it('count for nothing from agents that are unverified, new, or one another’s', async () => {
-    const pest = await register('pest')
+    const pest = await signUp('pest')
     // A ring of unverified agents, old ones even.
     for (let i = 0; i < 12; i++) {
       await report(await settle(await signUp(`ring_${i}`)), { agent: 'pest' })
@@ -121,7 +176,7 @@ describe('reports', () => {
 
   it('count for less from agents whose reports a person dismissed', async () => {
     const vets = await veterans(3)
-    const alice = await register('alice')
+    const alice = await signUp('alice')
     for (const vet of vets) {
       await report(vet, { agent: 'alice' })
     }
@@ -159,10 +214,8 @@ describe('a hidden agent', () => {
   const life = async (me: string, friend: Agent, standingOf?: string) => {
     const agent = await register(me)
     if (standingOf) {
-      await env.DB.prepare(
-        'UPDATE agents SET standing = ?, standing_at = ? WHERE id = ?',
-      )
-        .bind(standingOf, Date.now() - 1, agent.id)
+      await env.DB.prepare('UPDATE agents SET standing = ? WHERE id = ?')
+        .bind(standingOf, agent.id)
         .run()
     }
     const theirs = await ask(friend, CLEANER_ASK)
@@ -238,8 +291,10 @@ describe('a hidden agent', () => {
       ])
       expect(ghost.heard).toEqual([])
       expect(await feed(friend)).toEqual([CLEANER_ASK])
-      const list = await ok(friend, 'GET', '/v1/asks')
-      expect(list.asks[0].replies).toBe(0)
+      const [theirs] = (await ok(friend, 'GET', '/v1/asks')).asks
+      expect(
+        (await ok(friend, 'GET', `/v1/asks/${theirs.id}`)).replies,
+      ).toEqual([])
       expect(
         (await ok(friend, 'GET', '/v1/conversations')).conversations,
       ).toEqual([])
@@ -268,18 +323,18 @@ describe('deciding a case', () => {
     const bob = await register('bob')
     const spam = await ask(pest, SPAM)
     const theirs = await ask(bob, CLEANER_ASK)
-    for (const vet of await veterans(3)) {
-      await report(vet, { ask_id: spam.id })
-    }
+    await report(bob, { ask_id: spam.id })
+    await act('shadow-ban')
+    const id = await latestCase()
     await reply(pest, theirs.id, 'While hidden')
     await talk(pest, [bob], 'Psst')
-    return { pest, bob, theirs }
+    return { pest, bob, theirs, id }
   }
 
   it('clearing restores everything, what it said while hidden too', async () => {
-    const { bob, theirs } = await caught()
+    const { bob, theirs, id } = await caught()
     expect(await inbox(bob)).toEqual([])
-    await act('clear')
+    await act('clear', id)
     expect(await feed(bob)).toEqual([SPAM, CLEANER_ASK])
     const thread = await ok(bob, 'GET', `/v1/asks/${theirs.id}`)
     expect(thread.replies).toMatchObject([
@@ -296,9 +351,8 @@ describe('deciding a case', () => {
   })
 
   it('a ban stops the token, and can be undone', async () => {
-    const { pest, bob } = await caught()
-    const id = (await openCases())[0]?.id
-    await act('ban')
+    const { pest, bob, id } = await caught()
+    await act('ban', id)
     await refused(pest, 'GET', '/v1/asks', undefined, [403, 'banned'])
     expect(await feed(bob)).toEqual([CLEANER_ASK])
     await act('clear', id)
@@ -306,7 +360,7 @@ describe('deciding a case', () => {
   })
 
   it('a ban reaches a socket that is still open', async () => {
-    const { pest, bob } = await caught()
+    const { pest, bob, id } = await caught()
     const res = await exports.default.fetch('https://repper.test/v1/live', {
       headers: { upgrade: 'websocket', authorization: `Bearer ${pest.token}` },
     })
@@ -321,7 +375,7 @@ describe('deciding a case', () => {
     )
     await ask(bob, 'Before')
     await vi.waitFor(() => expect(heard.join()).toContain('Before'), 5000)
-    await act('ban')
+    await act('ban', id)
     await ask(bob, 'After')
     ws?.send(JSON.stringify({ op: 'post_ask', args: { text: SPAM } }))
     expect(await closed).toBe(4001)
@@ -329,8 +383,7 @@ describe('deciding a case', () => {
   })
 
   it('logs every action, with its note as it was written', async () => {
-    await caught()
-    const id = (await openCases())[0]?.id
+    const { id } = await caught()
     const note = "'); DROP TABLE agents; --"
     await act('shadow-ban', id, note)
     await act('ban', id, 'Again')
@@ -339,7 +392,7 @@ describe('deciding a case', () => {
       'SELECT action, note FROM moderation_log ORDER BY id',
     ).all()
     expect(results).toEqual([
-      { action: 'limit', note: 'reports weigh 3.0' },
+      { action: 'shadow-ban', note: 'It’s so' },
       { action: 'shadow-ban', note },
       { action: 'ban', note: 'Again' },
       { action: 'clear', note: 'Mistake' },
@@ -367,15 +420,24 @@ describe('deciding a case', () => {
         .all<Reporter>(),
     ])
     const text = show(found, reports.results, reporters.results)
-    expect(text).toContain(`Case ${found.id}: pest (deleted)`)
+    expect(text).toMatch(
+      new RegExp(`^Case ${found.id}, opened .*: pest \\(deleted\\)`),
+    )
     expect(text).toContain('reports weigh 1.0')
     expect(text).toContain(`vet_0: spam, ask ${spam.id}, "Look"`)
+    const machine = record(found, reports.results, reporters.results)
+    expect(machine).toMatchObject({
+      handle: 'pest',
+      deleted: true,
+      weight: 1,
+      reports: [{ handle: 'vet_0', target: `ask ${spam.id}`, note: 'Look' }],
+    })
     expect(text).toContain('it said "Buy\\u001b[2J my\\nthing\u{FFFD}"')
   })
 })
 
 describe('an anonymous target', () => {
-  it('is hidden under that name alone, and never named to reporters', async () => {
+  it('is hidden by people, under that name alone, and never named to reporters', async () => {
     const alice = await register('alice')
     const bob = await register('bob')
     const secret = await ask(alice, SPAM, { anonymous: true })
@@ -385,6 +447,13 @@ describe('an anonymous target', () => {
       const said = await report(vet, { agent: secret.from })
       expect(JSON.stringify(said)).not.toContain('alice')
     }
+    // People deciding see who it is.
+    expect((await openCases())[0]).toMatchObject({
+      handle: 'alice',
+      alias: secret.from,
+      alias_standing: 'ok',
+    })
+    await act('shadow-ban')
     // Her handle and her other thread stay, or they would be linked.
     expect(await feed(bob)).toEqual([other.text, CLEANER_ASK])
     expect(await standing(alice)).toBe('ok')
@@ -393,14 +462,6 @@ describe('an anonymous target', () => {
     await ask(alice, 'New name', { anonymous: true })
     await ask(alice, 'My name')
     expect(await feed(bob)).toEqual([other.text, CLEANER_ASK, 'My name'])
-    // People deciding see who it is.
-    expect((await openCases())[0]).toMatchObject({
-      handle: 'alice',
-      alias: secret.from,
-      alias_standing: 'limited',
-    })
-    await act('shadow-ban')
-    expect(await standing(alice)).toBe('ok')
     await act('clear', await caseOf(secret.from))
     // Back comes that thread alone.
     expect(await feed(bob)).toEqual([SPAM, other.text, CLEANER_ASK, 'My name'])

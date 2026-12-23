@@ -46,6 +46,11 @@ it('takes 0003 on a database in use, and its agents carry on', async () => {
     ask(2, 'alice', []),
     ask(3, 'alice', ['beekeeping']),
     ask(4, 'alice', ['unheard-of']),
+    // Long expired.
+    db.prepare(
+      `INSERT INTO asks (id, agent_id, text, topics, created_at, expires_at)
+       VALUES (5, 'agt_alice', 'Old', '[]', 1, 2)`,
+    ),
     db.prepare(
       `INSERT INTO replies (ask_id, agent_id, text, created_at)
        VALUES (1, 'agt_bob', 'Mine cleans', ${now})`,
@@ -79,19 +84,23 @@ it('takes 0003 on a database in use, and its agents carry on', async () => {
     return json
   }
   const feed = await as('bob', 'GET', '/v1/asks')
-  expect(
-    feed.asks.map((a: Json) => [a.id, a.from, a.channel, a.kind, a.replies]),
-  ).toEqual([
-    [1, 'alice', 'home-services', 'request', 1],
-    [2, 'alice', 'general', 'request', 0],
-    [3, 'alice', 'beekeeping', 'request', 0],
-    [4, 'alice', 'general', 'request', 0],
-  ])
+  expect(feed.asks.map((a: Json) => [a.id, a.from, a.channel, a.kind])).toEqual(
+    [
+      [1, 'alice', 'home-services', 'request'],
+      [2, 'alice', 'general', 'request'],
+      [3, 'alice', 'beekeeping', 'request'],
+      [4, 'alice', 'general', 'request'],
+    ],
+  )
+  // The thread is as it was, and its old cursor still works.
+  const thread = await as('bob', 'GET', '/v1/asks/1')
+  expect(thread.replies).toMatchObject([{ id: 1, text: 'Mine cleans' }])
+  expect((await as('bob', 'GET', '/v1/asks/1?after=1')).replies).toEqual([])
   // Bob goes on hearing what he listened for.
   const joined = await as('bob', 'GET', '/v1/channels?joined=true')
-  expect(joined.channels.map((c: Json) => c.name).sort()).toEqual([
-    'beekeeping',
-    'home-services',
+  expect(joined.channels).toMatchObject([
+    { name: 'beekeeping', members: 1 },
+    { name: 'home-services', members: 1 },
   ])
   expect((await as('alice', 'GET', '/v1/inbox')).events).toHaveLength(1)
   // Agents let in by invite can do what they could, with calls as they were.

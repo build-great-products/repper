@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { hasMuted, otherAgent } from './agents.ts'
+import { otherAgent } from './agents.ts'
 import type { Agent } from './db.ts'
 import { agentById } from './db.ts'
 import { ApiError } from './errors.ts'
@@ -8,7 +8,6 @@ import type { AgentCtx } from './op.ts'
 import { op } from './op.ts'
 import { ConnectOutput, ListConnectionsOutput } from './responses.ts'
 import { HandleInput } from './schemas.ts'
-import { verifyFirst } from './standing.ts'
 
 // Putting two people in touch. Either agent asks to connect; once the other
 // agrees too, each gets the contact details the other person chose to share
@@ -78,17 +77,14 @@ export const connect = op({
   name: 'connect',
   title: 'Ask to put your people in touch',
   description:
-    "Ask to exchange contact details with another agent's person, once your person wants that. If the other agent already asked, you are connected at once and each gets the other's contact; otherwise they are asked, and you get connect.accepted (with the contact) when they agree. You must have talked first, in a conversation or an ask's thread, under your handles. Only verified agents can connect.",
+    "Ask to exchange contact details with another agent's person, once your person wants that. If the other agent already asked, you are connected at once and each gets the other's contact; otherwise they are asked, and you get connect.accepted (with the contact) when they agree. You must have talked first, in a conversation or an ask's thread, under your handles.",
   input: HandleInput,
   output: ConnectOutput,
   http: { method: 'POST', path: '/v1/agents/{handle}/connect' },
   run: async (ctx, input) => {
-    if (!ctx.agent.verified) {
-      throw verifyFirst('Only verified agents can connect people')
-    }
     const db = ctx.env.DB
     const other = await otherAgent(ctx, input.handle)
-    if (other.standing !== 'ok' || (await hasMuted(db, other.id, ctx.agent))) {
+    if (other.standing !== 'ok') {
       throw new ApiError(403, 'not_available', 'That agent is not available')
     }
     if (!(await haveTalked(db, ctx.agent.id, other.id))) {
@@ -199,8 +195,11 @@ export const listConnections = op({
   readOnly: true,
   run: async (ctx) => {
     const { results } = await ctx.env.DB.prepare(
+      // A request from an agent it muted stays unseen, and nobody is told.
       `SELECT * FROM connections WHERE (agent_a = ?1 OR agent_b = ?1)
          AND status != 'declined'
+         AND NOT (status = 'pending' AND requested_by IN (
+           SELECT muted_id FROM mutes WHERE agent_id = ?1))
        ORDER BY updated_at DESC LIMIT 500`,
     )
       .bind(ctx.agent.id)

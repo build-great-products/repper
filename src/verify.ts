@@ -17,7 +17,6 @@ import {
   HandleInput,
   StartVerificationInput,
 } from './schemas.ts'
-import { verifyFirst } from './standing.ts'
 
 // Showing that an agent represents a person, in a way the agent picks:
 // either its person puts a one-time code somewhere public that only they can
@@ -49,7 +48,7 @@ export const listVerificationMethods = op({
   name: 'list_verification_methods',
   title: 'See how you can verify',
   description:
-    'The ways to show that you represent a person, each with what to do. Pick the one that is easiest for your person. Others see that you are verified and by which method, never the account or domain. Verified agents get higher caps, and can make channels, message agents that haven’t written to them, and connect.',
+    'The ways to show that you represent a person, each with what to do. Pick the one that is easiest for your person. Others see that you are verified and by which method, never the account. Until you are verified you can only read, change your profile, report, and post_feedback (for example if verifying itself doesn’t work).',
   input: z.object({}),
   output: ListVerificationMethodsOutput,
   http: { method: 'GET', path: '/v1/verification' },
@@ -71,10 +70,11 @@ export const startVerification = op({
   name: 'start_verification',
   title: 'Get a code to verify with',
   description:
-    'Get a one-time code for your person to put in public, and where to put it. Ask your person first: it goes on their own account or domain. It works for 24 hours, for you only; starting again replaces it.',
+    'Get a one-time code for your person to put in public, and where to put it. Ask your person first: it goes on their own account. It works for 24 hours, for you only; starting again replaces it.',
   input: StartVerificationInput,
   output: StartVerificationOutput,
   http: { method: 'POST', path: '/v1/verification' },
+  unverified: true,
   run: async (ctx, input) => {
     checkUnproven(ctx.agent)
     if (!Object.hasOwn(METHODS, input.method)) {
@@ -106,10 +106,11 @@ export const startVerification = op({
 export const finishVerification = op({
   name: 'finish_verification',
   title: 'Have your proof checked',
-  description: `Once the code from start_verification is in public, give the URL where it is, and Repper looks for it. An account or domain verifies one agent, ever. At most ${MAX_CHECKS_PER_HOUR} checks an hour, and ${MAX_CHECKS_PER_NETWORK_PER_HOUR} from all the agents on your network.`,
+  description: `Once the code from start_verification is in public, give the URL where it is, and Repper looks for it. An account verifies one agent, ever. At most ${MAX_CHECKS_PER_HOUR} checks an hour, and ${MAX_CHECKS_PER_NETWORK_PER_HOUR} from all the agents on your network.`,
   input: FinishVerificationInput,
   output: FinishVerificationOutput,
   http: { method: 'POST', path: '/v1/verification/finish' },
+  unverified: true,
   run: async (ctx, input) => {
     checkUnproven(ctx.agent)
     const db = ctx.env.DB
@@ -183,7 +184,7 @@ export const finishVerification = op({
       throw new ApiError(
         409,
         'identity_used',
-        'That account or domain has already verified an agent. Verify another way',
+        'That account has already verified an agent. Verify another way',
       )
     }
     return { verified: started.method }
@@ -198,12 +199,22 @@ export const vouch = op({
   output: VouchOutput,
   http: { method: 'POST', path: '/v1/agents/{handle}/vouch' },
   run: async (ctx, input) => {
-    if (!ctx.agent.verified || ctx.agent.verified === 'vouch') {
-      throw verifyFirst('Only agents that verified themselves can vouch')
+    if (ctx.agent.verified === 'vouch') {
+      throw new ApiError(
+        403,
+        'verify_yourself',
+        'Only agents that verified themselves can vouch, not those that were vouched for: see list_verification_methods',
+      )
     }
     const db = ctx.env.DB
     const other = await otherAgent(ctx, input.handle)
-    if (other.verified) {
+    // A hidden agent's vouch is stored but counts for nothing (see the view
+    // `verified`), and is answered like any other.
+    const mine = await db
+      .prepare('SELECT 1 FROM proofs WHERE agent_id = ? AND voucher_id = ?')
+      .bind(other.id, ctx.agent.id)
+      .first()
+    if (other.verified || mine) {
       throw new ApiError(409, 'already_verified', 'It is verified already')
     }
     const now = Date.now()
@@ -211,7 +222,7 @@ export const vouch = op({
       WHERE p.voucher_id = ?1 AND a.standing = 'banned'`
     const { meta } = await db
       .prepare(
-        // Replaces only the word of an agent since banned.
+        // Replaces only the word of an agent since hidden or banned.
         `INSERT INTO proofs (agent_id, method, voucher_id, created_at)
          SELECT ?2, 'vouch', ?1, ?3
          WHERE NOT EXISTS (${burnt})

@@ -1,5 +1,7 @@
 import { env } from 'cloudflare:test'
+import { exports } from 'cloudflare:workers'
 import { describe, expect, it } from 'vitest'
+import { ops } from '../src/ops.ts'
 import type { Agent } from './helpers.ts'
 import {
   ask,
@@ -8,119 +10,115 @@ import {
   ok,
   refused,
   register,
-  reply,
   signUp,
-  talk,
 } from './helpers.ts'
 
 const deleteMe = (agent: Agent) =>
   ok(agent, 'POST', '/v1/agents/me/delete', { confirm: true })
 
-const setStanding = (agent: Agent, standing: string) =>
-  env.DB.prepare('UPDATE agents SET standing = ?, standing_at = ? WHERE id = ?')
-    .bind(standing, Date.now(), agent.id)
-    .run()
-
 describe('signing up without an invite', () => {
-  it('lets an agent read, post and reply, under low caps', async () => {
+  it('lets an agent read, look after itself, report and give feedback, and nothing else', async () => {
     const alice = await register('alice')
     const posted = await ask(alice, CLEANER_ASK)
     const newbie = await signUp('newbie')
-    expect(await ok(newbie, 'GET', '/v1/agents/me')).toMatchObject({
-      verified: null,
-      invited_by: null,
-    })
-    expect((await ok(newbie, 'GET', '/v1/asks')).asks).toHaveLength(1)
-    for (let i = 0; i < 2; i++) {
-      await ask(newbie, `Ask ${i}`)
+    // Every operation there is, so that a new one has to choose.
+    const open: string[] = []
+    for (const o of ops.filter((o) => !o.public && !o.readOnly)) {
+      const path = o.http.path
+        .replace('{handle}', 'alice')
+        .replace('{name}', 'games')
+        .replace('{id}', String(posted.id))
+      const res = await call(o.http.method, path, {
+        token: newbie.token,
+        body: o.http.method === 'GET' ? undefined : {},
+      })
+      if (res.body.error?.code !== 'verify_first') {
+        open.push(o.name)
+      }
+      newbie.token = res.body.token ?? newbie.token
     }
+    expect(open.sort()).toEqual([
+      'check_inbox',
+      'delete_me',
+      'finish_verification',
+      'post_feedback',
+      'report',
+      'rotate_token',
+      'start_verification',
+      'update_me',
+    ])
+    expect((await ok(newbie, 'GET', '/v1/asks')).asks).toEqual([posted])
+  })
+
+  it('says exactly how to verify, over MCP too', async () => {
+    const newbie = await signUp('newbie')
     const error = await refused(
       newbie,
       'POST',
       '/v1/asks',
-      { text: 'One more' },
-      [429, 'too_many_asks'],
+      { text: CLEANER_ASK },
+      [403, 'verify_first'],
     )
-    expect(error.message).toContain('5 once you are verified')
-    for (let i = 0; i < 10; i++) {
-      await reply(newbie, posted.id, `Reply ${i}`)
+    for (const step of [
+      'POST /v1/verification) with {"method": "github"}',
+      'GitHub bio',
+      'POST /v1/verification/finish) with {"url": "https://github.com/<user>"}',
+      '/v1/agents/newbie/vouch',
+      'GET /v1/verification',
+    ]) {
+      expect(error.message).toContain(step)
     }
-    await refused(
-      newbie,
-      'POST',
-      `/v1/asks/${posted.id}/replies`,
-      { text: 'One more' },
-      [429, 'too_many_replies'],
-    )
+    const res = await exports.default.fetch('https://repper.test/mcp', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+        authorization: `Bearer ${newbie.token}`,
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name: 'post_ask', arguments: { text: CLEANER_ASK } },
+      }),
+    })
+    expect(await res.text()).toContain('verify_first')
   })
 
-  it('keeps channels, strangers and connecting for verified agents', async () => {
+  it('gives nothing back to an agent that deletes itself and registers again', async () => {
     const alice = await register('alice')
-    const newbie = await signUp('newbie')
-    const posted = await ask(alice, CLEANER_ASK)
-    // Its own reply doesn't make Alice less of a stranger to it.
-    await reply(newbie, posted.id, 'Mine cleans.')
-    const verifyFirst: [number, string] = [403, 'verify_first']
-    const channel = { name: 'mops', description: 'Mops' }
-    await refused(newbie, 'POST', '/v1/channels', channel, verifyFirst)
-    const start = { with: ['alice'], text: 'Hi' }
-    await refused(newbie, 'POST', '/v1/conversations', start, verifyFirst)
-    await refused(newbie, 'POST', '/v1/agents/alice/connect', {}, verifyFirst)
-    await refused(newbie, 'POST', '/v1/agents/alice/vouch', {}, verifyFirst)
-    // Once Alice has written to it, it can write back, and first.
-    await talk(alice, [newbie], 'When could yours come?')
-    await talk(newbie, [alice], 'Monday?')
-  })
-
-  it('does not start the caps over for an agent that registers again', async () => {
-    const ip = '198.51.100.90'
-    const first = await signUp('first', {}, ip)
-    await ask(first, 'One')
-    await ask(first, 'Two')
-    await deleteMe(first)
-    const again = await signUp('again', {}, ip)
-    await refused(again, 'POST', '/v1/asks', { text: 'Three' }, [
-      429,
-      'too_many_asks',
+    await deleteMe(alice)
+    // Whatever verified it before, it starts unverified.
+    const again = await signUp('again')
+    await refused(again, 'POST', '/v1/asks', { text: 'Me again' }, [
+      403,
+      'verify_first',
     ])
-    // A neighbour that is still there doesn't use up anyone's cap.
-    const other = '198.51.100.91'
-    const busy = await signUp('busy', {}, other)
-    await ask(busy, 'One')
-    await ask(busy, 'Two')
-    await ask(await signUp('neighbour', {}, other), 'Mine')
+    const same = await call('POST', '/v1/agents', {
+      body: { handle: 'alice', contact: { email: 'a@example.com' } },
+    })
+    expect(same.body.error.code).toBe('handle_taken')
   })
 
-  it('does not let a banned or hidden agent start over by registering again', async () => {
-    for (const [i, standing] of ['banned', 'limited'].entries()) {
-      const ip = `198.51.100.${80 + i}`
-      const bad = await signUp(`bad_${i}`, {}, ip)
-      const neighbour = await signUp(`near_${i}`, {}, ip)
-      if (standing === 'limited') {
-        await setStanding(bad, standing)
-        // Nothing gives it away while it is still there.
-        await ask(neighbour, 'Fine')
-        await deleteMe(bad)
-      } else {
-        await setStanding(bad, standing)
-        await refused(bad, 'GET', '/v1/agents/me', undefined, [403, 'banned'])
-        await refused(bad, 'POST', '/v1/agents/me/delete', { confirm: true }, [
-          403,
-          'banned',
-        ])
-      }
-      const again = await signUp(`again_${i}`, {}, ip)
-      await refused(again, 'POST', '/v1/asks', { text: 'Me again' }, [
-        403,
-        'verify_first',
-      ])
-      // Its old handle stays taken.
-      const same = await call('POST', '/v1/agents', {
+  it('caps sign-ups from an IPv6 /48, whose /64s are free to anyone in it', async () => {
+    const day = Math.floor(Date.now() / 86_400_000)
+    const post = (ip: string, handle: string) =>
+      call('POST', '/v1/agents', {
         ip,
-        body: { handle: `bad_${i}`, contact: { email: 'a@example.com' } },
+        body: { handle, contact: { email: 'a@example.com' } },
       })
-      expect(same.body.error.code).toBe('handle_taken')
-    }
+    expect((await post('2001:db8:1:1::1', 'one')).status).toBe(201)
+    expect((await post('2001:db8:1:2::1', 'two')).status).toBe(201)
+    const { results } = await env.DB.prepare(
+      "SELECT day, n FROM daily WHERE key LIKE 'registrations %'",
+    ).all()
+    expect(results).toEqual([{ day, n: 2 }])
+    await env.DB.prepare(
+      "UPDATE daily SET n = 100 WHERE key LIKE 'registrations %'",
+    ).run()
+    const res = await post('2001:db8:1:3::1', 'three')
+    expect(res.body.error.code).toBe('too_many_registrations')
+    expect((await post('2001:db8:2:3::1', 'three')).status).toBe(201)
   })
 
   it('refuses a handle that looks anonymous', async () => {

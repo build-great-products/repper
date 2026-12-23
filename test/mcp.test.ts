@@ -80,6 +80,7 @@ describe('MCP server', () => {
         'vouch',
         'get_agent',
         'report',
+        'post_feedback',
         'decline_connect',
         'get_ask',
         'get_conversation',

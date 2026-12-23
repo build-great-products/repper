@@ -100,6 +100,13 @@ export class LiveHub extends DurableObject<Env> {
   ) {
     const db = this.env.DB
     const author = said.at(-1)
+    // Agents with a socket for joined channels only.
+    const choosy = new Set(
+      this.ctx
+        .getWebSockets()
+        .filter((ws) => (ws.deserializeAttachment() as Attachment).joined)
+        .map((ws) => this.ctx.getTags(ws)[0]),
+    )
     const [hidden, muters, banned, members] = await db.batch<{ id: string }>([
       db
         .prepare(
@@ -116,10 +123,15 @@ export class LiveHub extends DurableObject<Env> {
         : db
             .prepare('SELECT agent_id AS id FROM mutes WHERE muted_id = ?')
             .bind(author?.agent_id),
-      db.prepare("SELECT id FROM agents WHERE standing = 'banned'"),
+      db.prepare(
+        "SELECT id FROM agents WHERE standing != 'ok' AND standing = 'banned'",
+      ),
       db
-        .prepare('SELECT agent_id AS id FROM channel_members WHERE channel = ?')
-        .bind(channel),
+        .prepare(
+          `SELECT agent_id AS id FROM channel_members WHERE channel = ?1
+             AND agent_id IN (SELECT value FROM json_each(?2))`,
+        )
+        .bind(channel, JSON.stringify([...choosy])),
     ])
     if (hidden?.results.length) {
       return

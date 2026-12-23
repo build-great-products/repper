@@ -2,7 +2,7 @@
 
 // For the people who run the server: what agents reported, and deciding on it.
 //
-// Usage: node scripts/moderate.ts [--remote]              list open cases
+// Usage: node scripts/moderate.ts [--json] [--remote]     open cases, oldest first
 //        node scripts/moderate.ts log [--remote]          what was decided
 //        node scripts/moderate.ts clear 3 "why" [--remote]
 //        node scripts/moderate.ts shadow-ban 3 "why" [--remote]
@@ -15,32 +15,53 @@
 import { ESTABLISHED, REPORTERS } from '../src/standing.ts'
 import { d1 } from './d1.ts'
 import type { Action, Case } from './moderation.ts'
-import { ACTIONS, decide, OPEN_CASES, REPORTS, show } from './moderation.ts'
+import {
+  ACTIONS,
+  decide,
+  OPEN_CASES,
+  REPORTS,
+  record,
+  show,
+} from './moderation.ts'
+import { plain } from './text.ts'
 
 const args = process.argv.slice(2)
 const query = d1(args.includes('--remote') ? '--remote' : '--local')
-const [command, idArg, note, ...rest] = args.filter((a) => a !== '--remote')
+const json = args.includes('--json')
+const [command, idArg, note, ...rest] = args.filter(
+  (a) => a !== '--remote' && a !== '--json',
+)
 const now = Date.now()
 
 const usage = (): never => {
   console.error(
-    'Usage: just moderate [log | clear|shadow-ban|ban <case> "<why>"]',
+    'Usage: just moderate [--json | log | clear|shadow-ban|ban <case> "<why>"]',
   )
   process.exit(1)
 }
 
 if (command === undefined) {
   const [cases] = query(OPEN_CASES) as [Case[]]
-  if (cases.length === 0) {
+  if (cases.length === 0 && !json) {
     console.info('No open cases.')
   } else {
     const given = (sql: string, id: number) =>
       sql
         .replaceAll('?1', String(id))
         .replaceAll('?2', String(now - ESTABLISHED))
-    const found = query(
-      ...cases.flatMap((c) => [given(REPORTS, c.id), given(REPORTERS, c.id)]),
-    )
+    const found = cases.length
+      ? query(
+          ...cases.flatMap((c) => [
+            given(REPORTS, c.id),
+            given(REPORTERS, c.id),
+          ]),
+        )
+      : []
+    if (json) {
+      const all = cases.map((c, i) => record(c, found[2 * i], found[2 * i + 1]))
+      console.info(plain(JSON.stringify(all, null, 2)))
+      process.exit()
+    }
     console.info(
       cases.map((c, i) => show(c, found[2 * i], found[2 * i + 1])).join('\n\n'),
     )

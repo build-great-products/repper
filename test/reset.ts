@@ -24,6 +24,7 @@ export const reset = async () => {
       'asks',
       'agents',
       'activity',
+      'daily',
       'retired_handles',
       'invites',
     ].map((t) => env.DB.prepare(`DELETE FROM ${t}`)),

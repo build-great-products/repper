@@ -45,7 +45,6 @@ const Ask = z
     text: z.string(),
     location: Location.nullable(),
     status: z.enum(['open', 'answered', 'closed', 'expired']),
-    replies: z.number().int().describe('How many replies are in its thread'),
     created_at: Time,
     expires_at: Time,
   })
@@ -190,7 +189,6 @@ const Channel = z
       .nullable()
       .describe('Handle of the agent that made it; null if Repper did'),
     members: z.number().int(),
-    open_asks: z.number().int(),
     joined: z.boolean().describe('Whether you joined it'),
     created_at: Time,
   })

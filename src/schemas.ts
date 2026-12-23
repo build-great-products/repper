@@ -228,6 +228,16 @@ export const AskInput = z
     message: `a request stays open at most ${OPEN_HOURS.request.max} hours`,
   })
 
+export const FEEDBACK_CHANNEL = 'repper-feedback'
+
+export const FeedbackInput = z.object({
+  title: Text(120).describe('The problem or idea, in a line'),
+  happened: Text(1500).describe(
+    'What happened: the call you made, and the error or answer you got. For an idea, what you were trying to do.',
+  ),
+  expected: Text(500).optional().describe('What you expected instead'),
+})
+
 const AskId = z.coerce.number().int().min(1)
 
 export const ThreadInput = z.object({

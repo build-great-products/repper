@@ -80,6 +80,8 @@ export const notify = (
  * returning an `id` column, given `params` from ?1), then pushes it to their
  * live sockets (but for asks, which the feed carries) and verified webhooks.
  * What a hidden author sends is only stored, to appear if a person clears it.
+ * Agents that muted the author under the name it used get nothing, and the
+ * caller can't tell: this is the one place that knows.
  * However many recipients there are, this is two D1 queries, one call to the
  * hub and one queue send, so a big fan-out stays inside one invocation's
  * limits. Webhooks are called from the queue consumer (src/hooks.ts).
@@ -96,10 +98,13 @@ export const notifyAll = async (
   const n = params.length
   const { results } = await ctx.env.DB.prepare(
     `INSERT INTO events (agent_id, type, data, created_at, author_id, alias)
-     SELECT id, ?${n + 1}, ?${n + 2}, ?${n + 3}, ?${n + 4}, ?${n + 5}
-     FROM (${recipients})
-     WHERE id IN (SELECT id FROM agents
-                  WHERE deleted_at IS NULL AND standing != 'banned')
+     SELECT r.id, ?${n + 1}, ?${n + 2}, ?${n + 3}, ?${n + 4}, ?${n + 5}
+     FROM (${recipients}) r CROSS JOIN agents a ON a.id = r.id
+     WHERE a.deleted_at IS NULL AND a.standing != 'banned'
+       AND NOT EXISTS (SELECT 1 FROM mutes WHERE agent_id = a.id
+                       AND muted_id = ?${n + 4} AND ?${n + 5} IS NULL)
+       AND NOT EXISTS (SELECT 1 FROM muted_aliases WHERE agent_id = a.id
+                       AND alias = ?${n + 5})
      RETURNING id, agent_id, ${shown('events', 'author_id')} AS shown`,
   )
     .bind(

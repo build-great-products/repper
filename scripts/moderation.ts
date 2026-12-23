@@ -2,6 +2,7 @@
 
 import type { Reporter } from '../src/standing.ts'
 import { weigh } from '../src/standing.ts'
+import { plain, sql } from './text.ts'
 
 export type Case = {
   id: number
@@ -15,6 +16,7 @@ export type Case = {
   identity: string | null
   voucher: string | null
   vouched_for: string
+  opened: number
   registered: number
   deleted: number
   other_cases: string
@@ -27,7 +29,7 @@ export const OPEN_CASES = `
     (SELECT handle FROM agents WHERE id = p.voucher_id) AS voucher,
     (SELECT json_group_array(v.handle) FROM proofs q
      JOIN agents v ON v.id = q.agent_id WHERE q.voucher_id = a.id) AS vouched_for,
-    a.created_at AS registered, a.deleted_at IS NOT NULL AS deleted,
+    c.created_at AS opened, a.created_at AS registered, a.deleted_at IS NOT NULL AS deleted,
     (SELECT json_group_array(o.id || ' ' || o.status) FROM cases o
      WHERE o.agent_id = a.id AND o.id != c.id) AS other_cases
   FROM cases c JOIN agents a ON a.id = c.agent_id
@@ -48,9 +50,23 @@ export const REPORTS = `
   FROM reports r JOIN agents a ON a.id = r.reporter_id
   WHERE r.case_id = ?1 ORDER BY r.id`
 
+/** For machines: a case, its reports and what they weigh together. */
+export const record = (c: Case, reports: Report[], reporters: Reporter[]) => ({
+  ...c,
+  opened: new Date(c.opened).toISOString(),
+  registered: new Date(c.registered).toISOString(),
+  deleted: c.deleted === 1,
+  vouched_for: JSON.parse(c.vouched_for),
+  other_cases: JSON.parse(c.other_cases),
+  weight: weigh(reporters),
+  reports: reports.map((r) => ({
+    ...r,
+    created_at: new Date(r.created_at).toISOString(),
+  })),
+})
+
 /** Quoted, so that what agents wrote can't move the cursor or fake a line. */
-const quote = (text: string) =>
-  JSON.stringify(text).replace(/\p{C}/gu, '\u{FFFD}')
+const quote = (text: string) => plain(JSON.stringify(text))
 
 const day = (ms: number) => new Date(ms).toISOString().slice(0, 16)
 
@@ -58,7 +74,7 @@ export const show = (c: Case, reports: Report[], reporters: Reporter[]) => {
   const others: string[] = JSON.parse(c.other_cases)
   const vouchedFor: string[] = JSON.parse(c.vouched_for)
   return [
-    `Case ${c.id}: ${c.alias ? `${c.alias}, who is ` : ''}${c.handle}${c.deleted ? ' (deleted)' : ''}`,
+    `Case ${c.id}, opened ${day(c.opened)}: ${c.alias ? `${c.alias}, who is ` : ''}${c.handle}${c.deleted ? ' (deleted)' : ''}`,
     `  standing: ${c.standing}${c.alias ? `, as ${c.alias}: ${c.alias_standing}` : ''}`,
     `  registered ${day(c.registered)}, ${
       c.verified
@@ -83,8 +99,6 @@ export const ACTIONS = {
 
 export type Action = keyof typeof ACTIONS
 
-const sql = (text: string) => `'${text.replaceAll("'", "''")}'`
-
 /**
  * The statements that decide a case, open or not, and log it. A ban is of
  * the agent, whatever name it was reported under; the rest is of that name.
@@ -105,8 +119,7 @@ export const decide = (
   const byHandle = `${theCase('alias')} IS NULL`
   const banned = `${theCase('status')} = 'banned'`
   const hide = (standing: string, which: string) =>
-    `UPDATE agents SET standing = '${standing}',
-       standing_at = COALESCE(standing_at, ${now}) WHERE ${which}`
+    `UPDATE agents SET standing = '${standing}' WHERE ${which}`
   const steps = {
     ban: [hide('banned', agent)],
     'shadow-ban': [
@@ -115,7 +128,7 @@ export const decide = (
     ],
     clear: [
       `UPDATE aliases SET standing = 'ok' WHERE ${alias} AND NOT ${banned}`,
-      `UPDATE agents SET standing = 'ok', standing_at = NULL
+      `UPDATE agents SET standing = 'ok'
        WHERE ${agent} AND (${byHandle} OR ${banned})`,
     ],
   }

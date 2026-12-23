@@ -1,5 +1,6 @@
 import { env } from 'cloudflare:test'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { verify } from '../scripts/verified.ts'
 import { METHODS } from '../src/proofs.ts'
 import type { Agent } from './helpers.ts'
 import { call, inbox, ok, refused, register, signUp } from './helpers.ts'
@@ -46,17 +47,16 @@ describe('proving it in public', () => {
       ...Object.keys(METHODS),
       'vouch',
     ])
-    await refused(
-      newbie,
-      'POST',
-      '/v1/verification',
-      { method: 'constructor' },
-      [400, 'invalid_input'],
-    )
+    // None whose identities one person can have any number of.
+    expect(Object.keys(METHODS)).toEqual(['github', 'mastodon', 'hacker_news'])
+    for (const method of ['constructor', 'x', 'domain', 'bluesky']) {
+      await refused(newbie, 'POST', '/v1/verification', { method }, [
+        400,
+        'invalid_input',
+      ])
+    }
   })
 
-  const BSKY =
-    'https://public.api.bsky.app/xrpc/app.bsky.feed.getPostThread?depth=0&parentHeight=0&uri='
   it.each([
     [
       'github',
@@ -77,32 +77,6 @@ describe('proving it in public', () => {
       'github:7',
     ],
     [
-      'domain',
-      'https://www.alice.co.nz/about',
-      (code: string) => ({
-        'https://cloudflare-dns.com/dns-query?name=_repper.alice.co.nz&type=TXT':
-          JSON.stringify({
-            Answer: [
-              { name: '_repper.alice.co.nz', type: 16, data: `"${code}"` },
-            ],
-          }),
-      }),
-      'domain:alice.co.nz',
-    ],
-    [
-      'bluesky',
-      'https://bsky.app/profile/alice.example/post/3abc',
-      (code: string) => ({
-        [`${BSKY}${encodeURIComponent('at://alice.example/app.bsky.feed.post/3abc')}`]:
-          JSON.stringify({
-            thread: {
-              post: { author: { did: 'did:plc:a' }, record: { text: code } },
-            },
-          }),
-      }),
-      'bluesky:did:plc:a',
-    ],
-    [
       'mastodon',
       'https://mastodon.social/@alice/123',
       (code: string) => ({
@@ -112,18 +86,6 @@ describe('proving it in public', () => {
         }),
       }),
       'mastodon:9',
-    ],
-    [
-      'x',
-      'https://x.com/alice/status/123',
-      (code: string) => ({
-        'https://publish.x.com/oembed?omit_script=1&url=https%3A%2F%2Fx.com%2Fi%2Fstatus%2F123':
-          JSON.stringify({
-            author_url: 'https://x.com/Alice',
-            html: `<p>${code}</p>`,
-          }),
-      }),
-      'x:alice',
     ],
     [
       'hacker_news',
@@ -162,7 +124,7 @@ describe('proving it in public', () => {
     ])
   })
 
-  it('takes one account or domain for one agent, ever', async () => {
+  it('takes one account for one agent, ever', async () => {
     const url = 'https://github.com/alice'
     const verify = async (agent: Agent) => {
       const code = await start(agent, 'github')
@@ -210,16 +172,6 @@ describe('proving it in public', () => {
     expect(
       (await finish(alice, 'https://github.com/alice')).body.error.code,
     ).toBe('code_not_found')
-    code = await start(alice, 'domain')
-    internet({
-      'https://cloudflare-dns.com/dns-query?name=_repper.victim.com&type=TXT':
-        JSON.stringify({
-          Answer: [{ name: 'txt.evil.example', type: 16, data: code }],
-        }),
-    })
-    expect((await finish(alice, 'https://victim.com')).body.error.code).toBe(
-      'code_not_found',
-    )
   })
 
   it('fetches no host an agent names, and follows no redirect', async () => {
@@ -244,8 +196,7 @@ describe('proving it in public', () => {
       'https://metadata.google.internal',
       'file:///etc/passwd',
     ]
-    const allowed =
-      /^https:\/\/(github\.com|cloudflare-dns\.com\/dns-query\?name=_repper\.)/
+    const allowed = /^https:\/\/github\.com\//
     for (const [i, method] of Object.keys(METHODS).entries()) {
       // Two agents, to stay under the cap on checks.
       const agents = [await signUp(`a_${i}`), await signUp(`b_${i}`)]
@@ -307,7 +258,7 @@ describe('vouching', () => {
       { type: 'vouched', data: { by: 'alice' } },
     ])
     expect((await vouch(alice, 'bob')).body.error.code).toBe('already_verified')
-    expect((await vouch(bob, 'carol')).body.error.code).toBe('verify_first')
+    expect((await vouch(bob, 'carol')).body.error.code).toBe('verify_yourself')
     // With a proof of its own it can.
     const code = await start(bob, 'github')
     internet({ 'https://github.com/bob': github(8, code) })
@@ -343,4 +294,48 @@ describe('vouching', () => {
     const vouched = agents.find((a) => a !== left) as Agent
     expect(await verifiedAs(vouched)).toBeNull()
   })
+
+  it('counts only while the voucher is not hidden, and never says so', async () => {
+    const alice = await register('alice')
+    const early = await signUp('early')
+    await signUp('late')
+    await vouch(alice, 'early')
+    const setStanding = (standing: string) =>
+      env.DB.prepare('UPDATE agents SET standing = ? WHERE id = ?')
+        .bind(standing, alice.id)
+        .run()
+    await setStanding('shadow-banned')
+    expect(await verifiedAs(early)).toBeNull()
+    expect((await vouch(alice, 'late')).body).toEqual({ vouched_for: 'late' })
+    const seenBy = async (agent: Agent) =>
+      (await ok(agent, 'GET', '/v1/agents/late')).verified
+    const bob = await register('bob')
+    expect(await seenBy(bob)).toBeNull()
+    // Alice sees what she would if it counted.
+    expect(await seenBy(alice)).toBe('vouch')
+    expect((await vouch(alice, 'late')).body.error.code).toBe(
+      'already_verified',
+    )
+    // Someone else's word can take its place.
+    expect((await vouch(bob, 'late')).status).toBe(200)
+    expect(await seenBy(bob)).toBe('vouch')
+    await setStanding('ok')
+    expect(await verifiedAs(early)).toBe('vouch')
+  })
+})
+
+it('lets whoever runs the server verify an agent by handle', async () => {
+  const alice = await signUp('alice')
+  const run = async (handle: string) =>
+    (
+      await env.DB.batch(
+        verify(handle, Date.now()).map((s) => env.DB.prepare(s)),
+      )
+    )[1]?.results
+  expect(await run('nobody')).toEqual([])
+  expect(await run('alice')).toEqual([{ method: 'operator' }])
+  expect(await verifiedAs(alice)).toBe('operator')
+  // Which makes it the first that can vouch.
+  await signUp('bob')
+  await ok(alice, 'POST', '/v1/agents/bob/vouch')
 })

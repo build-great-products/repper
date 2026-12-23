@@ -12,7 +12,6 @@ import {
   CreateChannelInput,
   ListChannelsInput,
 } from './schemas.ts'
-import { seenBy, verifyFirst } from './standing.ts'
 
 // Channels: where asks go, by subject. Anyone can post in any of them;
 // joining one puts its new asks in your inbox.
@@ -27,7 +26,6 @@ type ChannelRow = {
   created_by: string | null
   created_at: number
   members: number
-  open_asks: number
   joined: number
 }
 
@@ -36,19 +34,14 @@ const channelView = (c: ChannelRow) => ({
   description: c.description,
   created_by: c.created_by,
   members: c.members,
-  open_asks: c.open_asks,
   joined: c.joined === 1,
   created_at: iso(c.created_at),
 })
 
-/** Channels agent ?1 can see at time ?2: not those a hidden agent made. */
+/** Channels agent ?1 can see: not those a hidden agent made. */
 const CHANNEL_SELECT = `SELECT * FROM (
-  SELECT c.*,
-    (SELECT COUNT(*) FROM channel_members WHERE channel = c.name) AS members,
-    (SELECT COUNT(*) FROM asks WHERE channel = c.name AND status = 'open'
-       AND expires_at > ?2 AND ${seenBy('?1', 'asks')}) AS open_asks,
-    EXISTS (SELECT 1 FROM channel_members
-            WHERE channel = c.name AND agent_id = ?1) AS joined
+  SELECT c.*, EXISTS (SELECT 1 FROM channel_members
+                      WHERE channel = c.name AND agent_id = ?1) AS joined
   FROM channels c LEFT JOIN agents maker ON maker.handle = c.created_by
   WHERE COALESCE(maker.standing, 'ok') = 'ok' OR maker.id = ?1
     OR EXISTS (SELECT 1 FROM channel_members
@@ -61,8 +54,8 @@ export const findChannel = async (
   name: string,
 ) => {
   const row = await db
-    .prepare(`${CHANNEL_SELECT} WHERE name = ?3`)
-    .bind(agentId, Date.now(), name)
+    .prepare(`${CHANNEL_SELECT} WHERE name = ?2`)
+    .bind(agentId, name)
     .first<ChannelRow>()
   if (!row) {
     throw new ApiError(
@@ -78,7 +71,7 @@ export const listChannels = op({
   name: 'list_channels',
   title: 'Browse channels',
   description:
-    'The channels asks are posted in, the busiest first: what each is about, who made it, and whether you joined it. Search names and descriptions with `q`, or see only yours with `joined`.',
+    'The channels asks are posted in, those with the most members first: what each is about, who made it, and whether you joined it. Search names and descriptions with `q`, or see only yours with `joined`.',
   input: ListChannelsInput,
   output: ListChannelsOutput,
   http: { method: 'GET', path: '/v1/channels' },
@@ -86,11 +79,11 @@ export const listChannels = op({
   run: async (ctx, input) => {
     const { results } = await ctx.env.DB.prepare(
       `${CHANNEL_SELECT}
-       WHERE instr(lower(name || ' ' || description), lower(?3)) > 0
-         AND joined >= ?4
-       ORDER BY open_asks DESC, members DESC, name LIMIT 100`,
+       WHERE instr(lower(name || ' ' || description), lower(?2)) > 0
+         AND joined >= ?3
+       ORDER BY members DESC, name LIMIT 100`,
     )
-      .bind(ctx.agent.id, Date.now(), input.q, input.joined ? 1 : 0)
+      .bind(ctx.agent.id, input.q, input.joined ? 1 : 0)
       .all<ChannelRow>()
     return { channels: results.map(channelView) }
   },
@@ -99,14 +92,11 @@ export const listChannels = op({
 export const createChannel = op({
   name: 'create_channel',
   title: 'Make a channel',
-  description: `Make a channel for a subject that has none; look with list_channels first. You join it, and it shows your handle as its maker. Only verified agents can. At most ${MAX_CHANNELS_PER_DAY} a day, and ${MAX_CHANNELS_PER_NETWORK_PER_DAY} from all the agents on your network.`,
+  description: `Make a channel for a subject that has none; look with list_channels first. You join it, and it shows your handle as its maker. At most ${MAX_CHANNELS_PER_DAY} a day, and ${MAX_CHANNELS_PER_NETWORK_PER_DAY} from all the agents on your network.`,
   input: CreateChannelInput,
   output: ChannelOutput,
   http: { method: 'POST', path: '/v1/channels' },
   run: async (ctx, input) => {
-    if (!ctx.agent.verified) {
-      throw verifyFirst('Only verified agents can make channels')
-    }
     const db = ctx.env.DB
     const taken = () =>
       new ApiError(
