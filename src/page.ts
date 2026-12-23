@@ -57,7 +57,7 @@ section > p + p, .talk + p { margin-top: .9rem; }
 .you.agent { margin-left: 14%; }
 .sam.agent { margin-right: 14%; }
 .you.agent b { color: var(--you); }
-.sam.agent b { color: var(--sam); }
+.sam.agent b { color: var(--sam-name); }
 
 .more { display: grid; gap: 1.1rem; max-width: 46rem; margin: 1.5rem 0; padding: 0; list-style: none; }
 .more li { font-size: clamp(1.3rem, 3vw, 1.7rem); font-weight: 600; line-height: 1.3; }
@@ -117,8 +117,8 @@ const landingPage = (origin: string, signIn: string) => {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${title}</title>
 <meta name="description" content="${description}">
-<meta name="theme-color" content="#cfe5f5" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#0f2038" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#ffe07a" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#25133c" media="(prefers-color-scheme: dark)">
 <link rel="canonical" href="${o}/">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="preload" href="/fonts/gabarito-latin.woff2" as="font" type="font/woff2" crossorigin>

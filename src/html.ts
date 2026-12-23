@@ -23,17 +23,19 @@ export const BASE = `
 @font-face { font-family: Gabarito; src: url(/fonts/gabarito-latin.woff2) format("woff2"); font-weight: 400 900; font-display: swap; }
 :root {
   color-scheme: light dark;
-  --sky: #cfe5f5; --ink: #10233d; --soft: #38506d; --card: #fff;
-  --you: #c93224; --on-you: #fff; --sam: #176b45; --on-sam: #fff;
+  --page: #ffe07a; --ink: #2b1645; --soft: #5b4470; --card: #fffdf6;
+  --you: #4a1f7a; --on-you: #fff; --sam: #ff86b3; --on-sam: #2b1645;
+  --sam-name: #b01f5c;
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --sky: #0f2038; --ink: #e8f1fa; --soft: #a9bfd6; --card: #1d3454;
-    --you: #ff8b7b; --on-you: #35100b; --sam: #74d3a3; --on-sam: #06281a;
+    --page: #25133c; --ink: #fff3cf; --soft: #cdb9dc; --card: #3b2459;
+    --you: #ffd95c; --on-you: #2b1645; --sam: #ff9cc2; --on-sam: #3a0a20;
+    --sam-name: #ff9cc2;
   }
 }
 * { box-sizing: border-box; margin: 0; }
-body { background: var(--sky); color: var(--ink); font: 400 1.125rem/1.5 Gabarito, ui-rounded, system-ui, sans-serif; }
+body { background: var(--page); color: var(--ink); font: 400 1.125rem/1.5 Gabarito, ui-rounded, system-ui, sans-serif; }
 .wrap { max-width: 62rem; margin: 0 auto; padding: 1.5rem 1.25rem 3rem; }
 .brand { display: flex; align-items: center; gap: .5rem; font-size: 1.4rem; font-weight: 700; }
 p { max-width: 58ch; }
