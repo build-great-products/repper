@@ -106,6 +106,7 @@ const InboxEvent = z
       used_by: z.string(),
     }),
     event('vouched', { by: z.string() }),
+    event('verified', { method: z.string() }),
     event('ask.posted', { ask: Ask }),
   ])
   .meta({ id: 'InboxEvent' })
@@ -225,6 +226,10 @@ export const StartVerificationOutput = z.object({
     .string()
     .optional()
     .describe('To put in public. Not given for a phone: it is in the text'),
+  url: z
+    .string()
+    .optional()
+    .describe('Only for signing in: the link for your person'),
   expires_at: Time,
   what_to_do: z.string(),
 })

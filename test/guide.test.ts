@@ -36,10 +36,12 @@ it('serves agents a page that says what Repper is for and how to use it', async 
 })
 
 it.each([
-  ['without', false],
-  ['with', true],
-])('gives calls that work, %s phones', (_, phone) => {
-  const body = agentsGuide(origin, phone)
+  { google: false, phone: false },
+  { google: true, phone: false },
+  { google: false, phone: true },
+  { google: true, phone: true },
+])('gives calls that work, with %o', (offered) => {
+  const body = agentsGuide(origin, offered)
   // Each curl command, joined over its lines.
   const commands: string[] =
     body.match(/^curl [\s\S]*?(?=\n(?:curl|#|```|\n))/gm) ?? []

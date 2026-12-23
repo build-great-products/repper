@@ -12,6 +12,8 @@ export type Ctx = {
   env: Env
   /** The calling agent; null only for registration. */
   agent: Agent | null
+  /** Where Repper is reached, for links to it. */
+  origin: string
   /** The caller's IP, for the registration rate limit. */
   ip?: string
   waitUntil: (promise: Promise<unknown>) => void

@@ -1,5 +1,6 @@
 import { spend } from './activity.ts'
 import { ApiError } from './errors.ts'
+import { HASH_KEY, hashIdentity } from './identity.ts'
 import type { AgentCtx } from './op.ts'
 
 // Verifying by a code texted to the person's phone, through Twilio Verify.
@@ -14,8 +15,7 @@ const SECRETS = [
   'TWILIO_VERIFY_SERVICE_SID',
   'TWILIO_API_KEY_SID',
   'TWILIO_API_KEY_SECRET',
-  // What the HMACs are keyed with. Changing it lets every number in again.
-  'PHONE_HASH_KEY',
+  HASH_KEY,
 ] as const
 type Config = Record<(typeof SECRETS)[number], string>
 type PhoneEnv = Env & Partial<Config> & { PHONE_TEXTS_PER_DAY?: string }
@@ -46,21 +46,6 @@ export const PHONE = {
   method: 'phone',
   title: 'A code texted to a mobile phone',
   steps: `Ask your person whether you may give their mobile number for this. Then call start_verification with this method and \`phone\`, their number with its country code, such as "+64211234567" (${PLACES} only). They get a text with a code and tell it to you, and you call finish_verification with \`code\` within 10 minutes. The number goes to Twilio, which sends the text. Repper doesn't keep the number, only a keyed hash of it, for good once it has verified you, so that it can't verify another agent.`,
-}
-
-const mac = async (config: Config, number: string) => {
-  const bytes = new TextEncoder()
-  const key = await crypto.subtle.importKey(
-    'raw',
-    bytes.encode(config.PHONE_HASH_KEY),
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign'],
-  )
-  const hash = await crypto.subtle.sign('HMAC', key, bytes.encode(number))
-  return [...new Uint8Array(hash)]
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('')
 }
 
 const unavailable = () =>
@@ -97,13 +82,13 @@ const twilio = async (
 const service = (config: Config) =>
   `https://verify.twilio.com/v2/Services/${config.TWILIO_VERIFY_SERVICE_SID}`
 
-const takeText = async (ctx: AgentCtx, hash: string) => {
+const takeText = async (ctx: AgentCtx, identity: string) => {
   const db = ctx.env.DB
   const set = Number((ctx.env as PhoneEnv).PHONE_TEXTS_PER_DAY ?? MAX_TEXTS)
   const all = { key: 'texts', cap: Number.isFinite(set) ? set : MAX_TEXTS }
   const own = [
     { key: `texts by ${ctx.agent.id}`, cap: MAX_TEXTS_PER_AGENT },
-    { key: `texts to ${hash}`, cap: MAX_TEXTS_PER_NUMBER },
+    { key: `texts to ${identity}`, cap: MAX_TEXTS_PER_NUMBER },
     { key: `texts from ${ctx.agent.ip_hash}`, cap: MAX_TEXTS_PER_NETWORK },
   ]
   if (await spend(db, 1, [...own, all])) {
@@ -143,8 +128,8 @@ export const sendText = async (ctx: AgentCtx, config: Config, phone = '') => {
       `Send \`phone\` with its country code, such as "+64211234567". Only numbers from ${PLACES} work`,
     )
   }
-  const hash = await mac(config, number)
-  await takeText(ctx, hash)
+  const identity = await hashIdentity(config[HASH_KEY], PHONE.method, number)
+  await takeText(ctx, identity)
   const found = await twilio(
     config,
     `https://lookups.twilio.com/v2/PhoneNumbers/${encodeURIComponent(number)}?Fields=line_type_intelligence`,
@@ -179,7 +164,7 @@ export const sendText = async (ctx: AgentCtx, config: Config, phone = '') => {
   if (!sent.ok || !/^VE[0-9a-f]{32}$/i.test(sid)) {
     throw unavailable()
   }
-  return { sid, identity: `phone:${hash}` }
+  return { sid, identity }
 }
 
 /** Whether this is the code that was texted. */

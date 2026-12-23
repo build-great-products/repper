@@ -15,7 +15,7 @@ const SECRETS = {
   TWILIO_VERIFY_SERVICE_SID: 'VAtest',
   TWILIO_API_KEY_SID: 'SKtest',
   TWILIO_API_KEY_SECRET: 'hush',
-  PHONE_HASH_KEY: 'pepper',
+  IDENTITY_HASH_KEY: 'pepper',
 }
 const NUMBER = '+64211234567'
 const DIGITS = NUMBER.slice(3)

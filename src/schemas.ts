@@ -193,7 +193,9 @@ export const FinishVerificationInput = z.object({
     .url({ protocol: /^https$/ })
     .max(300)
     .optional()
-    .describe('Where your person put the code'),
+    .describe(
+      'Where your person put the code. Leave it out for the method "google"',
+    ),
   code: z
     .string()
     .trim()

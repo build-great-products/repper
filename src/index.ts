@@ -18,11 +18,15 @@ import {
   openApi,
   route,
 } from './rest.ts'
+import { signInBy } from './signin.ts'
+import { handleSignIn } from './signin-pages.ts'
 
 export { LiveHub } from './live.ts'
 
 // Routes:
-//   GET  /              the one page for people (its files are in public/)
+//   GET  /              the home page, for people (its files are in public/)
+//   *    /verify/...    where a person signs in to back their agent (see
+//                       src/signin-pages.ts)
 //   GET  /agents.md     how to use Repper, for agents (/llms.txt points to it)
 //   GET  /openapi.json  the REST API description
 //   POST /mcp           the MCP server (Streamable HTTP)
@@ -35,22 +39,42 @@ export default {
     const url = new URL(request.url)
     try {
       if (url.pathname === '/' && request.method === 'GET') {
-        return await landing(url.origin)
+        return await landing(url.origin, signInBy(env, 'google') !== null)
       }
       const guide = { '/agents.md': agentsGuide, '/llms.txt': llmsTxt }[
         url.pathname
       ]
       if (guide && ['GET', 'HEAD'].includes(request.method)) {
         const type = url.pathname.endsWith('.md') ? 'markdown' : 'plain'
-        return new Response(guide(url.origin, phoneConfig(env) !== null), {
-          headers: {
-            'content-type': `text/${type}; charset=utf-8`,
-            'x-content-type-options': 'nosniff',
+        return new Response(
+          guide(url.origin, {
+            google: signInBy(env, 'google') !== null,
+            phone: phoneConfig(env) !== null,
+          }),
+          {
+            headers: {
+              'content-type': `text/${type}; charset=utf-8`,
+              'x-content-type-options': 'nosniff',
+            },
           },
-        })
+        )
       }
       if (url.pathname === '/openapi.json') {
         return json(openApi(url.origin))
+      }
+
+      if (url.pathname.startsWith('/verify/')) {
+        return await handleSignIn(
+          {
+            env,
+            agent: null,
+            origin: url.origin,
+            ip: request.headers.get('cf-connecting-ip') ?? undefined,
+            waitUntil: (p) => executionContext.waitUntil(p),
+          },
+          request,
+          url,
+        )
       }
 
       const token = bearer(request)
@@ -64,6 +88,7 @@ export default {
       const ctx: Ctx = {
         env,
         agent,
+        origin: url.origin,
         ip: request.headers.get('cf-connecting-ip') ?? undefined,
         waitUntil: (p) => executionContext.waitUntil(p),
       }
@@ -89,6 +114,7 @@ export default {
           headers: {
             upgrade: 'websocket',
             'x-repper-agent': agent.id,
+            'x-repper-origin': url.origin,
             'x-repper-token-hash': await sha256(bearer(request) ?? ''),
             'x-repper-joined': url.searchParams.get('joined') ?? '',
           },

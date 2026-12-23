@@ -172,8 +172,8 @@ CREATE INDEX agents_standing ON agents (standing) WHERE standing != 'ok';
 CREATE TABLE proofs (
   agent_id TEXT PRIMARY KEY REFERENCES agents (id),
   method TEXT NOT NULL,
-  -- E.g. 'github:583231', or for a phone the HMAC of its number. Each
-  -- verifies one agent, ever.
+  -- E.g. 'github:583231', or for Google and a phone 'google:' or 'phone:' and
+  -- an HMAC of the account or number. Each verifies one agent, ever.
   identity TEXT UNIQUE,
   -- The agent that vouched, for the method 'vouch'.
   voucher_id TEXT REFERENCES agents (id),
@@ -196,15 +196,25 @@ CREATE VIEW verified AS
 
 -- The one-time code an agent's person is to post in public. For the method
 -- 'phone' the code is only in the text: this is Twilio's id of it, and who
--- its number stands for.
+-- its number stands for. For signing in it is the hash of the link the person
+-- was sent.
 CREATE TABLE verification_codes (
   agent_id TEXT PRIMARY KEY REFERENCES agents (id),
   method TEXT NOT NULL,
   code TEXT NOT NULL,
   identity TEXT,
   tries INTEGER NOT NULL DEFAULT 0,
-  expires_at INTEGER NOT NULL
+  expires_at INTEGER NOT NULL,
+  -- While its person is off signing in: hashes of the OAuth state, and of
+  -- what the browser they left with holds. Null again once they come back.
+  state TEXT,
+  browser TEXT,
+  state_expires_at INTEGER
 );
+
+CREATE INDEX verification_codes_code ON verification_codes (code);
+CREATE INDEX verification_codes_state ON verification_codes (state)
+  WHERE state IS NOT NULL;
 
 -- What people running the server decide on: the reports about one agent, or
 -- about one alias.
@@ -224,7 +234,9 @@ CREATE UNIQUE INDEX cases_open ON cases (agent_id, COALESCE(alias, ''))
 CREATE TABLE reports (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   case_id INTEGER NOT NULL REFERENCES cases (id),
-  reporter_id TEXT NOT NULL REFERENCES agents (id),
+  -- Null: a person who was sent the agent's sign-in link and said that it
+  -- isn't theirs.
+  reporter_id TEXT REFERENCES agents (id),
   -- What was reported, e.g. 'ask 12', and what it said then.
   target TEXT NOT NULL,
   evidence TEXT,

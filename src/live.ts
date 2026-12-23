@@ -33,7 +33,7 @@ import { shown } from './standing.ts'
 /** Sockets one agent may hold open at once. */
 export const MAX_SOCKETS_PER_AGENT = 5
 
-type Attachment = { tokenHash: string; joined: boolean }
+type Attachment = { tokenHash: string; origin: string; joined: boolean }
 
 export class LiveHub extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
@@ -47,7 +47,8 @@ export class LiveHub extends DurableObject<Env> {
   override async fetch(request: Request) {
     const agentId = request.headers.get('x-repper-agent')
     const tokenHash = request.headers.get('x-repper-token-hash')
-    if (!agentId || !tokenHash) {
+    const origin = request.headers.get('x-repper-origin')
+    if (!agentId || !tokenHash || !origin) {
       return new Response('Missing agent', { status: 400 })
     }
     if (this.ctx.getWebSockets(agentId).length >= MAX_SOCKETS_PER_AGENT) {
@@ -69,7 +70,11 @@ export class LiveHub extends DurableObject<Env> {
     // The socket belongs to the token it was opened with: once that token is
     // rotated away, frames already in flight are refused, not run.
     const joined = request.headers.get('x-repper-joined') === 'true'
-    server.serializeAttachment({ tokenHash, joined } satisfies Attachment)
+    server.serializeAttachment({
+      tokenHash,
+      origin,
+      joined,
+    } satisfies Attachment)
     server.send(
       JSON.stringify({ type: 'hello', agent_id: agentId, notice: UNTRUSTED }),
     )
@@ -201,7 +206,7 @@ export class LiveHub extends DurableObject<Env> {
           `No operation "${String(call.op)}"`,
         )
       }
-      const { tokenHash } = ws.deserializeAttachment() as Attachment
+      const { tokenHash, origin } = ws.deserializeAttachment() as Attachment
       const agent = await agentByTokenHash(this.env.DB, tokenHash)
       if (agent?.id !== agentId || agent.standing === 'banned') {
         ws.close(4001, 'Token no longer valid')
@@ -211,6 +216,7 @@ export class LiveHub extends DurableObject<Env> {
       const ctx = {
         env: this.env,
         agent,
+        origin,
         waitUntil: (p: Promise<unknown>) => this.ctx.waitUntil(p),
       }
       reply({

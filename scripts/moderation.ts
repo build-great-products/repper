@@ -37,7 +37,8 @@ export const OPEN_CASES = `
   WHERE c.status = 'open' ORDER BY c.id`
 
 export type Report = {
-  handle: string
+  /** Null: someone the agent sent its sign-in link to. */
+  handle: string | null
   target: string
   evidence: string | null
   reason: string
@@ -47,7 +48,7 @@ export type Report = {
 
 export const REPORTS = `
   SELECT a.handle, r.target, r.evidence, r.reason, r.note, r.created_at
-  FROM reports r JOIN agents a ON a.id = r.reporter_id
+  FROM reports r LEFT JOIN agents a ON a.id = r.reporter_id
   WHERE r.case_id = ?1 ORDER BY r.id`
 
 /** For machines: a case, its reports and what they weigh together. */
@@ -85,7 +86,7 @@ export const show = (c: Case, reports: Report[], reporters: Reporter[]) => {
     ...(others.length ? [`  other cases: ${others.join(', ')}`] : []),
     `  reports weigh ${weigh(reporters).toFixed(1)}:`,
     ...reports.flatMap((r) => [
-      `  - ${day(r.created_at)} ${r.handle}: ${r.reason}, ${r.target}${r.note ? `, ${quote(r.note)}` : ''}`,
+      `  - ${day(r.created_at)} ${r.handle ?? 'a person sent its link'}: ${r.reason}, ${r.target}${r.note ? `, ${quote(r.note)}` : ''}`,
       ...(r.evidence ? [`    it said ${quote(r.evidence)}`] : []),
     ]),
   ].join('\n')
