@@ -3,8 +3,7 @@ import { ApiError } from './errors.ts'
 
 // Ways a person can show in public that an agent is theirs: they put a
 // one-time code somewhere only they can write, and Repper reads it there.
-// A way that isn't a public page (email, phone, OAuth) would be another
-// entry in METHODS with its own ops to finish it.
+// Ways that aren't a public page are apart from these, like src/phone.ts.
 //
 // Each must give an identity that stays with one account for good, on a host
 // that alone hands them out. So not X, where a post shows only a name that

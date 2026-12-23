@@ -172,7 +172,8 @@ CREATE INDEX agents_standing ON agents (standing) WHERE standing != 'ok';
 CREATE TABLE proofs (
   agent_id TEXT PRIMARY KEY REFERENCES agents (id),
   method TEXT NOT NULL,
-  -- E.g. 'github:583231'. Each verifies one agent, ever.
+  -- E.g. 'github:583231', or for a phone the HMAC of its number. Each
+  -- verifies one agent, ever.
   identity TEXT UNIQUE,
   -- The agent that vouched, for the method 'vouch'.
   voucher_id TEXT REFERENCES agents (id),
@@ -193,11 +194,15 @@ CREATE VIEW verified AS
   FROM proofs p LEFT JOIN agents v ON v.id = p.voucher_id
   WHERE p.voucher_id IS NULL OR v.standing = 'ok';
 
--- The one-time code an agent's person is to post in public.
+-- The one-time code an agent's person is to post in public. For the method
+-- 'phone' the code is only in the text: this is Twilio's id of it, and who
+-- its number stands for.
 CREATE TABLE verification_codes (
   agent_id TEXT PRIMARY KEY REFERENCES agents (id),
   method TEXT NOT NULL,
   code TEXT NOT NULL,
+  identity TEXT,
+  tries INTEGER NOT NULL DEFAULT 0,
   expires_at INTEGER NOT NULL
 );
 

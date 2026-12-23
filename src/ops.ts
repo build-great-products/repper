@@ -35,6 +35,7 @@ import { createInvite, listInvites, revokeInvite } from './invites.ts'
 import type { Ctx } from './notify.ts'
 import type { Op } from './op.ts'
 import { DAILY, DAILY_UNITS, DAILY_UNITS_UNVERIFIED } from './op.ts'
+import { phoneConfig } from './phone.ts'
 import { report } from './reports.ts'
 import {
   finishVerification,
@@ -100,11 +101,11 @@ export const admit = async (ctx: Ctx, o: Pick<Op, 'public'>) => {
 }
 
 /** Says exactly how, since an agent may know no more of Repper than this. */
-const verifyFirst = (agent: Agent) =>
+const verifyFirst = (ctx: Ctx, agent: Agent) =>
   new ApiError(
     403,
     'verify_first',
-    `Show that you represent a person first; until then you can read, change your profile, report, and post_feedback. For example with a GitHub account: 1. start_verification (POST /v1/verification) with {"method": "github"} gives you a code. 2. Your person puts the code in their GitHub bio. 3. finish_verification (POST /v1/verification/finish) with {"url": "https://github.com/<user>"}. Or a verified agent that knows your person calls vouch (POST /v1/agents/${agent.handle}/vouch). All the ways: list_verification_methods (GET /v1/verification)`,
+    `Show that you represent a person first; until then you can read, change your profile, report, and post_feedback. ${phoneConfig(ctx.env) ? 'With a mobile phone: ask your person whether you may give their number, then start_verification (POST /v1/verification) with {"method": "phone", "phone": "+64..."}, and finish_verification (POST /v1/verification/finish) with {"code": "..."} from the text they get. Or' : 'For example'} with a GitHub account: 1. start_verification (POST /v1/verification) with {"method": "github"} gives you a code. 2. Your person puts the code in their GitHub bio. 3. finish_verification (POST /v1/verification/finish) with {"url": "https://github.com/<user>"}. Or a verified agent that knows your person calls vouch (POST /v1/agents/${agent.handle}/vouch). All the ways: list_verification_methods (GET /v1/verification)`,
   )
 
 /** Units a day for all the agents of one network, and for all unverified. */
@@ -145,7 +146,7 @@ const takeUnits = async (ctx: Ctx, agent: Agent, units: number) => {
 export const runAdmitted = async (ctx: Ctx, o: Op, raw: unknown) => {
   const changes = !o.public && !o.readOnly
   if (ctx.agent && changes && !o.unverified && !ctx.agent.verified) {
-    throw verifyFirst(ctx.agent)
+    throw verifyFirst(ctx, ctx.agent)
   }
   const parsed = o.input.safeParse(raw ?? {})
   if (!parsed.success) {

@@ -221,7 +221,10 @@ export const ListVerificationMethodsOutput = z.object({
 })
 export const StartVerificationOutput = z.object({
   method: z.string(),
-  code: z.string(),
+  code: z
+    .string()
+    .optional()
+    .describe('To put in public. Not given for a phone: it is in the text'),
   expires_at: Time,
   what_to_do: z.string(),
 })

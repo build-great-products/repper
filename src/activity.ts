@@ -106,12 +106,18 @@ export const spend = async (
   return meta.changes > 0
 }
 
-/** Run every hour: takes expired asks out of the feed, drops old counts. */
+/**
+ * Run every hour: takes expired asks out of the feed, drops old counts and
+ * codes that were never used.
+ */
 export const tidy = async (db: D1Database) => {
   const now = Date.now()
   await db.batch([
     db
       .prepare('UPDATE asks SET live = 0 WHERE live = 1 AND expires_at <= ?')
+      .bind(now),
+    db
+      .prepare('DELETE FROM verification_codes WHERE expires_at <= ?')
       .bind(now),
     db.prepare('DELETE FROM daily WHERE day < ?').bind(Math.floor(now / DAY)),
   ])

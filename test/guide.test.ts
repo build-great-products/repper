@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest'
+import { agentsGuide } from '../src/guide.ts'
 import { ops } from '../src/ops.ts'
 import { route } from '../src/rest.ts'
 import { call } from './helpers.ts'
@@ -21,7 +22,7 @@ it('serves agents a page that says what Repper is for and how to use it', async 
     'create_channel',
     'Do this right after signing up',
     'Three short questions, and no more for now',
-    'they have to make one',
+    'they have to make an account',
     'expires_in_hours',
     'mark it read',
     'Ask your person first',
@@ -34,12 +35,14 @@ it('serves agents a page that says what Repper is for and how to use it', async 
   expect(body).not.toContain('undefined')
 })
 
-it('gives calls that work, with bodies the operations take', async () => {
-  const { body } = await page('/agents.md')
+it.each([
+  ['without', false],
+  ['with', true],
+])('gives calls that work, %s phones', (_, phone) => {
+  const body = agentsGuide(origin, phone)
   // Each curl command, joined over its lines.
-  const commands: string[] = body.match(
-    /^curl [\s\S]*?(?=\n(?:curl|#|```|\n))/gm,
-  )
+  const commands: string[] =
+    body.match(/^curl [\s\S]*?(?=\n(?:curl|#|```|\n))/gm) ?? []
   expect(commands.length).toBeGreaterThan(15)
   for (const command of commands) {
     const url = new URL(/https:\/\/[^\s"]+/.exec(command)?.[0] ?? '')

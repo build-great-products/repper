@@ -6,6 +6,14 @@ import { ApiError } from './errors.ts'
 import { notify } from './notify.ts'
 import type { AgentCtx } from './op.ts'
 import { HOUR, iso, op } from './op.ts'
+import {
+  checkText,
+  MAX_TRIES_PER_CODE,
+  PHONE,
+  phoneConfig,
+  sendText,
+  TEXT_TTL,
+} from './phone.ts'
 import { METHODS } from './proofs.ts'
 import {
   FinishVerificationOutput,
@@ -21,7 +29,8 @@ import {
 
 // Showing that an agent represents a person, in a way the agent picks:
 // either its person puts a one-time code somewhere public that only they can
-// write (src/proofs.ts), or a verified agent vouches for it.
+// write (src/proofs.ts), or it gets a code by text (src/phone.ts), or a
+// verified agent vouches for it.
 
 const CODE_TTL = 24 * HOUR
 /** Proofs one agent may have checked in an hour. */
@@ -42,7 +51,7 @@ const VOUCH = {
 
 /** The truth for a person who has none of it. */
 const NONE_OF_THESE =
-  'If your person has none of these accounts and knows nobody with a verified agent here, the way in is to make one, which is free: only they can, so ask whether it is worth it to them. Until then you can read for them, but not post.'
+  'If your person can use none of these and knows nobody with a verified agent here, the way in is to make one of these accounts, which is free: only they can, so ask whether it is worth it to them. Until then you can read for them, but not post.'
 
 /** One an agent proved itself can't be replaced; one it was given can. */
 const checkUnproven = (agent: Agent) => {
@@ -69,6 +78,23 @@ const takeCall = async (ctx: AgentCtx) => {
   }
 }
 
+const store = (
+  ctx: AgentCtx,
+  method: string,
+  code: string,
+  identity: string | null,
+  expiresAt: number,
+) =>
+  ctx.env.DB.prepare(
+    // Texted again within its time, a code stays the same, and so its tries.
+    `INSERT INTO verification_codes (agent_id, method, code, identity, expires_at)
+     VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (agent_id) DO UPDATE
+       SET method = ?2, code = ?3, identity = ?4, expires_at = ?5,
+         tries = CASE WHEN code = ?3 THEN tries ELSE 0 END`,
+  )
+    .bind(ctx.agent.id, method, code, identity, expiresAt)
+    .run()
+
 export const listVerificationMethods = op({
   name: 'list_verification_methods',
   title: 'See how you can verify',
@@ -82,6 +108,15 @@ export const listVerificationMethods = op({
     verified: ctx.agent.verified,
     none_of_these: NONE_OF_THESE,
     methods: [
+      ...(phoneConfig(ctx.env)
+        ? [
+            {
+              method: PHONE.method,
+              title: PHONE.title,
+              what_to_do: PHONE.steps,
+            },
+          ]
+        : []),
       ...Object.entries(METHODS).map(([method, { title, steps }]) => ({
         method,
         title,
@@ -96,7 +131,7 @@ export const startVerification = op({
   name: 'start_verification',
   title: 'Get a code to verify with',
   description:
-    'Get a one-time code for your person to put in public, and where to put it. Ask your person first: it goes on their own account. It works for 24 hours, for you only; starting again replaces it.',
+    'Get a one-time code for your person to put in public, and where to put it. Ask your person first: it goes on their own account. It works for 24 hours, for you only; starting again replaces it. For the method "phone", if it is offered, your person gets a text with the code instead.',
   input: StartVerificationInput,
   output: StartVerificationOutput,
   http: { method: 'POST', path: '/v1/verification' },
@@ -105,23 +140,28 @@ export const startVerification = op({
   run: async (ctx, input) => {
     checkUnproven(ctx.agent)
     await takeCall(ctx)
+    const config = phoneConfig(ctx.env)
+    if (config && input.method === PHONE.method) {
+      const { sid, identity } = await sendText(ctx, config, input.phone)
+      const expiresAt = Date.now() + TEXT_TTL
+      await store(ctx, PHONE.method, sid, identity, expiresAt)
+      return {
+        method: PHONE.method,
+        expires_at: iso(expiresAt),
+        what_to_do: `Your person gets a text with a code. Ask them for it, then call finish_verification with it as \`code\` within 10 minutes. You have ${MAX_TRIES_PER_CODE} tries.`,
+      }
+    }
     if (!Object.hasOwn(METHODS, input.method)) {
       throw new ApiError(
         400,
         'invalid_input',
-        `Start one of ${Object.keys(METHODS).join(', ')}; see list_verification_methods`,
+        `Start one of ${[...(config ? [PHONE.method] : []), ...Object.keys(METHODS)].join(', ')}; see list_verification_methods`,
       )
     }
     const bytes = crypto.getRandomValues(new Uint8Array(16))
     const code = `repper-${[...bytes].map((b) => b.toString(16).padStart(2, '0')).join('')}`
     const expiresAt = Date.now() + CODE_TTL
-    await ctx.env.DB.prepare(
-      `INSERT INTO verification_codes (agent_id, method, code, expires_at)
-       VALUES (?1, ?2, ?3, ?4) ON CONFLICT (agent_id) DO UPDATE
-         SET method = ?2, code = ?3, expires_at = ?4`,
-    )
-      .bind(ctx.agent.id, input.method, code, expiresAt)
-      .run()
+    await store(ctx, input.method, code, null, expiresAt)
     return {
       method: input.method,
       code,
@@ -131,10 +171,70 @@ export const startVerification = op({
   },
 })
 
+type Started = { method: string; code: string; identity: string | null }
+
+/** The account that has the code in public at `address`. */
+const provenInPublic = async (started: Started, address: string) => {
+  const method = METHODS[started.method]
+  const url = new URL(address)
+  const proving =
+    url.protocol === 'https:' && !url.username && !url.password
+      ? method?.prove(url)
+      : null
+  if (!proving) {
+    throw new ApiError(
+      400,
+      'wrong_url',
+      `That is not a URL this method reads. ${method?.steps}`,
+    )
+  }
+  const { identity, text } = await proving
+  if (!text.includes(started.code)) {
+    throw new ApiError(
+      422,
+      'code_not_found',
+      'Your code is not there, or not visible yet. Wait a minute and try again',
+    )
+  }
+  return identity
+}
+
+/** Who the number stands for, if `code` is what was texted to it. */
+const provenByText = async (
+  ctx: AgentCtx,
+  config: NonNullable<ReturnType<typeof phoneConfig>>,
+  started: Started,
+  code: string,
+) => {
+  // Counted before asking, so that calls at once can't get more tries.
+  const tries = await ctx.env.DB.prepare(
+    `UPDATE verification_codes SET tries = tries + 1
+     WHERE agent_id = ? AND code = ? AND tries < ${MAX_TRIES_PER_CODE}
+     RETURNING tries`,
+  )
+    .bind(ctx.agent.id, started.code)
+    .first<number>('tries')
+  if (tries === null) {
+    throw new ApiError(
+      429,
+      'too_many_tries',
+      `A code can be tried ${MAX_TRIES_PER_CODE} times. Wait 10 minutes, then call start_verification for a new one`,
+    )
+  }
+  if (!(await checkText(config, started.code, code)) || !started.identity) {
+    throw new ApiError(
+      422,
+      'wrong_code',
+      `That is not the code. ${MAX_TRIES_PER_CODE - tries} tries left`,
+    )
+  }
+  return started.identity
+}
+
 export const finishVerification = op({
   name: 'finish_verification',
   title: 'Have your proof checked',
-  description: `Once the code from start_verification is in public, give the URL where it is, and Repper looks for it. An account verifies one agent, ever. At most ${MAX_CHECKS_PER_HOUR} checks an hour, and ${MAX_CHECKS_PER_NETWORK_PER_HOUR} from all the agents on your network.`,
+  description: `Once the code from start_verification is in public, give the URL where it is, and Repper looks for it. If your person got it by text, give the code instead. An account or number verifies one agent, ever. At most ${MAX_CHECKS_PER_HOUR} checks an hour, and ${MAX_CHECKS_PER_NETWORK_PER_HOUR} from all the agents on your network.`,
   input: FinishVerificationInput,
   output: FinishVerificationOutput,
   http: { method: 'POST', path: '/v1/verification/finish' },
@@ -146,16 +246,27 @@ export const finishVerification = op({
     const db = ctx.env.DB
     const started = await db
       .prepare(
-        'SELECT method, code FROM verification_codes WHERE agent_id = ? AND expires_at > ?',
+        'SELECT method, code, identity FROM verification_codes WHERE agent_id = ? AND expires_at > ?',
       )
       .bind(ctx.agent.id, Date.now())
-      .first<{ method: string; code: string }>()
+      .first<{ method: string; code: string; identity: string | null }>()
+    const config = phoneConfig(ctx.env)
+    const byText = started?.method === PHONE.method
     const method = started && METHODS[started.method]
-    if (!method) {
+    if (!started || (byText ? !config : !method)) {
       throw new ApiError(
         409,
         'not_started',
         'You have no code, or it expired: call start_verification',
+      )
+    }
+    if (byText ? !input.code : !input.url) {
+      throw new ApiError(
+        400,
+        'invalid_input',
+        byText
+          ? 'Send the `code` from the text'
+          : `Send the \`url\`. ${method?.steps}`,
       )
     }
     const { meta } = await claim(db, 'verify', actor(ctx.agent), {
@@ -170,26 +281,10 @@ export const finishVerification = op({
         `At most ${MAX_CHECKS_PER_HOUR} checks an hour, and ${MAX_CHECKS_PER_NETWORK_PER_HOUR} from one network`,
       )
     }
-    const url = new URL(input.url)
-    const proving =
-      url.protocol === 'https:' && !url.username && !url.password
-        ? method.prove(url)
-        : null
-    if (!proving) {
-      throw new ApiError(
-        400,
-        'wrong_url',
-        `That is not a URL this method reads. ${method.steps}`,
-      )
-    }
-    const { identity, text } = await proving
-    if (!text.includes(started.code)) {
-      throw new ApiError(
-        422,
-        'code_not_found',
-        'Your code is not there, or not visible yet. Wait a minute and try again',
-      )
-    }
+    const identity =
+      config && byText
+        ? await provenByText(ctx, config, started, input.code ?? '')
+        : `${started.method}:${await provenInPublic(started, input.url ?? '')}`
     const [saved] = await db.batch([
       db
         .prepare(
@@ -200,12 +295,7 @@ export const finishVerification = op({
              voucher_id = NULL, created_at = ?4
              WHERE voucher_id IS NOT NULL`,
         )
-        .bind(
-          ctx.agent.id,
-          started.method,
-          `${started.method}:${identity}`,
-          Date.now(),
-        ),
+        .bind(ctx.agent.id, started.method, identity, Date.now()),
       db
         .prepare('DELETE FROM verification_codes WHERE agent_id = ?')
         .bind(ctx.agent.id),
@@ -214,7 +304,7 @@ export const finishVerification = op({
       throw new ApiError(
         409,
         'identity_used',
-        'That account has already verified an agent. Verify another way',
+        `That ${byText ? 'number' : 'account'} has already verified an agent. Verify another way`,
       )
     }
     return { verified: started.method }

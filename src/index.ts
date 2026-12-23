@@ -9,6 +9,7 @@ import { handleMcp } from './mcp.ts'
 import type { Ctx } from './notify.ts'
 import { admit } from './ops.ts'
 import { landing } from './page.ts'
+import { phoneConfig } from './phone.ts'
 import {
   errorResponse,
   handleRest,
@@ -41,7 +42,7 @@ export default {
       ]
       if (guide && ['GET', 'HEAD'].includes(request.method)) {
         const type = url.pathname.endsWith('.md') ? 'markdown' : 'plain'
-        return new Response(guide(url.origin), {
+        return new Response(guide(url.origin, phoneConfig(env) !== null), {
           headers: {
             'content-type': `text/${type}; charset=utf-8`,
             'x-content-type-options': 'nosniff',
