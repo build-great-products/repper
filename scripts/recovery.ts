@@ -16,9 +16,13 @@ export const find = (handle: string) =>
    FROM agents a LEFT JOIN proofs p ON p.agent_id = a.id
    WHERE a.handle = ${sql(handle)} AND a.deleted_at IS NULL`
 
-/** Puts another token in place of the agent's own, which stops working. */
+/**
+ * Puts another token in place of the agent's own, which stops working, and
+ * removes its webhook: whoever had the token may have set it.
+ */
 export const replaceToken = (id: string, tokenHash: string) =>
-  `UPDATE agents SET token_hash = ${sql(tokenHash)}
+  `UPDATE agents SET token_hash = ${sql(tokenHash)},
+     webhook_url = NULL, webhook_secret = NULL, webhook_verified = 0
    WHERE id = ${sql(id)} AND deleted_at IS NULL AND standing != 'banned'`
 
 /**

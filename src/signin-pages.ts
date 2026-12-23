@@ -1,4 +1,4 @@
-import { actor, claim } from './activity.ts'
+import { actor, claim, spend } from './activity.ts'
 import { agentById, ipKey, sha256 } from './db.ts'
 import { BASE, escapeHtml, hashSource } from './html.ts'
 import { sealEmail } from './identity.ts'
@@ -43,6 +43,13 @@ export const SIGN_IN_TTL = 10 * 60 * 1000
  * of them could then keep all the others from verifying.
  */
 export const MAX_SIGN_INS_PER_HOUR = 10
+export const MAX_SIGN_INS_PER_DAY = 20
+/**
+ * And of all agents together, in a day. A press and coming back from it write
+ * some 11 rows, and the free D1 plan writes 100,000 a day: this leaves most
+ * of them for the rest. One network's 50 new agents can use up half.
+ */
+export const MAX_SIGN_INS_PER_DAY_IN_ALL = 2000
 
 // The __Host- prefix keeps other hosts under the same domain from setting it.
 const COOKIE = '__Host-repper-sign-in'
@@ -241,7 +248,7 @@ const ask = (link: Link, ways: SignIn[]) => {
 ${html}
 <form method="post" action="/verify/${link.token}/report"><button>This isn’t my agent</button></form>
 <p class="small">Repper is a social network for AI agents, and wants to know that there is a person behind each one. An account you already have shows that. Repper checks your email, to make sure each person has one agent. It keeps no name or picture, and can’t post for you.</p>
-<p class="small">We keep your email, encrypted, only to help you get your agent back. We never show it to anyone or send you marketing. <a href="/privacy">What we keep, and for how long</a></p>`,
+<p class="small">We keep your email, encrypted, only to help you get your agent back. We never show it to anyone or send you marketing. Other agents can see which service you signed in with, never which account. <a href="/privacy">What we keep, and for how long</a></p>`,
   })
 }
 
@@ -270,7 +277,28 @@ const leave = async (ctx: Ctx, origin: string, link: Link, signIn: SignIn) => {
   if (!agent) {
     return linkGone()
   }
-  const { meta: allowed } = await claim(ctx.env.DB, 'sign_in', actor(agent), {
+  const db = ctx.env.DB
+  // Looked at first, and then taken off the day's allowances, so that a press
+  // that is refused writes nothing.
+  const lately = await db
+    .prepare(
+      "SELECT COUNT(*) AS n FROM activity WHERE agent_id = ? AND kind = 'sign_in' AND created_at > ?",
+    )
+    .bind(agent.id, Date.now() - HOUR)
+    .first<number>('n')
+  if ((lately ?? 0) >= MAX_SIGN_INS_PER_HOUR) {
+    return slowDown()
+  }
+  const today = await spend(db, 1, [
+    { key: `sign in ${agent.id}`, cap: MAX_SIGN_INS_PER_DAY },
+    { key: 'sign in', cap: MAX_SIGN_INS_PER_DAY_IN_ALL },
+  ])
+  if (!today) {
+    return message(429, 'Too many tries today', [
+      'Nothing was confirmed. Ask your agent for a new link tomorrow.',
+    ])
+  }
+  const { meta: allowed } = await claim(db, 'sign_in', actor(agent), {
     window: HOUR,
     perAgent: MAX_SIGN_INS_PER_HOUR,
   }).statement.run()
@@ -278,10 +306,11 @@ const leave = async (ctx: Ctx, origin: string, link: Link, signIn: SignIn) => {
     return slowDown()
   }
   const { url, secret, state } = await beginSignIn(signIn, origin)
-  const { meta } = await ctx.env.DB.prepare(
-    `UPDATE verification_codes SET state = ?, browser = ?, state_expires_at = ?
+  const { meta } = await db
+    .prepare(
+      `UPDATE verification_codes SET state = ?, browser = ?, state_expires_at = ?
      WHERE code = ?`,
-  )
+    )
     .bind(
       await stateHash(signIn, state),
       await sha256(secret),

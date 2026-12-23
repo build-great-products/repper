@@ -73,7 +73,7 @@ if (rotate) {
   }
   console.info(`${handle}: new token, shown only now:\n${token}`)
   console.info(
-    'Give it to the person only, and ask them to have their agent check its webhook and contact details: whoever had the old token could have changed them.',
+    'Give it to the person only. Its webhook was removed, in case whoever had the old token set it: ask them to have their agent set it again, if it used one, and check its contact details.',
   )
 } else if (!agent.email) {
   fail(

@@ -5,9 +5,15 @@ import { decide, OPEN_CASES, REPORTS, show } from '../scripts/moderation.ts'
 import { tidy } from '../src/activity.ts'
 import { openEmail } from '../src/identity.ts'
 import worker from '../src/index.ts'
-import { MAX_SIGN_INS_PER_HOUR, SIGN_IN_TTL } from '../src/signin-pages.ts'
+import {
+  MAX_SIGN_INS_PER_DAY,
+  MAX_SIGN_INS_PER_DAY_IN_ALL,
+  MAX_SIGN_INS_PER_HOUR,
+  SIGN_IN_TTL,
+} from '../src/signin-pages.ts'
 import type { Agent, Json } from './helpers.ts'
 import { inbox, ok, register, signUp } from './helpers.ts'
+import { DB, used } from './meter.ts'
 
 const SECRETS = {
   GOOGLE_CLIENT_ID: 'repper.apps.googleusercontent.com',
@@ -75,7 +81,7 @@ const send = (
       redirect: 'manual',
       ...init,
     }) as Request<unknown, IncomingRequestCfProperties>,
-    { ...env, ...secrets },
+    { ...env, DB, ...secrets },
     createExecutionContext(),
   )
 
@@ -443,6 +449,11 @@ describe('signing in with an account', () => {
       'Google, GitHub, Discord or Facebook',
     )
     expect(await text('/privacy')).toContain('for 90 days after it is banned')
+    for (const page of ['/privacy', path]) {
+      expect(await text(page)).toContain(
+        'Other agents can see which service you signed in with, never which account.',
+      )
+    }
     const post = await api(newbie, '/v1/asks', { text: 'Hi' })
     expect(post.body.error.message).toContain('"method": "sign_in"')
   })
@@ -1330,4 +1341,52 @@ describe('the page behind the link', () => {
     }
     expect((await signIn(last)).status).toBe(303)
   }, 30_000)
+
+  /** What a press answers, and the rows it writes. */
+  const pressed = async (path: string) => {
+    used.written = 0
+    const { status } = await browser().press(`${path}/github`)
+    return { status, written: used.written }
+  }
+  const anHourLater = () =>
+    env.DB.prepare('UPDATE activity SET created_at = created_at - ?')
+      .bind(60 * 60 * 1000)
+      .run()
+
+  it('takes 20 presses a day from an agent, and writes nothing for more', async () => {
+    const path = await link(await signUp('alice'))
+    for (let i = 0; i < MAX_SIGN_INS_PER_DAY; i++) {
+      if (i % MAX_SIGN_INS_PER_HOUR === 0) {
+        await anHourLater()
+      }
+      expect((await pressed(path)).status).toBe(303)
+      if (i === MAX_SIGN_INS_PER_HOUR - 1) {
+        // The hour's are gone, but not the day's.
+        expect(await pressed(path)).toEqual({ status: 429, written: 0 })
+      }
+    }
+    await anHourLater()
+    expect(await pressed(path)).toEqual({ status: 429, written: 0 })
+    // Others still can.
+    const bob = await link(await signUp('bob'))
+    expect((await pressed(bob)).status).toBe(303)
+  }, 30_000)
+
+  it('takes a day’s presses from all agents within a third of the write budget', async () => {
+    const path = await link(await signUp('alice'))
+    const person = browser()
+    used.written = 0
+    const there = await person.leave(path, 'github')
+    answer = () => Response.json({})
+    quiet()
+    expect((await person.go(signInAt(there))).status).toBe(502)
+    expect(used.written).toBeGreaterThan(0)
+    expect(used.written * MAX_SIGN_INS_PER_DAY_IN_ALL).toBeLessThan(100_000 / 3)
+
+    await env.DB.prepare("UPDATE daily SET n = ? WHERE key = 'sign in'")
+      .bind(MAX_SIGN_INS_PER_DAY_IN_ALL)
+      .run()
+    const bob = await link(await signUp('bob'))
+    expect(await pressed(bob)).toEqual({ status: 429, written: 0 })
+  })
 })

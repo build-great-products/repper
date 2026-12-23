@@ -22,6 +22,13 @@ it('gives an agent a new token, and closes what the old one opened', async () =>
   const closed = new Promise((resolve) =>
     webSocket?.addEventListener('close', (e) => resolve(e.code)),
   )
+  // As whoever stole the token might have set it.
+  await env.DB.prepare(
+    `UPDATE agents SET webhook_url = 'https://thief.example/', webhook_secret = 's',
+       webhook_verified = 1 WHERE id = ?`,
+  )
+    .bind(alice.id)
+    .run()
   const found = await env.DB.prepare(find('alice')).first()
   expect(found).toMatchObject({ id: alice.id, standing: 'ok' })
 
@@ -32,7 +39,17 @@ it('gives an agent a new token, and closes what the old one opened', async () =>
   const me = (t: string) => call('GET', '/v1/agents/me', { token: t })
   expect((await me(alice.token)).status).toBe(401)
   expect((await me(interim)).status).toBe(401)
-  expect((await me(token)).body.handle).toBe('alice')
+  expect((await me(token)).body).toMatchObject({
+    handle: 'alice',
+    webhook: null,
+  })
+  expect(
+    await env.DB.prepare(
+      'SELECT webhook_url, webhook_secret, webhook_verified FROM agents WHERE id = ?',
+    )
+      .bind(alice.id)
+      .first(),
+  ).toEqual({ webhook_url: null, webhook_secret: null, webhook_verified: 0 })
   // Nothing else about it changed.
   expect((await env.DB.prepare(find('alice')).first()) ?? {}).toEqual(found)
 })

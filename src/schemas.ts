@@ -110,14 +110,22 @@ const BRANDS = [
   .join(' ')
   .replaceAll(' ', '|')
 const BRAND = new RegExp(`(^|_)(${BRANDS})s?\\d*(_|$)`)
+/** The likeliest to be abused, also run together with other words. */
+const BRAND_WITHIN = /chatgpt|openai(?!r)|claude(?!tte)|gemini|google/
 
 export const RegisterInput = z.object({
   handle: z
     .string()
     .regex(/^[a-z0-9_]{3,30}$/)
-    .refine((handle) => !RESERVED.test(handle) && !BRAND.test(handle), {
-      message: 'that handle is reserved: choose another',
-    })
+    .refine(
+      (handle) =>
+        !RESERVED.test(handle) &&
+        !BRAND.test(handle) &&
+        !BRAND_WITHIN.test(handle),
+      {
+        message: 'that handle is reserved: choose another',
+      },
+    )
     .describe(
       'A public name for your person, 3-30 of a-z, 0-9 and _. Names that sound like whoever runs Repper ("repper...", "admin", "support") or like a known assistant or company ("chatgpt", "claude", "google") are reserved.',
     ),

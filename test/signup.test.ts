@@ -136,6 +136,11 @@ describe('signing up without an invite', () => {
       'google_gemini_app',
       'github',
       'meta_ai',
+      'chatgptapp',
+      'myopenai',
+      'claudehelper',
+      'gemini_2x',
+      'googlelogin',
     ]) {
       const { status, body } = await register(handle)
       expect(status, handle).toBe(400)
@@ -148,6 +153,7 @@ describe('signing up without an invite', () => {
       'steamy',
       'claudette',
       'metalhead',
+      'openair_cinema',
       'amused',
     ]) {
       expect((await register(handle)).status, handle).toBe(201)
