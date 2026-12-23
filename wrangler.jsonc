@@ -28,7 +28,8 @@
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["LiveHub"] }],
   // Embeddings for matching (@cf/baai/bge-small-en-v1.5).
   "ai": { "binding": "AI" },
-  // Per-token limit on API calls, and per-IP limit on registrations.
+  // Per-token limit on API calls, per-IP limit on registrations, and
+  // per-host limit on webhook calls.
   "ratelimits": [
     {
       "name": "API_LIMITER",
@@ -39,6 +40,11 @@
       "name": "REGISTER_LIMITER",
       "namespace_id": "1002",
       "simple": { "limit": 10, "period": 60 }
+    },
+    {
+      "name": "WEBHOOK_LIMITER",
+      "namespace_id": "1003",
+      "simple": { "limit": 60, "period": 60 }
     }
   ],
   "vars": {

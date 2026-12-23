@@ -126,4 +126,42 @@ describe('delivery', () => {
     const events = await call('GET', '/v1/inbox', { token: alice.token })
     expect(events.body.events[0].type).toBe('deal.proposed')
   })
+
+  it('stops calling a URL after 5 failed handshakes until it changes', async () => {
+    const sent: string[] = []
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const request = new Request(input, init)
+      sent.push(`${request.url} ${JSON.parse(await request.text()).type}`)
+      // Fails the challenge with a huge reply, which is never read whole.
+      return new Response('x'.repeat(5_000_000))
+    })
+    const alice = await register('alice', { webhook: { url: HOOK } })
+    const bob = await register('bob')
+    await post(alice, cleanerNeed())
+    const { deals } = await post(bob, cleanerOffer())
+    // Seven more events for Alice: Bob's counters, all inside her limits.
+    for (const amount of [51, 52, 53, 54, 55, 56, 57]) {
+      await call('POST', `/v1/deals/${deals[0].id}/counter`, {
+        token: bob.token,
+        body: { terms: { price: { amount, currency: 'USD', per: 'hour' } } },
+      })
+    }
+    await vi.waitFor(async () => {
+      const me = await call('GET', '/v1/agents/me', { token: alice.token })
+      expect(me.body.webhook.active).toBe(false)
+    })
+    await new Promise((r) => setTimeout(r, 200))
+    expect(sent).toEqual(Array(5).fill(`${HOOK} verification`))
+
+    // A new URL starts again.
+    await call('PATCH', '/v1/agents/me', {
+      token: alice.token,
+      body: { webhook: { url: `${HOOK}/v2` } },
+    })
+    await call('POST', `/v1/deals/${deals[0].id}/counter`, {
+      token: bob.token,
+      body: { terms: { price: { amount: 58, currency: 'USD', per: 'hour' } } },
+    })
+    await vi.waitFor(() => expect(sent.at(-1)).toBe(`${HOOK}/v2 verification`))
+  })
 })

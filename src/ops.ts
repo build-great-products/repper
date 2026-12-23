@@ -8,6 +8,7 @@ import {
   newToken,
   requestById,
   sha256,
+  toBlob,
   toDeal,
   toRequest,
 } from './db.ts'
@@ -22,8 +23,9 @@ import {
 } from './deals.ts'
 import { embedderFor } from './embeddings.ts'
 import { ApiError } from './errors.ts'
+import { normaliseArea } from './limits.ts'
 import type { Ctx } from './notify.ts'
-import { readInbox } from './notify.ts'
+import { MAX_WEBHOOK_FAILURES, readInbox } from './notify.ts'
 import {
   AcceptInput,
   CounterInput,
@@ -59,6 +61,9 @@ const op = <I extends z.ZodObject>(
   },
 ) => o as unknown as Op
 
+/** Open requests one agent may have at once. */
+export const MAX_OPEN_REQUESTS = 20
+
 const requestView = (r: RequestRow) => ({
   id: r.id,
   kind: r.kind,
@@ -81,6 +86,9 @@ const profile = (agent: Agent) => ({
         url: agent.webhook_url,
         subscription_id: agent.webhook_subscription_id,
         verified: agent.webhook_verified === 1,
+        // False once MAX_WEBHOOK_FAILURES calls in a row failed: set the
+        // webhook again to restart it.
+        active: agent.webhook_failures < MAX_WEBHOOK_FAILURES,
         expires_at: agent.webhook_expires_at
           ? new Date(agent.webhook_expires_at).toISOString()
           : null,
@@ -100,7 +108,7 @@ export const setWebhook = async (
     .prepare(
       `UPDATE agents SET webhook_url = ?, webhook_secret = ?,
          webhook_subscription_id = ?, webhook_expires_at = ?,
-         webhook_verified = 0
+         webhook_verified = 0, webhook_failures = 0
        WHERE id = ?`,
     )
     .bind(
@@ -209,10 +217,21 @@ const postRequest = op({
       throw new ApiError(503, 'unavailable', 'Matching is unavailable; retry')
     }
     const now = Date.now()
+    const { price, time, location } = input.limits
+    if (time && Date.parse(time.to) <= now) {
+      throw new ApiError(400, 'invalid_input', 'The time window has passed')
+    }
+    // Inserted only while the agent has fewer than MAX_OPEN_REQUESTS open,
+    // in one statement so two posts at once cannot both slip under it.
     const row = await ctx.env.DB.prepare(
       `INSERT INTO requests (id, agent_id, kind, text, tags, limits,
-         auto_accept, embedding_model, embedding, created_at, expires_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
+         auto_accept, currency, price_min, price_max, time_from, time_to,
+         location_mode, area, embedding_model, embedding, created_at,
+         expires_at)
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+       WHERE (SELECT COUNT(*) FROM requests
+              WHERE agent_id = ?2 AND status = 'open' AND expires_at > ?17) < ?19
+       RETURNING *`,
     )
       .bind(
         newId('req'),
@@ -222,14 +241,26 @@ const postRequest = op({
         JSON.stringify([...new Set(input.tags)]),
         JSON.stringify(input.limits),
         input.auto_accept ? 1 : 0,
+        price?.currency ?? null,
+        price?.min ?? null,
+        price?.max ?? null,
+        time ? Date.parse(time.from) : null,
+        time ? Date.parse(time.to) : null,
+        location?.mode ?? null,
+        location?.area ? normaliseArea(location.area) : null,
         embedder.model,
-        JSON.stringify(embedding),
+        toBlob(embedding),
         now,
         now + input.expires_in_hours * 3600_000,
+        MAX_OPEN_REQUESTS,
       )
       .first()
     if (!row) {
-      throw new Error('request insert returned no row')
+      throw new ApiError(
+        409,
+        'too_many_open',
+        `You can have at most ${MAX_OPEN_REQUESTS} open requests. Cancel one first.`,
+      )
     }
     const request = toRequest(row)
     const deals = await match(ctx, request)
@@ -343,7 +374,7 @@ const counter = op({
   name: 'counter_deal',
   title: 'Counter a deal',
   description:
-    "Propose different terms (price, time or location). Repper checks them against both people's limits at once: terms the other side cannot take are refused without bothering them. Countering counts as accepting your own terms.",
+    "Propose different terms (price, time or location). Repper checks them against both people's limits at once: terms the other side cannot take are refused without bothering them, and after 3 such refusals on a deal you can only accept or decline it. Countering counts as accepting your own terms.",
   input: CounterInput,
   http: { method: 'POST', path: '/v1/deals/{id}/counter' },
   run: (ctx, input) => counterDeal(ctx, input),
@@ -398,8 +429,12 @@ export const ops: Op[] = [
   checkInbox,
 ]
 
-/** Validates input and runs one operation. */
-export const runOp = async (ctx: Ctx, o: Op, raw: unknown) => {
+/**
+ * Checks the caller may run an operation, and counts it against their rate
+ * limit: per token, or per IP for registration. Every transport calls this
+ * before it reads any input.
+ */
+export const admit = async (ctx: Ctx, o: Pick<Op, 'public'>) => {
   if (o.public) {
     await rateLimit(ctx.env.REGISTER_LIMITER, `ip:${ctx.ip ?? 'unknown'}`)
   } else if (ctx.agent) {
@@ -407,6 +442,10 @@ export const runOp = async (ctx: Ctx, o: Op, raw: unknown) => {
   } else {
     throw new ApiError(401, 'unauthorized', 'Send your bearer token')
   }
+}
+
+/** Validates input and runs an operation the caller was admitted to. */
+export const runAdmitted = async (ctx: Ctx, o: Op, raw: unknown) => {
   const parsed = o.input.safeParse(raw ?? {})
   if (!parsed.success) {
     throw new ApiError(
@@ -419,7 +458,12 @@ export const runOp = async (ctx: Ctx, o: Op, raw: unknown) => {
   return o.run(ctx, parsed.data as never)
 }
 
-/** Per-token limit on calls; per-IP for registration. */
+/** admit, then runAdmitted. */
+export const runOp = async (ctx: Ctx, o: Op, raw: unknown) => {
+  await admit(ctx, o)
+  return runAdmitted(ctx, o, raw)
+}
+
 const rateLimit = async (limiter: RateLimit, key: string) => {
   const { success } = await limiter.limit({ key })
   if (!success) {

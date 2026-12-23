@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import type { Agent } from './helpers.ts'
+import type { Agent, Json } from './helpers.ts'
 
 import {
   call,
@@ -97,7 +97,7 @@ describe('accept', () => {
 })
 
 describe('counter', () => {
-  it('refuses terms outside the other side’s limits without waking them', async () => {
+  it('refuses terms outside the other side’s limits without saying which way or waking them', async () => {
     const { alice, bob, dealId } = await openDeal()
     const before = (await inbox(bob)).length
     // Alice can pay up to 60, Bob takes no less than 50.
@@ -107,12 +107,41 @@ describe('counter', () => {
     expect(res.status).toBe(422)
     expect(res.body.error).toMatchObject({
       code: 'outside_their_limits',
-      details: ['price: too low'],
+      details: ['price'],
     })
-    // The refusal does not reveal Bob's minimum.
-    expect(JSON.stringify(res.body)).not.toContain('50')
+    // Nothing says whether 45 was too low or too high, or where Bob's
+    // limit is.
+    const text = JSON.stringify(res.body)
+    expect(text).not.toMatch(/low|high|50/)
     expect(await inbox(bob)).toHaveLength(before)
     expect((await getDeal(bob, dealId)).terms_version).toBe(1)
+  })
+
+  it('stops a side probing the other’s limits after 3 refused counters', async () => {
+    const { alice, bob, dealId } = await openDeal()
+    const before = (await inbox(bob)).length
+    const counter = (amount: number) =>
+      act(alice, dealId, 'counter', {
+        terms: { price: { amount, currency: 'USD', per: 'hour' } },
+      })
+    // A binary search for Bob's minimum, which he never hears about.
+    expect((await counter(25)).status).toBe(422)
+    expect((await counter(37)).status).toBe(422)
+    expect((await counter(43)).status).toBe(422)
+    // From here every counter is refused, even one Bob could take.
+    const fourth = await counter(55)
+    expect(fourth.status).toBe(409)
+    expect(fourth.body.error.code).toBe('counter_limit')
+    expect(await inbox(bob)).toHaveLength(before)
+    // Bob's own counters are not affected, and Alice can still answer.
+    expect(
+      (
+        await act(bob, dealId, 'counter', {
+          terms: { price: { amount: 58, currency: 'USD', per: 'hour' } },
+        })
+      ).status,
+    ).toBe(200)
+    expect((await act(alice, dealId, 'accept')).body.status).toBe('agreed')
   })
 
   it('refuses terms outside the counterer’s own limits', async () => {
@@ -180,9 +209,10 @@ describe('settled by the site', () => {
     )
     expect(deal).toMatchObject({
       status: 'agreed',
-      terms: { price: { amount: 55 } },
       contact: { email: 'alice@example.com' },
     })
+    expect(deal.terms.price.amount).toBeGreaterThanOrEqual(50)
+    expect(deal.terms.price.amount).toBeLessThanOrEqual(60)
   })
 
   it('auto-accepts a counter for a side that allowed it', async () => {
@@ -220,5 +250,33 @@ describe('settled by the site', () => {
       type: 'deal.cancelled',
       data: { reason: 'matched elsewhere' },
     })
+  })
+
+  it('never agrees two deals on one request, even at the same moment', async () => {
+    const alice = await register('alice')
+    const bob = await register('bob')
+    const carol = await register('carol')
+    // Bob and Carol accept anything inside their limits, so both deals wait
+    // only on Alice.
+    await post(bob, cleanerOffer({ auto_accept: true }))
+    await post(
+      carol,
+      cleanerOffer({ text: 'Cleaning service, weekends', auto_accept: true }),
+    )
+    const { deals } = await post(alice, cleanerNeed())
+    expect(deals).toHaveLength(2)
+    expect(deals.every((d: Json) => d.them.accepted)).toBe(true)
+
+    await Promise.all(deals.map((d: Json) => act(alice, d.id, 'accept')))
+
+    const statuses = await Promise.all(
+      deals.map(async (d: Json) => (await getDeal(alice, d.id)).status),
+    )
+    expect(statuses.sort()).toEqual(['agreed', 'cancelled'])
+    // Only one of them got Alice's contact details.
+    const told = [...(await inbox(bob)), ...(await inbox(carol))].filter(
+      (e) => e.type === 'deal.agreed',
+    )
+    expect(told).toHaveLength(1)
   })
 })

@@ -66,7 +66,7 @@ const normalise = (v: number[]) => {
 }
 
 /** Cosine similarity of two unit vectors. */
-export const similarity = (a: number[], b: number[]) => {
+export const similarity = (a: ArrayLike<number>, b: ArrayLike<number>) => {
   let sum = 0
   for (let i = 0; i < Math.min(a.length, b.length); i++) {
     sum += (a[i] ?? 0) * (b[i] ?? 0)

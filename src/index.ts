@@ -3,7 +3,14 @@ import { ApiError } from './errors.ts'
 import { handleMcp } from './mcp.ts'
 import type { Ctx } from './notify.ts'
 import { landingPage } from './page.ts'
-import { errorResponse, handleRest, json, openApi, route } from './rest.ts'
+import {
+  errorResponse,
+  handleRest,
+  json,
+  MAX_BODY_BYTES,
+  openApi,
+  route,
+} from './rest.ts'
 
 export { LiveHub } from './live.ts'
 
@@ -44,6 +51,11 @@ export default {
       }
 
       if (url.pathname === '/mcp') {
+        if (
+          Number(request.headers.get('content-length') ?? 0) > MAX_BODY_BYTES
+        ) {
+          throw new ApiError(413, 'too_large', 'Request too large')
+        }
         return await handleMcp(ctx, request)
       }
       if (url.pathname === '/v1/live') {

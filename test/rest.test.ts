@@ -1,6 +1,8 @@
 import { env } from 'cloudflare:test'
+import { exports } from 'cloudflare:workers'
 import { describe, expect, it } from 'vitest'
 
+import type { Json } from './helpers.ts'
 import {
   call,
   cleanerNeed,
@@ -150,7 +152,7 @@ describe('matching', () => {
     expect(deals[0]).toMatchObject({
       status: 'open',
       terms: {
-        price: { amount: 55, currency: 'USD', per: 'hour' },
+        price: { currency: 'USD', per: 'hour' },
         time: {
           from: '2027-01-08T20:00:00.000Z',
           to: '2027-01-09T04:00:00.000Z',
@@ -159,8 +161,56 @@ describe('matching', () => {
       them: { handle: 'alice', request: { kind: 'need' }, accepted: false },
       contact: null,
     })
+    const { amount } = deals[0].terms.price
+    expect(amount).toBeGreaterThanOrEqual(50)
+    expect(amount).toBeLessThanOrEqual(60)
     // The other side's limits are never shown.
     expect(JSON.stringify(deals[0])).not.toContain('"max":60')
+  })
+
+  it('finds a real match however many requests one agent posts', async () => {
+    const spammer = await register('spammer')
+    for (let i = 0; i < 20; i++) {
+      await post(spammer, cleanerOffer({ text: `Cheap cleaning number ${i}` }))
+    }
+    // An agent may have only 20 open requests.
+    const extra = await call('POST', '/v1/requests', {
+      token: spammer.token,
+      body: cleanerOffer(),
+    })
+    expect(extra.status).toBe(409)
+    expect(extra.body.error.code).toBe('too_many_open')
+
+    const bob = await register('bob')
+    await post(bob, cleanerOffer())
+    const alice = await register('alice')
+    const { deals } = await post(alice, cleanerNeed())
+    expect(deals).toHaveLength(3)
+    // Cancelling one frees a slot.
+    const { body } = await call('GET', '/v1/requests', { token: spammer.token })
+    await call('POST', `/v1/requests/${body.requests[0].id}/cancel`, {
+      token: spammer.token,
+    })
+    await post(spammer, cleanerOffer())
+  })
+
+  it('refuses a window that has passed and never matches one', async () => {
+    const alice = await register('alice')
+    const past = { from: '2026-01-01T09:00:00Z', to: '2026-01-01T17:00:00Z' }
+    const res = await call('POST', '/v1/requests', {
+      token: alice.token,
+      body: cleanerNeed({ limits: { time: past } }),
+    })
+    expect(res.status).toBe(400)
+    // A window that ends while the request is open stops matching then.
+    const { request } = await post(alice, cleanerNeed())
+    await env.DB.prepare(
+      'UPDATE requests SET time_to = ?, limits = ? WHERE id = ?',
+    )
+      .bind(Date.parse(past.to), JSON.stringify({ time: past }), request.id)
+      .run()
+    const bob = await register('bob')
+    expect((await post(bob, cleanerOffer({ limits: {} }))).deals).toEqual([])
   })
 
   it('does not match when the limits do not overlap', async () => {
@@ -283,6 +333,49 @@ describe('abuse', () => {
     expect(statuses.slice(0, 10).every((s) => s === 201)).toBe(true)
     expect(statuses.at(-1)).toBe(429)
   })
+
+  it('refuses on a large Content-Length, whatever the body holds', async () => {
+    const alice = await register('alice')
+    const res = await exports.default.fetch(
+      new Request('https://repper.test/v1/requests', {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${alice.token}`,
+          'content-length': String(10_000_000),
+        },
+        // Small and valid: only the header can be refused.
+        body: JSON.stringify(cleanerNeed()),
+      }),
+    )
+    expect(res.status).toBe(413)
+  })
+
+  it('rate limits MCP Events calls like every other call', async () => {
+    const alice = await register('alice')
+    const poll = () =>
+      exports.default.fetch(
+        new Request('https://repper.test/mcp', {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${alice.token}`,
+            'content-type': 'application/json',
+            accept: 'application/json, text/event-stream',
+          },
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'events/poll',
+            params: { name: 'repper.inbox', cursor: null },
+          }),
+        }),
+      )
+    const replies: Json[] = []
+    for (let i = 0; i < 121; i++) {
+      replies.push(await (await poll()).json())
+    }
+    expect(replies[0].result.cursor).toBeDefined()
+    expect(replies.at(-1).error.message).toContain('Too many requests')
+  }, 30_000)
 
   it('refuses bodies over 32 KB', async () => {
     const alice = await register('alice')

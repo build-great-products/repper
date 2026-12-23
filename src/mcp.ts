@@ -8,7 +8,7 @@ import type { Agent } from './db.ts'
 import { ApiError } from './errors.ts'
 import type { Ctx } from './notify.ts'
 import { EVENT_NAME, readInbox, toOccurrence } from './notify.ts'
-import { ops, runOp, setWebhook } from './ops.ts'
+import { admit, ops, runOp, setWebhook } from './ops.ts'
 import { MAX_BODY_BYTES } from './rest.ts'
 import { WebhookInput } from './schemas.ts'
 
@@ -139,28 +139,32 @@ const addEvents = (server: McpServer, ctx: Ctx, agent: Agent) => {
     events: extension,
   } as never)
 
-  server.server.setRequestHandler(EventsList, async () => ({
-    events: [
-      {
-        name: EVENT_NAME,
-        description:
-          'Something happened to one of your deals: the same events check_inbox returns.',
-        delivery: ['poll', 'webhook'],
-        inputSchema: { type: 'object', properties: {} },
-        payloadSchema: {
-          type: 'object',
-          properties: {
-            id: { type: 'integer' },
-            type: { type: 'string' },
-            created_at: { type: 'string' },
-            data: { type: 'object' },
+  server.server.setRequestHandler(EventsList, async () => {
+    await admit(ctx, {})
+    return {
+      events: [
+        {
+          name: EVENT_NAME,
+          description:
+            'Something happened to one of your deals: the same events check_inbox returns.',
+          delivery: ['poll', 'webhook'],
+          inputSchema: { type: 'object', properties: {} },
+          payloadSchema: {
+            type: 'object',
+            properties: {
+              id: { type: 'integer' },
+              type: { type: 'string' },
+              created_at: { type: 'string' },
+              data: { type: 'object' },
+            },
           },
         },
-      },
-    ],
-  }))
+      ],
+    }
+  })
 
   server.server.setRequestHandler(EventsSubscribe, async ({ params }) => {
+    await admit(ctx, {})
     checkName(params.name)
     if (params.delivery.mode !== 'webhook') {
       throw new McpError(
@@ -206,6 +210,7 @@ const addEvents = (server: McpServer, ctx: Ctx, agent: Agent) => {
   })
 
   server.server.setRequestHandler(EventsUnsubscribe, async ({ params }) => {
+    await admit(ctx, {})
     checkName(params.name)
     const url = params.delivery?.url
     if (!url || url === agent.webhook_url) {
@@ -215,6 +220,7 @@ const addEvents = (server: McpServer, ctx: Ctx, agent: Agent) => {
   })
 
   server.server.setRequestHandler(EventsPoll, async ({ params }) => {
+    await admit(ctx, {})
     checkName(params.name)
     const max = params.maxEvents ?? 50
     // A null cursor means "from now".

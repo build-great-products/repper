@@ -12,6 +12,7 @@ export type Agent = {
   webhook_subscription_id: string | null
   webhook_expires_at: number | null
   webhook_verified: number
+  webhook_failures: number
   inbox_cursor: number
   created_at: number
 }
@@ -26,7 +27,7 @@ export type RequestRow = {
   auto_accept: number
   status: 'open' | 'matched' | 'cancelled'
   embedding_model: string
-  embedding: number[]
+  embedding: Float32Array
   created_at: number
   expires_at: number
 }
@@ -43,6 +44,8 @@ export type DealRow = {
   terms_version: number
   accepted_a: number
   accepted_b: number
+  refused_a: number
+  refused_b: number
   score: number
   created_at: number
   updated_at: number
@@ -65,8 +68,22 @@ export const toAgent = (row: Raw) => {
   )
   return rest
 }
-export const toRequest = (row: Raw) =>
-  parseJson<RequestRow>(row, 'tags', 'limits', 'embedding')
+export const toRequest = (row: Raw): RequestRow => ({
+  ...parseJson<RequestRow>(row, 'tags', 'limits'),
+  embedding: fromBlob(row.embedding),
+})
+
+/** Embeddings are stored as float32 blobs: 1.5 KB for 384 dimensions. */
+export const toBlob = (vector: number[]) => new Float32Array(vector).buffer
+
+// D1 hands blobs back as an ArrayBuffer or as an array of byte values.
+const fromBlob = (raw: unknown) => {
+  const bytes =
+    raw instanceof ArrayBuffer
+      ? new Uint8Array(raw)
+      : Uint8Array.from(raw as ArrayLike<number>)
+  return new Float32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 4)
+}
 export const toDeal = (row: Raw) => parseJson<DealRow>(row, 'terms')
 
 export const newId = (prefix: string) =>

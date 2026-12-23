@@ -11,6 +11,7 @@ import { embedderFor, similarity } from './embeddings.ts'
 import { ApiError } from './errors.ts'
 import {
   incompatibilities,
+  normaliseArea,
   partnerKinds,
   proposeTerms,
   termsOutside,
@@ -27,11 +28,13 @@ import type { Terms } from './schemas.ts'
 //     └ ──request cancelled, expired or matched elsewhere──▶ cancelled
 
 /**
- * v1 compares a new request with up to this many open requests, newest
- * first, in memory. Past a few thousand open requests this wants a vector
- * index (Cloudflare Vectorize) in front of the limit checks.
+ * Matching filters open requests on the hard limits in SQL (kind, expiry,
+ * currency and price overlap, time overlap, place), then scores what is left
+ * in pages, keeping only the best few. It stops after this many candidates
+ * that pass the SQL filter; past that it wants a vector index in front.
  */
-const MAX_CANDIDATES = 2000
+const MAX_SCANNED = 5000
+const PAGE = 500
 /** Deals opened at most per new request, best match first. */
 const MAX_DEALS_PER_REQUEST = 3
 
@@ -118,28 +121,92 @@ const tell = async (
   })
 
 /** Finds the best open requests for a new one and opens a deal with each. */
+/** SQL conditions a candidate must meet to fit this request's limits. */
+const limitFilter = (request: RequestRow, now: number) => {
+  const where: string[] = []
+  const args: (string | number | null)[] = []
+  const { price, time, location } = request.limits
+  if (price) {
+    where.push(`(currency IS NULL OR (currency = ?
+      AND MAX(COALESCE(price_min, 0), ?) <= MIN(COALESCE(price_max, 1e308), ?)))`)
+    args.push(price.currency, price.min ?? 0, price.max ?? 1e308)
+  }
+  if (time) {
+    const from = Date.parse(time.from)
+    const to = Date.parse(time.to)
+    where.push(`(time_from IS NULL OR
+      (MAX(time_from, ?) < MIN(time_to, ?) AND MIN(time_to, ?) > ?))`)
+    args.push(from, to, to, now)
+  } else {
+    where.push('(time_to IS NULL OR time_to > ?)')
+    args.push(now)
+  }
+  if (location) {
+    const area = location.area ? normaliseArea(location.area) : null
+    const sameArea = '(area IS NULL OR ? IS NULL OR area = ?)'
+    if (location.mode === 'online') {
+      where.push("(location_mode IS NULL OR location_mode != 'in_person')")
+    } else if (location.mode === 'in_person') {
+      where.push(`(location_mode IS NULL OR
+        (location_mode != 'online' AND ${sameArea}))`)
+      args.push(area, area)
+    } else {
+      where.push(`(location_mode IS NULL OR location_mode = 'online'
+        OR ${sameArea})`)
+      args.push(area, area)
+    }
+  }
+  return { where, args }
+}
+
+/** Finds the best open requests for a new one and opens a deal with each. */
 export const match = async (ctx: Ctx, request: RequestRow) => {
+  const now = Date.now()
   const kinds = partnerKinds(request.kind)
-  const { results } = await ctx.env.DB.prepare(
-    `SELECT * FROM requests
-     WHERE status = 'open' AND expires_at > ? AND agent_id != ?
-       AND embedding_model = ? AND kind IN (${kinds.map(() => '?').join(',')})
-     ORDER BY created_at DESC LIMIT ${MAX_CANDIDATES}`,
-  )
-    .bind(Date.now(), request.agent_id, request.embedding_model, ...kinds)
-    .all()
+  const filter = limitFilter(request, now)
   const threshold = embedderFor(ctx.env).threshold
-  const scored = results
-    .map(toRequest)
-    .filter((c) => incompatibilities(request, c).length === 0)
-    .map((c) => {
-      const shared = c.tags.filter((t) => request.tags.includes(t)).length
-      const sim = similarity(request.embedding, c.embedding)
-      return { candidate: c, shared, sim, score: sim + 0.05 * shared }
-    })
-    .filter((s) => s.shared > 0 || s.sim >= threshold)
-    .sort((x, y) => y.score - x.score)
-    .slice(0, MAX_DEALS_PER_REQUEST)
+  type Scored = { candidate: RequestRow; score: number }
+  let best: Scored[] = []
+  let after = 0
+  for (let scanned = 0; scanned < MAX_SCANNED; scanned += PAGE) {
+    const { results } = await ctx.env.DB.prepare(
+      `SELECT rowid AS row_number, * FROM requests
+       WHERE rowid > ? AND status = 'open' AND expires_at > ?
+         AND agent_id != ? AND embedding_model = ?
+         AND kind IN (${kinds.map(() => '?').join(',')})
+         ${filter.where.map((w) => `AND ${w}`).join('\n')}
+       ORDER BY rowid LIMIT ${PAGE}`,
+    )
+      .bind(
+        after,
+        now,
+        request.agent_id,
+        request.embedding_model,
+        ...kinds,
+        ...filter.args,
+      )
+      .all<Record<string, unknown> & { row_number: number }>()
+    for (const row of results) {
+      const candidate = toRequest(row)
+      if (incompatibilities(request, candidate, now).length > 0) {
+        continue
+      }
+      const shared = candidate.tags.filter((t) =>
+        request.tags.includes(t),
+      ).length
+      const sim = similarity(request.embedding, candidate.embedding)
+      if (shared > 0 || sim >= threshold) {
+        best = [...best, { candidate, score: sim + 0.05 * shared }]
+          .sort((x, y) => y.score - x.score)
+          .slice(0, MAX_DEALS_PER_REQUEST)
+      }
+    }
+    if (results.length < PAGE) {
+      break
+    }
+    after = results.at(-1)?.row_number ?? after
+  }
+  const scored = best
 
   const deals: DealRow[] = []
   for (const { candidate, score } of scored) {
@@ -203,22 +270,31 @@ const openDeal = async (
  * conditional UPDATE means only one caller wins, so contacts go out once.
  */
 const agreeIfBothAccepted = async (ctx: Ctx, dealId: string) => {
-  const row = await ctx.env.DB.prepare(
-    `UPDATE deals SET status = 'agreed', updated_at = ?
-     WHERE id = ? AND status = 'open' AND accepted_a = 1 AND accepted_b = 1
-     RETURNING *`,
-  )
-    .bind(Date.now(), dealId)
-    .first()
+  const now = Date.now()
+  // One transaction: the deal is agreed only while both its requests are
+  // still open, and the same batch claims them. Two deals on one request can
+  // never both be agreed, because the second finds the request matched.
+  const [agreed] = await ctx.env.DB.batch([
+    ctx.env.DB.prepare(
+      `UPDATE deals SET status = 'agreed', updated_at = ?1
+       WHERE id = ?2 AND status = 'open' AND accepted_a = 1 AND accepted_b = 1
+         AND (SELECT COUNT(*) FROM requests
+              WHERE id IN (deals.request_a, deals.request_b)
+                AND status = 'open' AND expires_at > ?1) = 2
+       RETURNING *`,
+    ).bind(now, dealId),
+    ctx.env.DB.prepare(
+      `UPDATE requests SET status = 'matched'
+       WHERE status = 'open' AND id IN (
+         SELECT request_a FROM deals WHERE id = ?1 AND status = 'agreed'
+         UNION SELECT request_b FROM deals WHERE id = ?1 AND status = 'agreed')`,
+    ).bind(dealId),
+  ])
+  const row = agreed?.results[0] as Record<string, unknown> | undefined
   if (!row) {
     return null
   }
   const deal = toDeal(row)
-  await ctx.env.DB.prepare(
-    `UPDATE requests SET status = 'matched' WHERE id IN (?, ?) AND status = 'open'`,
-  )
-    .bind(deal.request_a, deal.request_b)
-    .run()
   await cancelOpenDeals(
     ctx,
     [deal.request_a, deal.request_b],
@@ -278,6 +354,16 @@ const openDealFor = async (ctx: Ctx, id: string) => {
   return { deal, side, mine, theirs }
 }
 
+/** Counters on one deal Repper refuses per side before refusing them all. */
+const MAX_REFUSED_COUNTERS = 3
+
+const counterLimit = () =>
+  new ApiError(
+    409,
+    'counter_limit',
+    'Too many of your counters on this deal were outside the other side’s limits. Accept or decline it.',
+  )
+
 const changed = () =>
   new ApiError(
     409,
@@ -333,14 +419,30 @@ export const counterDeal = async (
       yours,
     )
   }
+  const refused = side === 'a' ? deal.refused_a : deal.refused_b
+  if (refused >= MAX_REFUSED_COUNTERS) {
+    throw counterLimit()
+  }
   const their = termsOutside(terms, theirs.limits)
   if (their.length > 0) {
     // Settled here: the other agent is never woken for an offer it cannot
-    // take.
+    // take. The refusal names the fields but not which way they missed, and
+    // each side gets only a few, so the other side's limits cannot be found
+    // by probing.
+    const count = await ctx.env.DB.prepare(
+      `UPDATE deals SET refused_${side} = refused_${side} + 1
+       WHERE id = ? AND refused_${side} < ?`,
+    )
+      .bind(deal.id, MAX_REFUSED_COUNTERS)
+      .run()
+    if (count.meta.changes === 0) {
+      throw counterLimit()
+    }
+    const left = MAX_REFUSED_COUNTERS - refused - 1
     throw new ApiError(
       422,
       'outside_their_limits',
-      'The other side cannot accept these terms. Try again nearer the current ones.',
+      `The other side cannot accept these terms. ${left} more counter${left === 1 ? '' : 's'} on this deal may be refused before countering stops.`,
       their,
     )
   }

@@ -1,8 +1,9 @@
 import { z } from 'zod'
+import { readCapped } from './body.ts'
 import { ApiError } from './errors.ts'
 import type { Ctx } from './notify.ts'
 import type { Op } from './ops.ts'
-import { ops, runOp } from './ops.ts'
+import { admit, ops, runAdmitted } from './ops.ts'
 
 // The REST API: each op at its http path, input from path params plus the
 // query string (GET) or the JSON body (everything else).
@@ -46,16 +47,16 @@ export const route = (method: string, pathname: string) => {
   return onPath.length > 0 ? 'method_not_allowed' : null
 }
 
-/** Reads a JSON body, refusing anything over MAX_BODY_BYTES. */
+/** Reads a JSON body of at most MAX_BODY_BYTES. */
+const tooLarge = () =>
+  new ApiError(
+    413,
+    'too_large',
+    `Bodies are limited to ${MAX_BODY_BYTES} bytes`,
+  )
+
 export const readJson = async (request: Request): Promise<unknown> => {
-  const text = await request.text()
-  if (new TextEncoder().encode(text).length > MAX_BODY_BYTES) {
-    throw new ApiError(
-      413,
-      'too_large',
-      `Bodies are limited to ${MAX_BODY_BYTES} bytes`,
-    )
-  }
+  const text = await readCapped(request, MAX_BODY_BYTES, tooLarge)
   if (!text) {
     return {}
   }
@@ -72,6 +73,8 @@ export const handleRest = async (
   op: Op,
   params: Record<string, string>,
 ) => {
+  // Auth and the rate limit come before the body is read.
+  await admit(ctx, op)
   const url = new URL(request.url)
   const input =
     request.method === 'GET'
@@ -80,7 +83,7 @@ export const handleRest = async (
   if (typeof input !== 'object' || input === null || Array.isArray(input)) {
     throw new ApiError(400, 'invalid_input', 'The body must be a JSON object')
   }
-  const result = await runOp(ctx, op, { ...input, ...params })
+  const result = await runAdmitted(ctx, op, { ...input, ...params })
   return json(result, op.public ? 201 : 200)
 }
 

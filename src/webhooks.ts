@@ -8,6 +8,8 @@
 // The key is the base64 after "whsec_" in the agent's secret. The body is an
 // MCP Events EventOccurrence: { eventId, name, timestamp, data, cursor }.
 
+import { readCapped } from './body.ts'
+
 const encoder = new TextEncoder()
 
 const fromBase64 = (s: string) =>
@@ -114,9 +116,11 @@ export const verifyEndpoint = async (endpoint: Endpoint) => {
       JSON.stringify({ type: 'verification', challenge }),
     )
     if (!res.ok) {
+      await res.body?.cancel()
       return false
     }
-    const reply = (await res.json()) as { challenge?: unknown }
+    const text = await readCapped(res, 1024, () => new Error('reply too large'))
+    const reply = JSON.parse(text) as { challenge?: unknown }
     return reply.challenge === challenge
   } catch {
     return false
@@ -143,6 +147,8 @@ export const deliver = async (
     await sleep(delay)
     try {
       const res = await post(endpoint, id, body)
+      // The reply body is never read.
+      await res.body?.cancel()
       if (res.ok) {
         return 'delivered'
       }

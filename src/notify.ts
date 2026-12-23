@@ -87,6 +87,9 @@ export const notify = async (
   ctx.waitUntil(sendWebhook(ctx.env, agentId, event))
 }
 
+/** Failed handshakes or deliveries in a row before Repper stops calling. */
+export const MAX_WEBHOOK_FAILURES = 5
+
 const sendWebhook = async (env: Env, agentId: string, event: InboxEvent) => {
   const agent = await agentById(env.DB, agentId)
   if (!agent?.webhook_url || !agent.webhook_secret) {
@@ -95,16 +98,40 @@ const sendWebhook = async (env: Env, agentId: string, event: InboxEvent) => {
   if (agent.webhook_expires_at && agent.webhook_expires_at < Date.now()) {
     return
   }
+  const host = new URL(agent.webhook_url).host
+  const { success } = await env.WEBHOOK_LIMITER.limit({ key: host })
+  if (!success) {
+    return
+  }
+  // Each call is counted as a failure before it is made, atomically, and
+  // the count reset when it works, so even events racing each other cannot
+  // call a failing URL more than MAX_WEBHOOK_FAILURES times. Past that it is
+  // stopped until the agent sets a new URL; the inbox still has the event.
+  const claimed = await env.DB.prepare(
+    `UPDATE agents SET webhook_failures = webhook_failures + 1
+     WHERE id = ? AND webhook_url = ? AND webhook_failures < ?`,
+  )
+    .bind(agent.id, agent.webhook_url, MAX_WEBHOOK_FAILURES)
+    .run()
+  if (claimed.meta.changes === 0) {
+    return
+  }
   const endpoint = {
     url: agent.webhook_url,
     secret: agent.webhook_secret,
     subscriptionId: agent.webhook_subscription_id ?? '',
   }
+  const setOnAgent = (columns: string) =>
+    env.DB.prepare(
+      `UPDATE agents SET ${columns} WHERE id = ? AND webhook_url = ?`,
+    )
+      .bind(agent.id, agent.webhook_url)
+      .run()
   if (!agent.webhook_verified) {
     if (!(await verifyEndpoint(endpoint))) {
       return
     }
-    await setWebhookVerified(env.DB, agent)
+    await setOnAgent('webhook_verified = 1')
   }
   const result = await deliver(endpoint, toOccurrence(event))
   if (result === 'gone') {
@@ -113,13 +140,7 @@ const sendWebhook = async (env: Env, agentId: string, event: InboxEvent) => {
     )
       .bind(agent.id, agent.webhook_url)
       .run()
+  } else if (result === 'delivered') {
+    await setOnAgent('webhook_failures = 0')
   }
 }
-
-const setWebhookVerified = (db: D1Database, agent: Agent) =>
-  db
-    .prepare(
-      'UPDATE agents SET webhook_verified = 1 WHERE id = ? AND webhook_url = ?',
-    )
-    .bind(agent.id, agent.webhook_url)
-    .run()

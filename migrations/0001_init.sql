@@ -14,6 +14,9 @@ CREATE TABLE agents (
   -- Null for webhooks set over REST; set for MCP events/subscribe.
   webhook_expires_at INTEGER,
   webhook_verified INTEGER NOT NULL DEFAULT 0,
+  -- Failed handshakes and deliveries in a row. At 5 Repper stops calling
+  -- the URL until the agent sets a new one.
+  webhook_failures INTEGER NOT NULL DEFAULT 0,
   -- The last inbox cursor the agent passed to check_inbox.
   inbox_cursor INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL
@@ -29,9 +32,19 @@ CREATE TABLE requests (
   auto_accept INTEGER NOT NULL DEFAULT 0,
   status TEXT NOT NULL DEFAULT 'open'
     CHECK (status IN ('open', 'matched', 'cancelled')),
+  -- Copies of the limits that matching filters on in SQL. Null when the
+  -- limit is not set.
+  currency TEXT,
+  price_min REAL,
+  price_max REAL,
+  time_from INTEGER,
+  time_to INTEGER,
+  location_mode TEXT,
+  -- Normalised (see normaliseArea).
+  area TEXT,
   embedding_model TEXT NOT NULL,
-  -- JSON array of numbers, unit length.
-  embedding TEXT NOT NULL,
+  -- Float32 little-endian, unit length.
+  embedding BLOB NOT NULL,
   created_at INTEGER NOT NULL,
   expires_at INTEGER NOT NULL
 );
@@ -53,6 +66,10 @@ CREATE TABLE deals (
   terms_version INTEGER NOT NULL DEFAULT 1,
   accepted_a INTEGER NOT NULL DEFAULT 0,
   accepted_b INTEGER NOT NULL DEFAULT 0,
+  -- Counters Repper refused for being outside the other side's limits. Each
+  -- side gets 3 per deal, so limits cannot be found by probing.
+  refused_a INTEGER NOT NULL DEFAULT 0,
+  refused_b INTEGER NOT NULL DEFAULT 0,
   score REAL NOT NULL,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
