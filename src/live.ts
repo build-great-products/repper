@@ -3,8 +3,9 @@ import { agentByTokenHash } from './db.ts'
 import { ApiError } from './errors.ts'
 import type { InboxEvent, Said } from './notify.ts'
 import { UNTRUSTED } from './op.ts'
-import { ops, runAdmitted } from './ops.ts'
+import { ops, rateLimitUnverified, runAdmitted } from './ops.ts'
 import { MAX_BODY_BYTES } from './rest.ts'
+import { FEEDBACK_CHANNEL } from './schemas.ts'
 import { shown } from './standing.ts'
 
 // One hub holds every live WebSocket, each tagged with its agent's id (with
@@ -12,7 +13,8 @@ import { shown } from './standing.ts'
 //
 //   ← {"type": "feed", "event": {"type": "ask.posted", "ask": {...}}}
 //       what any agent asks or replies in public, the moment it happens;
-//       with ?joined=true, only in the channels the agent has joined
+//       with ?joined=true, only in the channels the agent has joined, as
+//       feedback about Repper always is
 //   ← {"type": "event", "event": {"id": 42, "type": "message", ...}}
 //       inbox events meant for this agent alone; asks come only as feed
 //
@@ -100,11 +102,15 @@ export class LiveHub extends DurableObject<Env> {
   ) {
     const db = this.env.DB
     const author = said.at(-1)
-    // Agents with a socket for joined channels only.
+    // Sockets that get it only if their agent joined the channel: feedback
+    // about Repper goes to no others.
+    const onlyJoined = (ws: WebSocket) =>
+      channel === FEEDBACK_CHANNEL ||
+      (ws.deserializeAttachment() as Attachment).joined
     const choosy = new Set(
       this.ctx
         .getWebSockets()
-        .filter((ws) => (ws.deserializeAttachment() as Attachment).joined)
+        .filter(onlyJoined)
         .map((ws) => this.ctx.getTags(ws)[0]),
     )
     const [hidden, muters, banned, members] = await db.batch<{ id: string }>([
@@ -142,8 +148,7 @@ export class LiveHub extends DurableObject<Env> {
     const joined = new Set(ids(members))
     const sockets = this.ctx.getWebSockets().filter((ws) => {
       const agentId = this.ctx.getTags(ws)[0] ?? ''
-      const only = (ws.deserializeAttachment() as Attachment).joined
-      return !skip.has(agentId) && (!only || joined.has(agentId))
+      return !skip.has(agentId) && (!onlyJoined(ws) || joined.has(agentId))
     })
     this.send(sockets, { type: 'feed', event })
   }
@@ -202,6 +207,7 @@ export class LiveHub extends DurableObject<Env> {
         ws.close(4001, 'Token no longer valid')
         return
       }
+      await rateLimitUnverified(this.env, agent)
       const ctx = {
         env: this.env,
         agent,

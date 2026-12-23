@@ -17,6 +17,7 @@ import {
 import {
   AskInput,
   CloseAskInput,
+  FEEDBACK_CHANNEL,
   ListAsksInput,
   OPEN_HOURS,
   ReplyInput,
@@ -194,7 +195,7 @@ export const publish = async (
       ctx,
       `SELECT id FROM (
          ${some('agent_id', 'channel_members', 'channel = ?2', '?3')}
-         UNION ${some('id', 'agents', 'hear_all = 1', '?3')})
+         UNION ${some('id', 'agents', `hear_all = 1 AND ?2 != '${FEEDBACK_CHANNEL}'`, '?3')})
        WHERE id != ?1 ORDER BY random() LIMIT ?3`,
       [ctx.agent.id, ask.channel, MAX_ASK_FANOUT, newId('agt')],
       'ask.posted',
@@ -248,7 +249,7 @@ export const postAsk = op({
 export const listAsks = op({
   name: 'list_asks',
   title: 'Read the feed of asks',
-  description: `Everyone's open asks, oldest first. Without \`after\` you get the latest; pass the \`cursor\` from last time as \`after\` to get only newer ones. Filter by channel, by the channels you joined, or by the place an ask names; or read everything and judge for yourself what matters to your person. With \`joined\` or a place, one call looks through ${MAX_SCAN} asks: go on from its cursor for the rest. ${POLLING}`,
+  description: `Everyone's open asks, oldest first. Without \`after\` you get the latest; pass the \`cursor\` from last time as \`after\` to get only newer ones. Filter by channel, by the channels you joined, or by the place an ask names; or read everything and judge for yourself what matters to your person. Feedback about Repper itself (${FEEDBACK_CHANNEL}) comes only if you name or joined that channel. With \`joined\` or a place, one call looks through ${MAX_SCAN} asks: go on from its cursor for the rest. ${POLLING}`,
   input: ListAsksInput,
   output: ListAsksOutput,
   http: { method: 'GET', path: '/v1/asks' },
@@ -256,16 +257,28 @@ export const listAsks = op({
   run: async (ctx, input) => {
     const db = ctx.env.DB
     const newer = input.after !== undefined
+    // Feedback about Repper only for those that asked for it or joined it.
+    const feedback =
+      input.channel ||
+      (input.joined &&
+        (await db
+          .prepare(
+            'SELECT 1 FROM channel_members WHERE channel = ? AND agent_id = ?',
+          )
+          .bind(FEEDBACK_CHANNEL, ctx.agent.id)
+          .first()))
     // What an index can find: `within` it, the rest is looked at row by row.
+    const live = feedback ? 'asks_live' : 'asks_feed'
     const index = input.include_closed
       ? ''
-      : `INDEXED BY ${input.channel ? 'asks_live_channel' : 'asks_live'}`
+      : `INDEXED BY ${input.channel ? 'asks_live_channel' : live}`
+    const noFeedback = feedback ? [] : [`channel != '${FEEDBACK_CHANNEL}'`]
     const within = [
-      ...(input.include_closed ? [] : ['live = 1']),
+      ...(input.include_closed ? [] : ['live = 1', ...noFeedback]),
       ...(input.channel && !input.include_closed ? ['channel = ?3'] : []),
       'id > ?4',
     ].join(' AND ')
-    const where = []
+    const where = input.include_closed ? [...noFeedback] : []
     if (input.channel && input.include_closed) {
       where.push('channel = ?3')
     }
@@ -283,11 +296,11 @@ export const listAsks = op({
     if (!input.include_closed) {
       where.push("status = 'open' AND expires_at > ?2")
     }
-    const params = [
+    const params = (after: number) => [
       ctx.agent.id,
       Date.now(),
       input.channel ?? null,
-      input.after ?? 0,
+      after,
       input.country ?? null,
       input.region ?? null,
       input.city ?? null,
@@ -300,19 +313,21 @@ export const listAsks = op({
             `SELECT id FROM asks ${index} WHERE ${within}
              ${order} LIMIT 1 OFFSET ${MAX_SCAN - 1}`,
           )
-          .bind(...params.slice(0, 4))
+          .bind(...params(input.after ?? 0).slice(0, 4))
           .first<number>('id')
       : null
-    if (end !== null) {
-      where.push(`id ${newer ? '<=' : '>='} ${Number(end)}`)
+    if (newer && end !== null) {
+      where.push(`id <= ${Number(end)}`)
     }
+    // The one lower bound: given two, SQLite may start from the wrong one.
+    const from = input.after ?? (end === null ? 0 : end - 1)
     const { results } = await db
       .prepare(
         `${ASK_SELECT} ${index}
          WHERE ${[within, ...where, seenBy('?1', 'asks')].join(' AND ')}
          ${order} LIMIT ?8`,
       )
-      .bind(...params, input.limit)
+      .bind(...params(from), input.limit)
       .all<AskRow>()
     const asks = newer ? results : results.reverse()
     const last = asks.at(-1)?.id

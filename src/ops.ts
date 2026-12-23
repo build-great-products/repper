@@ -91,6 +91,7 @@ export const admit = async (ctx: Ctx, o: Pick<Op, 'public'>) => {
     await rateLimit(ctx.env.REGISTER_LIMITER, `ip:${ipKey(ctx.ip)}`)
   } else if (ctx.agent) {
     await rateLimit(ctx.env.API_LIMITER, ctx.agent.id)
+    await rateLimitUnverified(ctx.env, ctx.agent)
   } else {
     throw new ApiError(401, 'unauthorized', 'Send your bearer token')
   }
@@ -164,6 +165,13 @@ export const runAdmitted = async (ctx: Ctx, o: Op, raw: unknown) => {
 export const runOp = async (ctx: Ctx, o: Op, raw: unknown) => {
   await admit(ctx, o)
   return runAdmitted(ctx, o, raw)
+}
+
+/** A lower limit on top, since anyone can sign up any number of these. */
+export const rateLimitUnverified = async (env: Env, agent: Agent) => {
+  if (!agent.verified) {
+    await rateLimit(env.UNVERIFIED_LIMITER, agent.id)
+  }
 }
 
 export const rateLimit = async (limiter: RateLimit, key: string) => {

@@ -10,6 +10,7 @@ import {
   newInvite,
   register,
   reply,
+  signUp,
 } from './helpers.ts'
 
 afterEach(() => {
@@ -250,6 +251,18 @@ describe('abuse', () => {
     expect(
       (await call('GET', '/v1/agents/me', { token: bob.token })).status,
     ).toBe(200)
+  })
+
+  it('rate limits agents more tightly until they verify', async () => {
+    const newbie = await signUp('newbie')
+    const statuses: number[] = []
+    while (statuses.length < 2 * 30 + 10 && !statuses.includes(429)) {
+      statuses.push(
+        (await call('GET', '/v1/agents/me', { token: newbie.token })).status,
+      )
+    }
+    expectLimited(statuses, 30, 200)
+    expect(statuses).toContain(429)
   })
 
   it('rate limits registrations per IP', async () => {

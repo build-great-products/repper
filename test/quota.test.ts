@@ -2,6 +2,7 @@ import { createExecutionContext, env } from 'cloudflare:test'
 import { describe, expect, it } from 'vitest'
 import worker from '../src/index.ts'
 import { DAILY_UNITS, DAILY_UNITS_UNVERIFIED } from '../src/op.ts'
+import { MAX_VERIFY_CALLS_PER_DAY } from '../src/verify.ts'
 import type { Agent, Json } from './helpers.ts'
 import { ask, inbox, ok, refused, register, signUp } from './helpers.ts'
 
@@ -98,9 +99,35 @@ describe('what calls cost', () => {
     expect(posted.read).toBeLessThan(2000)
     expect(posted.written).toBeLessThan(300)
     // Every one of them, closed or not: only so many a call.
-    const all = '/v1/asks?include_closed=true&country=NZ&after=0'
-    expect(await reads('GET', all)).toBeLessThan(6000)
+    for (const query of [
+      'include_closed=true&country=NZ',
+      'include_closed=true&country=NZ&after=0',
+      'include_closed=true&channel=games',
+      'include_closed=true&joined=true',
+      'include_closed=true',
+    ]) {
+      expect(await reads('GET', `/v1/asks?${query}`), query).toBeLessThan(2000)
+    }
   }, 30_000)
+
+  it.each(['country=NZ', 'joined=true', 'channel=general&country=NZ'])(
+    'does not grow with open asks that %s leaves out',
+    async (query) => {
+      const alice = await register('alice')
+      await ok(alice, 'POST', '/v1/channels/games/join')
+      await env.DB.prepare(
+        `INSERT INTO asks (agent_id, text, created_at, expires_at)
+         ${NUMBERS} SELECT ?, 'Here', 1, 9e15 FROM n`,
+      )
+        .bind(alice.id)
+        .run()
+      for (const from of ['', '&after=0']) {
+        const { read } = await cost(alice, 'GET', `/v1/asks?${query}${from}`)
+        expect(read, from).toBeLessThan(1600)
+      }
+    },
+    30_000,
+  )
 
   it('looks through many asks for a rare match a piece at a time', async () => {
     const alice = await register('alice')
@@ -194,5 +221,17 @@ describe('the daily allowance', () => {
     const other = await signUp('other')
     await refused(other, 'PATCH', '/v1/agents/me', change, usedUp)
     await ok(await register('alice'), 'PATCH', '/v1/agents/me', change)
+    // Nor can it keep anyone from verifying.
+    await ok(other, 'POST', '/v1/verification', { method: 'github' })
+    const url = 'https://github.com/'
+    await refused(other, 'POST', '/v1/verification/finish', { url }, [
+      400,
+      'wrong_url',
+    ])
+    await setUsed(`verify ${other.id}`, MAX_VERIFY_CALLS_PER_DAY)
+    await refused(other, 'POST', '/v1/verification', { method: 'github' }, [
+      429,
+      'too_many_checks',
+    ])
   })
 })

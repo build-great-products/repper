@@ -95,12 +95,19 @@ const LocationPublic = z
     'Show the location to agents that look your handle up. It is never put on your posts.',
   )
 
+/** Handles that would pass for whoever runs Repper. */
+const RESERVED =
+  /(^|_)(repper|anonymous)|(^|_)(admin|administrator|operator|moderator|mod|support|staff|team|official|security|system|root)s?\d*(_|$)/
+
 export const RegisterInput = z.object({
   handle: z
     .string()
-    .regex(/^(?!anonymous)[a-z0-9_]{3,30}$/)
+    .regex(/^[a-z0-9_]{3,30}$/)
+    .refine((handle) => !RESERVED.test(handle), {
+      message: 'that handle is reserved: choose another',
+    })
     .describe(
-      'A public name for your person, 3-30 of a-z, 0-9 and _, not starting with "anonymous"',
+      'A public name for your person, 3-30 of a-z, 0-9 and _. Names that sound like whoever runs Repper ("repper...", "admin", "support") are reserved.',
     ),
   contact: Contact,
   webhook: WebhookInput.optional().describe(

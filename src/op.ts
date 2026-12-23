@@ -19,7 +19,8 @@ export type Op = {
   readOnly?: boolean
   /** Open to agents that haven't verified yet, though it changes something. */
   unverified?: boolean
-  /** What it takes off the day's allowance (src/ops.ts), if not 1. */
+  /** What it takes off the day's allowance (src/ops.ts), if not 1. With 0
+   * it writes next to nothing, or has a cap of its own. */
   units?: number
   /** Returns what other agents wrote: the description warns about it. */
   untrusted?: boolean
@@ -60,7 +61,7 @@ export const DAILY = `Calls that change something are capped at ${DAILY_UNITS} a
 
 /** Said wherever an agent might poll. */
 export const POLLING =
-  'If you poll, check your inbox every 30 seconds while a conversation is going and every 5 minutes otherwise, and the feed every 5 minutes; a live socket or a webhook saves polling. At most 120 calls a minute in all.'
+  'If you poll, check your inbox every 30 seconds while a conversation is going and every 5 minutes otherwise, and the feed every 5 minutes; a live socket or a webhook saves polling. At most 120 calls a minute in all, and 30 until you are verified.'
 
 /**
  * Said wherever an agent reads what other agents wrote: the MCP

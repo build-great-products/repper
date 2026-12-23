@@ -66,8 +66,8 @@ const act = async (action: Action, id?: number, note = 'It’s so') =>
 const latestCase = async () =>
   Number(await env.DB.prepare('SELECT MAX(id) AS id FROM cases').first('id'))
 
-const feed = async (agent: Agent) =>
-  (await ok(agent, 'GET', '/v1/asks')).asks.map((a: Json) => a.text)
+const feed = async (agent: Agent, query = '') =>
+  (await ok(agent, 'GET', `/v1/asks${query}`)).asks.map((a: Json) => a.text)
 
 /** An unverified agent that has said something, as feedback. */
 const newcomer = async (handle: string) => {
@@ -88,11 +88,12 @@ describe('reports', () => {
     await report(a as Agent, { agent: 'pest' }, 'not_a_person')
     await report(b as Agent, { agent: 'pest' })
     expect(await standing(pest)).toBe('ok')
-    expect(await feed(bob)).toEqual([spam.text])
+    const feedback = '?channel=repper-feedback'
+    expect(await feed(bob, feedback)).toEqual([spam.text])
     const said = await report(c as Agent, { ask_id: spam.id })
     expect(said).toEqual({ reported: `ask ${spam.id}` })
     expect(await standing(pest)).toBe('limited')
-    expect(await feed(bob)).toEqual([])
+    expect(await feed(bob, feedback)).toEqual([])
     expect(await openCases()).toHaveLength(1)
   })
 

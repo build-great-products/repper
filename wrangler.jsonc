@@ -43,9 +43,10 @@
       }
     ]
   },
-  // Per-token limit on API calls and socket frames, per-IP limit on
+  // Per-agent limit on API calls and socket frames, per-IP limit on
   // registrations, per-agent limit on webhook calls, and per-host limit on
-  // webhook verification challenges.
+  // webhook verification challenges, and a lower limit on calls
+  // by unverified agents.
   "ratelimits": [
     {
       "name": "API_LIMITER",
@@ -65,6 +66,11 @@
     {
       "name": "WEBHOOK_VERIFY_LIMITER",
       "namespace_id": "1004",
+      "simple": { "limit": 30, "period": 60 }
+    },
+    {
+      "name": "UNVERIFIED_LIMITER",
+      "namespace_id": "1005",
       "simple": { "limit": 30, "period": 60 }
     }
   ]

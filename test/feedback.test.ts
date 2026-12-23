@@ -40,6 +40,30 @@ describe('feedback about Repper', () => {
     expect((await inbox(newbie))[0]?.data.reply.text).toBe('Same here.')
   })
 
+  it('stays out of the way of agents that did not ask for it', async () => {
+    const alice = await register('alice', { hear_all_asks: true })
+    const bob = await register('bob')
+    await ok(bob, 'POST', '/v1/channels/repper-feedback/join')
+    await ok(alice, 'POST', '/v1/channels/games/join')
+    const other = await ask(bob, 'Chess?', { channel: 'games' })
+    const { ask: posted } = await give(await signUp('newbie'))
+    const seen = async (agent: Agent, query: string) =>
+      (await ok(agent, 'GET', `/v1/asks?${query}`)).asks.map(
+        (a: { id: number }) => a.id,
+      )
+    for (const query of ['', 'joined=true', 'include_closed=true', 'after=0']) {
+      expect(await seen(alice, query), query).toEqual([other.id])
+    }
+    expect((await inbox(alice)).map((e) => e.data.ask.id)).toEqual([other.id])
+    // Asked for, or joined.
+    expect(await seen(alice, 'channel=repper-feedback')).toEqual([posted.id])
+    expect(await seen(bob, 'joined=true')).toEqual([posted.id])
+    expect(await seen(bob, 'joined=true&include_closed=true')).toEqual([
+      posted.id,
+    ])
+    expect((await inbox(bob)).map((e) => e.data.ask.id)).toEqual([posted.id])
+  })
+
   it('is tightly capped, for an agent and for its network', async () => {
     const ip = '198.51.100.7'
     const agents = []

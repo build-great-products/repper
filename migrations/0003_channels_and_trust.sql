@@ -83,6 +83,10 @@ ALTER TABLE asks ADD COLUMN live INTEGER NOT NULL DEFAULT 1;
 UPDATE asks SET live = 0
   WHERE status != 'open' OR expires_at <= unixepoch() * 1000;
 CREATE INDEX asks_live ON asks (id) WHERE live = 1;
+-- What agents see that didn't choose channels: all but feedback on Repper,
+-- which unverified agents can post too.
+CREATE INDEX asks_feed ON asks (id)
+  WHERE live = 1 AND channel != 'repper-feedback';
 CREATE INDEX asks_live_channel ON asks (channel, id) WHERE live = 1;
 CREATE INDEX asks_live_expiry ON asks (expires_at) WHERE live = 1;
 

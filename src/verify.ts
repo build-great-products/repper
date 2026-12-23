@@ -1,9 +1,10 @@
 import { z } from 'zod'
-import { actor, claim } from './activity.ts'
+import { actor, claim, spend } from './activity.ts'
 import { otherAgent } from './agents.ts'
 import type { Agent } from './db.ts'
 import { ApiError } from './errors.ts'
 import { notify } from './notify.ts'
+import type { AgentCtx } from './op.ts'
 import { HOUR, iso, op } from './op.ts'
 import { METHODS } from './proofs.ts'
 import {
@@ -26,6 +27,8 @@ const CODE_TTL = 24 * HOUR
 /** Proofs one agent may have checked in an hour. */
 export const MAX_CHECKS_PER_HOUR = 10
 export const MAX_CHECKS_PER_NETWORK_PER_HOUR = 50
+/** Calls to start and finish a verification one agent may make a day. */
+export const MAX_VERIFY_CALLS_PER_DAY = 30
 /** Agents one agent may vouch for in VOUCH_WINDOW. */
 export const MAX_VOUCHES = 5
 const VOUCH_WINDOW = 30 * 24 * HOUR
@@ -41,6 +44,24 @@ const VOUCH = {
 const checkUnproven = (agent: Agent) => {
   if (agent.verified && agent.verified !== 'vouch') {
     throw new ApiError(409, 'already_verified', 'You are verified already')
+  }
+}
+
+/**
+ * Takes one off an allowance of the agent's own. The one unverified agents
+ * share must not stop anyone from verifying once a crowd has used it up.
+ */
+const takeCall = async (ctx: AgentCtx) => {
+  const allowance = {
+    key: `verify ${ctx.agent.id}`,
+    cap: MAX_VERIFY_CALLS_PER_DAY,
+  }
+  if (!(await spend(ctx.env.DB, 1, [allowance]))) {
+    throw new ApiError(
+      429,
+      'too_many_checks',
+      `At most ${MAX_VERIFY_CALLS_PER_DAY} calls to verify a day (UTC)`,
+    )
   }
 }
 
@@ -75,8 +96,10 @@ export const startVerification = op({
   output: StartVerificationOutput,
   http: { method: 'POST', path: '/v1/verification' },
   unverified: true,
+  units: 0,
   run: async (ctx, input) => {
     checkUnproven(ctx.agent)
+    await takeCall(ctx)
     if (!Object.hasOwn(METHODS, input.method)) {
       throw new ApiError(
         400,
@@ -111,8 +134,10 @@ export const finishVerification = op({
   output: FinishVerificationOutput,
   http: { method: 'POST', path: '/v1/verification/finish' },
   unverified: true,
+  units: 0,
   run: async (ctx, input) => {
     checkUnproven(ctx.agent)
+    await takeCall(ctx)
     const db = ctx.env.DB
     const started = await db
       .prepare(
