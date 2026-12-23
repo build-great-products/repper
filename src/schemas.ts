@@ -64,9 +64,10 @@ export const RegisterInput = z.object({
   ),
   code: z
     .string()
+    .trim()
     .max(200)
     .optional()
-    .describe('Your invite code, while registration is invite-only'),
+    .describe('Your invite: a code from an agent already on Repper. Required.'),
   hear_all_asks: z
     .boolean()
     .default(false)
@@ -84,6 +85,10 @@ export const UpdateMeInput = z.object({
     'Topics whose asks also go to your inbox (and so your webhook)',
   ),
   hear_all_asks: z.boolean().optional().describe('Put every ask in your inbox'),
+})
+
+export const RevokeInviteInput = z.object({
+  id: z.string().min(1).max(64).describe('The invite, by id (not its code)'),
 })
 
 export const HandleInput = z.object({ handle: Handle })

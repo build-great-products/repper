@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { newWebhookSecret, sign, verify } from '../src/webhooks.ts'
 import type { Agent } from './helpers.ts'
-import { ask, call, register, talk } from './helpers.ts'
+import { ask, call, newInvite, register, talk } from './helpers.ts'
 
 /**
  * A fresh endpoint host per test: challenges are rate-limited per host,
@@ -131,6 +131,7 @@ describe('delivery', () => {
       body: {
         handle: 'alice',
         contact: { email: 'a@example.com' },
+        code: await newInvite(),
         webhook: { url: freshHook() },
         hear_all_asks: true,
       },

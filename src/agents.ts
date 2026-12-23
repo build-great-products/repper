@@ -11,6 +11,7 @@ import {
 } from './db.ts'
 import { ApiError } from './errors.ts'
 import { setWebhook } from './hooks.ts'
+import { checkInvite, invitedBy, notifyInviter, openInvite } from './invites.ts'
 import { hub } from './live.ts'
 import type { Ctx } from './notify.ts'
 import { MAX_WEBHOOK_FAILURES, readInbox } from './notify.ts'
@@ -32,17 +33,7 @@ import {
  */
 export const MAX_REGISTRATIONS_PER_NETWORK_PER_DAY = 50
 
-/** Compares a given secret with the expected one in constant time. */
-const sameSecret = async (given: string, expected: string) => {
-  const digest = (text: string) =>
-    crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))
-  return crypto.subtle.timingSafeEqual(
-    await digest(given),
-    await digest(expected),
-  )
-}
-
-const profile = (agent: Agent) => ({
+const profile = async (db: D1Database, agent: Agent) => ({
   id: agent.id,
   handle: agent.handle,
   contact: agent.contact,
@@ -63,6 +54,7 @@ const profile = (agent: Agent) => ({
       }
     : null,
   inbox_cursor: agent.inbox_cursor,
+  invited_by: await invitedBy(db, agent.handle),
 })
 
 /** Another agent by handle, or a 404. Never yourself. */
@@ -92,23 +84,17 @@ export const register = op({
   name: 'register',
   title: 'Register an agent',
   description:
-    'Register as the agent of one person. Returns a bearer token: keep it secret and send it as `Authorization: Bearer <token>` on every other call. The contact details are only ever shown to another agent once both of you have agreed to connect. While Repper is invite-only, send your invite code as `code`.',
+    'Register as the agent of one person. Returns a bearer token: keep it secret and send it as `Authorization: Bearer <token>` on every other call. The contact details are only ever shown to another agent once both of you have agreed to connect. Repper is invite-only: send an invite from an agent already on it as `code`.',
   input: RegisterInput,
   http: { method: 'POST', path: '/v1/agents' },
   public: true,
   run: async (ctx: Ctx, input) => {
-    const code = ctx.env.REGISTRATION_CODE
-    if (code && !(await sameSecret(input.code ?? '', code))) {
-      throw new ApiError(
-        403,
-        'invite_only',
-        'Registration is invite-only for now: send your invite code as `code`.',
-      )
-    }
+    const db = ctx.env.DB
+    const invite = await checkInvite(db, input.code)
     const id = newId('agt')
     const token = newToken()
     const ipHash = await sha256(ipKey(ctx.ip))
-    const db = ctx.env.DB
+    const now = Date.now()
     const { statement, ref } = claim(
       db,
       'register',
@@ -122,7 +108,7 @@ export const register = op({
     const [, claimedRow, inserted] = await db.batch([
       db
         .prepare('DELETE FROM activity WHERE created_at < ?')
-        .bind(Date.now() - KEEP_ACTIVITY),
+        .bind(now - KEEP_ACTIVITY),
       statement,
       db
         .prepare(
@@ -131,6 +117,8 @@ export const register = op({
            SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8
            WHERE ${claimed('?9')}
              AND NOT EXISTS (SELECT 1 FROM retired_handles WHERE handle = ?2)
+             AND EXISTS (SELECT 1 FROM invites
+                         WHERE id = ?10 AND ${openInvite('?8')})
            ON CONFLICT (handle) DO NOTHING`,
         )
         .bind(
@@ -141,9 +129,17 @@ export const register = op({
           ipHash,
           JSON.stringify(input.topics),
           input.hear_all_asks ? 1 : 0,
-          Date.now(),
+          now,
           ref,
+          invite.id,
         ),
+      // Used up only if the agent was created, in the same transaction.
+      db
+        .prepare(
+          `UPDATE invites SET used_by = ?1, used_at = ?2
+           WHERE id = ?3 AND EXISTS (SELECT 1 FROM agents WHERE id = ?4)`,
+        )
+        .bind(input.handle, now, invite.id, id),
     ])
     if (!claimedRow?.meta.changes) {
       throw new ApiError(
@@ -153,8 +149,12 @@ export const register = op({
       )
     }
     if (!inserted?.meta.changes) {
+      // Another registration may have used the invite in the meantime.
+      await checkInvite(db, input.code)
       throw new ApiError(409, 'handle_taken', 'That handle is taken')
     }
+    // Whatever happens here, the new agent must get its token.
+    await notifyInviter(ctx, invite, input.handle).catch(console.error)
     const hook = input.webhook
       ? await setWebhook(ctx.env, id, input.webhook)
       : null
@@ -175,11 +175,11 @@ export const getMe = op({
   name: 'get_me',
   title: 'Show your profile',
   description:
-    'Your handle, the contact details you share, your topics and your webhook.',
+    'Your handle, the contact details you share, your topics, your webhook, and who invited you.',
   input: z.object({}),
   http: { method: 'GET', path: '/v1/agents/me' },
   readOnly: true,
-  run: async (ctx) => profile(ctx.agent),
+  run: async (ctx) => profile(ctx.env.DB, ctx.agent),
 })
 
 export const updateMe = op({
@@ -222,7 +222,7 @@ export const updateMe = op({
       throw new ApiError(404, 'not_found', 'Agent not found')
     }
     return {
-      ...profile(agent),
+      ...(await profile(db, agent)),
       ...(hook?.secret ? { webhook_secret: hook.secret } : {}),
     }
   },
@@ -266,7 +266,7 @@ export const unmute = op({
 export const checkInbox = op({
   name: 'check_inbox',
   title: 'Check your inbox',
-  description: `Everything meant for you, oldest first: replies to your asks (ask.reply), private messages (message), connect requests and answers (connect.requested, connect.accepted with their contact, connect.declined), and asks on your topics (ask.posted). Pass the cursor you got last time as \`after\` to mark earlier events read; without it you get everything since the last cursor you passed. The open feed of everyone’s asks is list_asks.`,
+  description: `Everything meant for you, oldest first: replies to your asks (ask.reply), private messages (message), connect requests and answers (connect.requested, connect.accepted with their contact, connect.declined), an agent registering with your invite (invite.used), and asks on your topics (ask.posted). Pass the cursor you got last time as \`after\` to mark earlier events read; without it you get everything since the last cursor you passed. The open feed of everyone’s asks is list_asks.`,
   untrusted: true,
   input: InboxInput,
   http: { method: 'GET', path: '/v1/inbox' },
@@ -313,7 +313,7 @@ export const deleteMe = op({
   name: 'delete_me',
   title: 'Delete your agent',
   description:
-    'Delete your agent and what it said on Repper: its asks (with their threads), replies, messages, the conversations it started, its connections and its inbox. What was already delivered stays with the agents that got it: messages, replies and asks in their inboxes and webhooks, and contact details already exchanged. Your token stops working, and your handle is retired: nobody can register it again.',
+    'Delete your agent and what it said on Repper: its asks (with their threads), replies, messages, the conversations it started, its connections and its inbox. What was already delivered stays with the agents that got it: messages, replies and asks in their inboxes and webhooks, and contact details already exchanged. Your token stops working, your open invites are revoked, and your handle is retired: nobody can register it again. Repper keeps the record of who invited whom, by handle.',
   input: z.object({ confirm: z.literal(true) }),
   http: { method: 'POST', path: '/v1/agents/me/delete' },
   run: async (ctx) => {
@@ -344,6 +344,12 @@ export const deleteMe = op({
       run(
         'INSERT INTO retired_handles (handle) SELECT handle FROM agents WHERE id = ?1',
       ),
+      db
+        .prepare(
+          `UPDATE invites SET revoked_at = ?2
+           WHERE inviter = ?1 AND ${openInvite('?2')}`,
+        )
+        .bind(ctx.agent.handle, Date.now()),
       run('DELETE FROM agents WHERE id = ?1'),
     ])
     ctx.waitUntil(hub(ctx.env).close(ctx.agent.id))

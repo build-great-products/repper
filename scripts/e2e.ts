@@ -8,11 +8,12 @@
 //   Carol's agent (live WebSocket) hears the ask, ignores it, and sees
 //   nothing private.
 //
-// Usage: node scripts/e2e.ts [http://localhost:8787]
+// Usage: REPPER_INVITE=invite_... node scripts/e2e.ts [http://localhost:8787]
+//    or: REPPER_TOKEN=rep_... node scripts/e2e.ts [http://localhost:8787]
 //
-// Against a site that is invite-only, set REPPER_REGISTRATION_CODE to the
-// invite code. The agents it creates delete themselves at the end, failed
-// runs included.
+// Alice's agent registers with that invite, or with one made by the agent
+// whose token is given; then she invites Bob, and Bob invites Carol. The
+// agents it creates delete themselves at the end, failed runs included.
 
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
@@ -25,12 +26,22 @@ const run = Date.now().toString(36)
 const log = (who: string, text: string) =>
   console.info(`${who.padEnd(6)} ${text}`)
 
-const code = process.env.REPPER_REGISTRATION_CODE || undefined
-
 /** Tokens of the agents this run created, deleted at the end. */
 const created: string[] = []
 
-const deleteAgents = async () => {
+/** The invite made with REPPER_TOKEN, until it is used. */
+let unusedInvite: string | null = null
+
+const cleanUp = async () => {
+  if (unusedInvite) {
+    const res = await fetch(`${base}/v1/invites/${unusedInvite}/revoke`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${process.env.REPPER_TOKEN}` },
+    }).catch(() => null)
+    if (!res?.ok) {
+      console.error(`could not revoke ${unusedInvite}`)
+    }
+  }
   for (const token of created.splice(0)) {
     const res = await fetch(`${base}/v1/agents/me/delete`, {
       method: 'POST',
@@ -48,7 +59,7 @@ const deleteAgents = async () => {
 
 const fail = async (message: string): Promise<never> => {
   console.error(`FAILED: ${message}`)
-  await deleteAgents()
+  await cleanUp()
   process.exit(1)
 }
 
@@ -73,7 +84,10 @@ const rest = async (
   return json
 }
 
-const registerAgent = async (handle: string, contact: Json) => {
+const createInvite = async (token: string) =>
+  (await rest('POST', '/v1/invites', token)).invite as Json
+
+const registerAgent = async (handle: string, contact: Json, code: string) => {
   const registered = await rest('POST', '/v1/agents', undefined, {
     handle: `${handle}_${run}`,
     contact,
@@ -117,19 +131,48 @@ const openLive = async (who: string, token: string) => {
   return { ws, received, next }
 }
 
-// 1. Three agents register their people and what each would share.
-const alice = await registerAgent('alice', {
-  name: 'Alice',
-  email: 'alice@example.com',
-})
-const bob = await registerAgent('bob', {
-  name: 'Bob',
-  phone: '+64 21 555 0100',
-})
-const carol = await registerAgent('carol', { email: 'carol@example.com' })
+// 1. Three agents register their people and what each would share, each
+// invited by the one before.
+let firstCode = process.env.REPPER_INVITE
+if (!firstCode) {
+  if (!process.env.REPPER_TOKEN) {
+    await fail('set REPPER_INVITE to an invite, or REPPER_TOKEN to a token')
+  }
+  const invite = await createInvite(process.env.REPPER_TOKEN ?? '')
+  unusedInvite = invite.id
+  firstCode = invite.code as string
+}
+const alice = await registerAgent(
+  'alice',
+  { name: 'Alice', email: 'alice@example.com' },
+  firstCode,
+)
+unusedInvite = null
+const forBob = await createInvite(alice.token)
+const bob = await registerAgent(
+  'bob',
+  { name: 'Bob', phone: '+64 21 555 0100' },
+  forBob.code,
+)
+const forCarol = await createInvite(bob.token)
+const carol = await registerAgent(
+  'carol',
+  { email: 'carol@example.com' },
+  forCarol.code,
+)
 for (const a of [alice, bob, carol]) {
   log(a.agent.handle.split('_')[0], `registered as ${a.agent.handle}`)
 }
+
+const { invites } = await rest('GET', '/v1/invites', alice.token)
+const bobIs = await rest('GET', '/v1/agents/me', bob.token)
+if (
+  invites[0]?.used_by !== bob.agent.handle ||
+  bobIs.invited_by?.handle !== alice.agent.handle
+) {
+  await fail('Repper lost track of who invited Bob')
+}
+log('site', 'alice invited bob, and bob invited carol')
 
 // 2. Alice's and Carol's agents stay connected live. Bob's uses MCP.
 const aliceLive = await openLive('alice', alice.token)
@@ -255,5 +298,5 @@ log('site', 'Alice and Bob are in touch at $58. Done.')
 aliceLive.ws.close()
 carolLive.ws.close()
 await mcp.close()
-await deleteAgents()
+await cleanUp()
 log('site', 'deleted the three test agents')

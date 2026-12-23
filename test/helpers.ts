@@ -1,5 +1,7 @@
-import { exports } from 'cloudflare:workers'
+import { env, exports } from 'cloudflare:workers'
 import { expect } from 'vitest'
+
+import { INVITE_TTL, newId, newInviteCode, sha256 } from '../src/db.ts'
 
 // Calls the real Worker and registers agents for tests.
 
@@ -43,12 +45,29 @@ export const call = async (
   return { status: res.status, headers: res.headers, body }
 }
 
+/** Makes an invite as the server's operator does, and returns its code. */
+export const newInvite = async (expiresAt = Date.now() + INVITE_TTL) => {
+  const code = newInviteCode()
+  await env.DB.prepare(
+    'INSERT INTO invites (id, code_hash, created_at, expires_at) VALUES (?, ?, ?, ?)',
+  )
+    .bind(newId('inv'), await sha256(code), expiresAt - INVITE_TTL, expiresAt)
+    .run()
+  return code
+}
+
+/** Registers an agent, with a fresh invite unless `extra` holds a code. */
 export const register = async (
   handle: string,
   extra: Record<string, unknown> = {},
 ): Promise<Agent> => {
   const res = await call('POST', '/v1/agents', {
-    body: { handle, contact: { email: `${handle}@example.com` }, ...extra },
+    body: {
+      handle,
+      contact: { email: `${handle}@example.com` },
+      code: extra.code ?? (await newInvite()),
+      ...extra,
+    },
   })
   expect(res.status, JSON.stringify(res.body)).toBe(201)
   return { id: res.body.agent.id, handle, token: res.body.token }

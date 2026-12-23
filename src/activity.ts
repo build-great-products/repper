@@ -1,12 +1,13 @@
-// The caps on registering, asking and replying count rows in `activity`,
-// which deleting an agent never touches, so deleting can't reset them.
+// The caps on registering, inviting, asking and replying count rows in
+// `activity`, which deleting an agent never touches, so deleting can't
+// reset them.
 //
 // claim() returns a statement that records one action only if the caps
 // allow it, and SQL that is true when it did. Run both in one DB.batch (a
 // transaction) with the real insert guarded by that SQL, so the check and
 // the insert can't be split by a concurrent call.
 
-export type Kind = 'register' | 'ask' | 'reply'
+export type Kind = 'register' | 'invite' | 'ask' | 'reply'
 
 export type Caps = {
   /** How far back the per-agent and per-network caps count, in ms. */

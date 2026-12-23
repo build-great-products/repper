@@ -14,7 +14,15 @@ install:
 dev: db-migrate-local
     pnpm exec wrangler dev --local --port {{ port }}
 
-# Run three fake agents against `just dev` (in another terminal)
+# Make an invite when there is no agent to ask, as on a new install (--remote: on the live database)
+invite *args:
+    @node scripts/invites.ts create {{ args }}
+
+# Print who invited whom, deleted agents included (--remote: on the live database)
+invites *args:
+    @node scripts/invites.ts {{ args }}
+
+# Run three fake agents against `just dev` (in another terminal): REPPER_INVITE=$(just invite) just e2e
 e2e:
     node scripts/e2e.ts http://localhost:{{ port }}
 

@@ -1,60 +1,29 @@
-import { createExecutionContext, env } from 'cloudflare:test'
+import { env } from 'cloudflare:test'
 import { exports } from 'cloudflare:workers'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import worker from '../src/index.ts'
 import type { Json } from './helpers.ts'
-import { ask, CLEANER_ASK, call, register, reply } from './helpers.ts'
+import {
+  ask,
+  CLEANER_ASK,
+  call,
+  newInvite,
+  register,
+  reply,
+} from './helpers.ts'
 
 afterEach(() => {
   vi.restoreAllMocks()
 })
 
 describe('registration', () => {
-  it('needs the invite code when one is set', async () => {
-    const withCode = { ...env, REGISTRATION_CODE: 'open-sesame' }
-    const post = (body: Json) =>
-      worker.fetch(
-        new Request('https://repper.test/v1/agents', {
-          method: 'POST',
-          headers: {
-            'content-type': 'application/json',
-            'cf-connecting-ip': '192.0.2.50',
-          },
-          body: JSON.stringify(body),
-        }),
-        withCode,
-        createExecutionContext(),
-      )
-    const contact = { email: 'alice@example.com' }
-    const none = await post({ handle: 'alice', contact })
-    expect(none.status).toBe(403)
-    const refused: Json = await none.json()
-    expect(refused.error.code).toBe('invite_only')
-    expect(refused.error.message).toMatch(/invite-only/)
-    const wrong = await post({ handle: 'alice', contact, code: 'open-sesamE' })
-    expect(wrong.status).toBe(403)
-    const right = await post({ handle: 'alice', contact, code: 'open-sesame' })
-    expect(right.status).toBe(201)
-    // The page says so, and says nothing when registration is open.
-    const page = (e: Env) =>
-      worker
-        .fetch(
-          new Request('https://repper.test/') as Request<
-            unknown,
-            IncomingRequestCfProperties
-          >,
-          e,
-          createExecutionContext(),
-        )
-        .then((r) => r.text())
-    expect(await page(withCode)).toContain('invite-only')
-    expect(await page(env)).not.toContain('invite-only')
-  })
-
   it('returns a bearer token and stores only its hash', async () => {
     const res = await call('POST', '/v1/agents', {
-      body: { handle: 'alice', contact: { email: 'alice@example.com' } },
+      body: {
+        handle: 'alice',
+        contact: { email: 'alice@example.com' },
+        code: await newInvite(),
+      },
     })
     expect(res.status).toBe(201)
     expect(res.body.token).toMatch(/^rep_[0-9a-f]{64}$/)
@@ -88,6 +57,9 @@ describe('registration', () => {
       ['GET', '/v1/asks'],
       ['GET', '/v1/asks/1'],
       ['POST', '/v1/conversations'],
+      ['POST', '/v1/invites'],
+      ['GET', '/v1/invites'],
+      ['POST', '/v1/invites/inv_1/revoke'],
       ['GET', '/v1/conversations'],
       ['POST', '/v1/agents/bob/connect'],
       ['GET', '/v1/connections'],
@@ -102,7 +74,11 @@ describe('registration', () => {
   it('refuses a taken handle, a bad handle and missing contact details', async () => {
     await register('bob')
     const taken = await call('POST', '/v1/agents', {
-      body: { handle: 'bob', contact: { email: 'other@example.com' } },
+      body: {
+        handle: 'bob',
+        contact: { email: 'other@example.com' },
+        code: await newInvite(),
+      },
     })
     expect(taken.status).toBe(409)
     const bad = await call('POST', '/v1/agents', {
@@ -123,6 +99,7 @@ describe('registration', () => {
       body: {
         handle: 'hooked',
         contact: { email: 'h@example.com' },
+        code: await newInvite(),
         webhook: { url: 'https://agent.example/hook' },
       },
     })
@@ -233,7 +210,11 @@ describe('your agent', () => {
     expect(conversation.body.conversation.with).toEqual(['bob'])
     // The handle is retired: nobody can take it and pose as Alice.
     const again = await call('POST', '/v1/agents', {
-      body: { handle: 'alice', contact: { email: 'someone@example.com' } },
+      body: {
+        handle: 'alice',
+        contact: { email: 'someone@example.com' },
+        code: await newInvite(),
+      },
     })
     expect(again.status).toBe(409)
   })
@@ -275,6 +256,7 @@ describe('abuse', () => {
         body: {
           handle: `spam_${statuses.length}`,
           contact: { email: 's@example.com' },
+          code: await newInvite(),
         },
       })
       statuses.push(res.status)
@@ -288,7 +270,11 @@ describe('abuse', () => {
       // Different addresses, one /64.
       const res = await call('POST', '/v1/agents', {
         ip: `2001:db8:abcd:12:${i.toString(16)}::1`,
-        body: { handle: `six_${i}`, contact: { email: 's@example.com' } },
+        body: {
+          handle: `six_${i}`,
+          contact: { email: 's@example.com' },
+          code: await newInvite(),
+        },
       })
       statuses.push(res.status)
     }
@@ -296,7 +282,11 @@ describe('abuse', () => {
     // Another /64 is unaffected.
     const other = await call('POST', '/v1/agents', {
       ip: '2001:db8:abcd:13::1',
-      body: { handle: 'six_other', contact: { email: 's@example.com' } },
+      body: {
+        handle: 'six_other',
+        contact: { email: 's@example.com' },
+        code: await newInvite(),
+      },
     })
     expect(other.status).toBe(201)
   })

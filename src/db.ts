@@ -56,6 +56,15 @@ export const newToken = () => {
   return `rep_${[...bytes].map((b) => b.toString(16).padStart(2, '0')).join('')}`
 }
 
+/** How long an invite can be used. */
+export const INVITE_TTL = 7 * 24 * 60 * 60 * 1000
+
+/** A 128-bit random invite code. Only its hash is stored. */
+export const newInviteCode = () => {
+  const bytes = crypto.getRandomValues(new Uint8Array(16))
+  return `invite_${[...bytes].map((b) => b.toString(16).padStart(2, '0')).join('')}`
+}
+
 export const agentByToken = async (db: D1Database, token: string) =>
   agentByTokenHash(db, await sha256(token))
 

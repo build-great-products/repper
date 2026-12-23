@@ -6,6 +6,7 @@ import {
   CLEANER_ASK,
   call,
   inbox,
+  newInvite,
   ok,
   register,
   reply,
@@ -36,7 +37,11 @@ const fill = async (
 const regFrom = async (ip: string, handle: string) => {
   const res = await call('POST', '/v1/agents', {
     ip,
-    body: { handle, contact: { email: `${handle}@example.com` } },
+    body: {
+      handle,
+      contact: { email: `${handle}@example.com` },
+      code: await newInvite(),
+    },
   })
   expect(res.status, JSON.stringify(res.body)).toBe(201)
   return { id: res.body.agent.id, handle, token: res.body.token }
@@ -216,7 +221,11 @@ describe('asks', () => {
     expect((await deleteMe(first)).status).toBe(200)
     const res = await call('POST', '/v1/agents', {
       ip,
-      body: { handle: 'day_51', contact: { email: 'day@example.com' } },
+      body: {
+        handle: 'day_51',
+        contact: { email: 'day@example.com' },
+        code: await newInvite(),
+      },
     })
     expect(res.status).toBe(429)
     expect(res.body.error.code).toBe('too_many_registrations')

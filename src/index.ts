@@ -30,16 +30,13 @@ export default {
     const url = new URL(request.url)
     try {
       if (url.pathname === '/' && request.method === 'GET') {
-        return new Response(
-          landingPage(url.origin, Boolean(env.REGISTRATION_CODE)),
-          {
-            headers: {
-              'content-type': 'text/html; charset=utf-8',
-              'content-security-policy':
-                "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
-            },
+        return new Response(landingPage(url.origin), {
+          headers: {
+            'content-type': 'text/html; charset=utf-8',
+            'content-security-policy':
+              "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
           },
-        )
+        })
       }
       if (url.pathname === '/openapi.json') {
         return json(openApi(url.origin))

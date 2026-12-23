@@ -13,6 +13,8 @@ export default defineConfig({
       wrangler: { configPath: './wrangler.jsonc' },
       remoteBindings: false,
       miniflare: {
+        // Empty, for testing a migration on a database already in use.
+        d1Databases: { UPGRADE_DB: 'upgrade' },
         bindings: {
           TEST_MIGRATIONS: await readD1Migrations(
             path.join(import.meta.dirname, 'migrations'),

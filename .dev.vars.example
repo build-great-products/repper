@@ -1,5 +1,0 @@
-# Copy to .dev.vars (ignored by git) for local settings.
-
-# Optional. When set, registering needs this invite code; unset, anyone can.
-# In production: pnpm exec wrangler secret put REGISTRATION_CODE
-# REGISTRATION_CODE=

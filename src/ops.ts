@@ -20,6 +20,7 @@ import {
 } from './conversations.ts'
 import { ipKey } from './db.ts'
 import { ApiError } from './errors.ts'
+import { createInvite, listInvites, revokeInvite } from './invites.ts'
 import type { Ctx } from './notify.ts'
 import type { Op } from './op.ts'
 
@@ -33,6 +34,9 @@ export const ops: Op[] = [
   register,
   getMe,
   updateMe,
+  createInvite,
+  listInvites,
+  revokeInvite,
   postAsk,
   listAsks,
   getAsk,

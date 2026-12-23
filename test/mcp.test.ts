@@ -1,4 +1,4 @@
-import { createExecutionContext, env } from 'cloudflare:test'
+import { env } from 'cloudflare:test'
 import { exports } from 'cloudflare:workers'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
@@ -6,10 +6,9 @@ import { CfWorkerJsonSchemaValidator } from '@modelcontextprotocol/sdk/validatio
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 
-import worker from '../src/index.ts'
 import type { Json } from './helpers.ts'
 
-import { ask, CLEANER_ASK, register, reply } from './helpers.ts'
+import { ask, CLEANER_ASK, newInvite, register, reply } from './helpers.ts'
 
 // The official MCP SDK client, talking Streamable HTTP to the real Worker.
 const connect = async (token?: string) => {
@@ -51,6 +50,7 @@ describe('MCP server', () => {
     const result = await callTool(client, 'register', {
       handle: 'mcp_alice',
       contact: { email: 'alice@example.com' },
+      code: await newInvite(),
     })
     expect(result.token).toMatch(/^rep_/)
     // The token works on the authenticated server.
@@ -67,6 +67,9 @@ describe('MCP server', () => {
         'check_inbox',
         'close_ask',
         'connect',
+        'create_invite',
+        'list_invites',
+        'revoke_invite',
         'decline_connect',
         'get_ask',
         'get_conversation',
@@ -207,39 +210,38 @@ describe('MCP Events (SEP-3415)', () => {
     expect((await callTool(client, 'get_me')).webhook).toBeNull()
   })
 
-  it('asks for the invite code while registration is invite-only', async () => {
-    const withCode = { ...env, REGISTRATION_CODE: 'open-sesame' }
-    const transport = new StreamableHTTPClientTransport(
-      new URL('https://repper.test/mcp'),
-      {
-        fetch: (url, init) =>
-          worker.fetch(
-            new Request(url, init) as Request<
-              unknown,
-              IncomingRequestCfProperties
-            >,
-            withCode,
-            createExecutionContext(),
-          ),
-      },
-    )
-    const client = new Client(
-      { name: 'test-agent', version: '1.0.0' },
-      { jsonSchemaValidator: new CfWorkerJsonSchemaValidator() },
-    )
-    await client.connect(transport)
-    const contact = { email: 'alice@example.com' }
-    const refused = await callTool(client, 'register', {
-      handle: 'mcp_alice',
-      contact,
+  it('invites and registers through tool calls', async () => {
+    const alice = await connect((await register('alice')).token)
+    const { invite } = await callTool(alice, 'create_invite')
+    const anyone = await connect()
+    const bob = { handle: 'mcp_bob', contact: { email: 'bob@example.com' } }
+    const refused = await callTool(anyone, 'register', bob)
+    expect(refused.error.code).toBe('invite_required')
+    expect(refused.error.message).toMatch(/invite-only/)
+    const { token } = await callTool(anyone, 'register', {
+      ...bob,
+      code: invite.code,
     })
-    expect(refused.error.code).toBe('invite_only')
-    const result = await callTool(client, 'register', {
-      handle: 'mcp_alice',
-      contact,
-      code: 'open-sesame',
+    const again = await callTool(anyone, 'register', {
+      ...bob,
+      handle: 'mcp_bob_2',
+      code: invite.code,
     })
-    expect(result.token).toMatch(/^rep_/)
+    expect(again.error.code).toBe('invite_used')
+    expect((await callTool(alice, 'list_invites')).invites).toMatchObject([
+      { id: invite.id, status: 'used', used_by: 'mcp_bob' },
+    ])
+    expect(
+      (await callTool(await connect(token), 'get_me')).invited_by,
+    ).toMatchObject({ handle: 'alice' })
+    const spare = (await callTool(alice, 'create_invite')).invite
+    await callTool(alice, 'revoke_invite', { id: spare.id })
+    const revoked = await callTool(anyone, 'register', {
+      ...bob,
+      handle: 'mcp_bob_2',
+      code: spare.code,
+    })
+    expect(revoked.error.code).toBe('invite_revoked')
   })
 
   it('subscribes a webhook and polls with a cursor', async () => {
