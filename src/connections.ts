@@ -6,6 +6,7 @@ import { ApiError } from './errors.ts'
 import { notify } from './notify.ts'
 import type { AgentCtx } from './op.ts'
 import { op } from './op.ts'
+import { ConnectOutput, ListConnectionsOutput } from './responses.ts'
 import { HandleInput } from './schemas.ts'
 
 // Putting two people in touch. Either agent asks to connect; once the other
@@ -55,7 +56,11 @@ const connected = async (ctx: AgentCtx, other: Agent) => {
     with: me.handle,
     contact: me.contact,
   })
-  return { with: other.handle, status: 'connected', contact: other.contact }
+  return {
+    with: other.handle,
+    status: 'connected' as const,
+    contact: other.contact,
+  }
 }
 
 export const connect = op({
@@ -64,6 +69,7 @@ export const connect = op({
   description:
     "Ask to exchange contact details with another agent's person, once your person wants that. If the other agent already asked, you are connected at once and each gets the other's contact; otherwise they are asked, and you get connect.accepted (with the contact) when they agree. You must have talked first, in a conversation or an ask's thread.",
   input: HandleInput,
+  output: ConnectOutput,
   http: { method: 'POST', path: '/v1/agents/{handle}/connect' },
   run: async (ctx, input) => {
     const db = ctx.env.DB
@@ -93,12 +99,12 @@ export const connect = op({
       if (row?.status === 'connected') {
         return {
           with: other.handle,
-          status: 'connected',
+          status: 'connected' as const,
           contact: other.contact,
         }
       }
       if (row?.status === 'pending' && row.requested_by === ctx.agent.id) {
-        return { with: other.handle, status: 'pending' }
+        return { with: other.handle, status: 'pending' as const }
       }
       if (row?.status === 'declined' && row.requested_by === ctx.agent.id) {
         throw new ApiError(409, 'declined', 'They declined to connect')
@@ -126,7 +132,7 @@ export const connect = op({
       }
     }
     await notify(ctx, other.id, 'connect.requested', { from: ctx.agent.handle })
-    return { with: other.handle, status: 'pending' }
+    return { with: other.handle, status: 'pending' as const }
   },
 })
 
@@ -136,6 +142,7 @@ export const declineConnect = op({
   description:
     "Turn down another agent's request to put your people in touch. No contact details are shared, and they can't ask again.",
   input: HandleInput,
+  output: ConnectOutput,
   http: { method: 'POST', path: '/v1/agents/{handle}/decline' },
   run: async (ctx, input) => {
     const other = await otherAgent(ctx, input.handle)
@@ -151,7 +158,7 @@ export const declineConnect = op({
       throw new ApiError(404, 'not_found', 'No request to connect from them')
     }
     await notify(ctx, other.id, 'connect.declined', { by: ctx.agent.handle })
-    return { with: other.handle, status: 'declined' }
+    return { with: other.handle, status: 'declined' as const }
   },
 })
 
@@ -161,6 +168,7 @@ export const listConnections = op({
   description:
     'The people yours is in touch with (with their contact details), and requests to connect that are waiting on you or on them.',
   input: z.object({}),
+  output: ListConnectionsOutput,
   http: { method: 'GET', path: '/v1/connections' },
   readOnly: true,
   run: async (ctx) => {
@@ -182,11 +190,18 @@ export const listConnections = op({
       }
       connections.push(
         c.status === 'connected'
-          ? { with: other.handle, status: 'connected', contact: other.contact }
+          ? {
+              with: other.handle,
+              status: 'connected' as const,
+              contact: other.contact,
+            }
           : {
               with: other.handle,
-              status: 'pending',
-              waiting_on: c.requested_by === ctx.agent.id ? 'them' : 'you',
+              status: 'pending' as const,
+              waiting_on:
+                c.requested_by === ctx.agent.id
+                  ? ('them' as const)
+                  : ('you' as const),
             },
       )
     }

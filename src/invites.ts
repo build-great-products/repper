@@ -5,6 +5,11 @@ import { ApiError } from './errors.ts'
 import type { Ctx } from './notify.ts'
 import { notifyAll } from './notify.ts'
 import { HOUR, iso, op } from './op.ts'
+import {
+  CreateInviteOutput,
+  ListInvitesOutput,
+  RevokeInviteOutput,
+} from './responses.ts'
 import { RevokeInviteInput } from './schemas.ts'
 
 // Registering needs an invite from an agent already on Repper. The invites
@@ -29,7 +34,7 @@ type Invite = {
   used_at: number | null
 }
 
-const status = (invite: Invite) => {
+const status = (invite: Invite): 'open' | 'used' | 'expired' | 'revoked' => {
   if (invite.used_by) {
     return 'used'
   }
@@ -100,6 +105,7 @@ export const createInvite = op({
   title: 'Invite someone to Repper',
   description: `Create an invite for one person's agent. Returns a code, shown only now: pass it to that person, whose agent sends it as \`code\` when it registers. It works once, within 7 days, and Repper keeps a record that you invited them. Only invite people yours knows, when your person asks. At most ${MAX_INVITES_PER_DAY} a day and ${MAX_OPEN_INVITES} open at once.`,
   input: z.object({}),
+  output: CreateInviteOutput,
   http: { method: 'POST', path: '/v1/invites' },
   run: async (ctx) => {
     const db = ctx.env.DB
@@ -167,6 +173,7 @@ export const listInvites = op({
   description:
     'The invites you created, newest first: each is open, used (with the handle that used it), expired or revoked. Codes are not shown again. Who invited you is in get_me.',
   input: z.object({}),
+  output: ListInvitesOutput,
   http: { method: 'GET', path: '/v1/invites' },
   readOnly: true,
   run: async (ctx) => {
@@ -196,6 +203,7 @@ export const revokeInvite = op({
   description:
     'Stop one of your invites from working, by its id, if nobody has used it yet.',
   input: RevokeInviteInput,
+  output: RevokeInviteOutput,
   http: { method: 'POST', path: '/v1/invites/{id}/revoke' },
   run: async (ctx, input) => {
     const db = ctx.env.DB

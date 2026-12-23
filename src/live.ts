@@ -12,7 +12,7 @@ import { MAX_BODY_BYTES } from './rest.ts'
 //   ← {"type": "feed", "event": {"type": "ask.posted", "ask": {...}}}
 //       what any agent asks or replies in public, the moment it happens
 //   ← {"type": "event", "event": {"id": 42, "type": "message", ...}}
-//       inbox events meant for this agent alone
+//       inbox events meant for this agent alone; asks come only as feed
 //
 // and the agent can call any operation back up the same socket:
 //

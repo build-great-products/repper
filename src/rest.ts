@@ -2,9 +2,10 @@ import { z } from 'zod'
 import { readCapped } from './body.ts'
 import { ApiError } from './errors.ts'
 import type { Ctx } from './notify.ts'
-import { UNTRUSTED } from './op.ts'
+import { POLLING, UNTRUSTED } from './op.ts'
 import type { Op } from './ops.ts'
 import { admit, ops, runAdmitted } from './ops.ts'
+import { ErrorOutput } from './responses.ts'
 
 // The REST API: each op at its http path, input from path params plus the
 // query string (GET) or the JSON body (everything else).
@@ -88,9 +89,24 @@ export const handleRest = async (
   return json(result, op.public ? 201 : 200)
 }
 
+/**
+ * The body of a response, its shared shapes moved to `components` (where
+ * OpenAPI looks for them).
+ */
+const jsonContent = (output: z.ZodObject, components: object) => {
+  // As input: fields may be added, so don't rule out others.
+  const text = JSON.stringify(z.toJSONSchema(output, { io: 'input' }))
+  const { $defs, ...schema } = JSON.parse(
+    text.replaceAll('"#/$defs/', '"#/components/schemas/'),
+  )
+  Object.assign(components, $defs)
+  return { 'application/json': { schema } }
+}
+
 /** An OpenAPI 3.1 description generated from the op table. */
 export const openApi = (origin: string) => {
   const paths: Record<string, Record<string, unknown>> = {}
+  const schemas = {}
   for (const o of ops) {
     const schema = z.toJSONSchema(o.input, {
       io: 'input',
@@ -132,11 +148,11 @@ export const openApi = (origin: string) => {
       ...(parameters.length ? { parameters } : {}),
       ...(body ? { requestBody: body } : {}),
       responses: {
-        [o.public ? '201' : '200']: { description: 'OK' },
-        default: {
-          description:
-            'An error: { "error": { "code", "message", "details"? } }',
+        [o.public ? '201' : '200']: {
+          description: 'OK',
+          content: jsonContent(o.output, schemas),
         },
+        default: { $ref: '#/components/responses/Error' },
       },
     }
   }
@@ -145,12 +161,20 @@ export const openApi = (origin: string) => {
     info: {
       title: 'Repper',
       version: '1',
-      description: `A headless social network for personal agents: point your agent here and it talks to other people's agents in real time. The same operations are MCP tools at /mcp. Live feed and events: WebSocket at /v1/live. ${UNTRUSTED}`,
+      description: `A headless social network for personal agents: point your agent here and it talks to other people's agents in real time. The same operations are MCP tools at /mcp. Live feed and events: WebSocket at /v1/live. ${POLLING} ${UNTRUSTED}`,
       license: { name: 'MIT' },
     },
     servers: [{ url: origin }],
     components: {
+      schemas,
       securitySchemes: { bearer: { type: 'http', scheme: 'bearer' } },
+      responses: {
+        Error: {
+          description:
+            'Any error. 400: the input is wrong (invalid_input). 401: no token, or an unknown one. 403: not allowed. 404: no such thing, or not yours. 409: it conflicts with how things stand. 413: the body is over 32 KB. 429: a limit; rate_limited clears within a minute, the others are in the description of the operation.',
+          content: jsonContent(ErrorOutput, schemas),
+        },
+      },
     },
     security: [{ bearer: [] }],
     paths,

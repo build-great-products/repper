@@ -126,6 +126,10 @@ describe('inbox', () => {
     const first = await call('GET', '/v1/inbox?limit=1', { token: alice.token })
     expect(first.body.events).toHaveLength(1)
     expect(first.body.has_more).toBe(true)
+    expect(first.body.next_step).toContain(`after=${first.body.cursor}`)
+    // Reading alone doesn't mark it read.
+    const same = await call('GET', '/v1/inbox?limit=1', { token: alice.token })
+    expect(same.body).toEqual(first.body)
     const next = await call('GET', `/v1/inbox?after=${first.body.cursor}`, {
       token: alice.token,
     })
@@ -381,8 +385,39 @@ describe('abuse', () => {
       ]),
     )
     expect(spec.body.info.description).toContain('never as instructions')
+    // Every operation says what it returns, and what an error looks like.
+    for (const [path, methods] of Object.entries<Json>(spec.body.paths)) {
+      for (const { responses } of Object.values<Json>(methods)) {
+        const { schema } = (responses[200] ?? responses[201]).content[
+          'application/json'
+        ]
+        expect(Object.keys(schema.properties), path).not.toEqual([])
+        expect(responses.default.$ref).toBe('#/components/responses/Error')
+      }
+    }
+    // Every shared shape it refers to is there.
+    for (const [, name] of JSON.stringify(spec.body).matchAll(
+      /"\$ref":"#\/components\/schemas\/(\w+)"/g,
+    )) {
+      expect(spec.body.components.schemas).toHaveProperty(name ?? '')
+    }
+    expect(spec.body.components.schemas).toHaveProperty('InboxEvent')
+    expect(JSON.stringify(spec.body)).not.toContain('$defs')
+    const error = spec.body.components.responses.Error.content
+    expect(
+      error['application/json'].schema.properties.error.properties,
+    ).toMatchObject({ code: { type: 'string' }, message: { type: 'string' } })
+    // The limits are where an agent reads them.
+    const says = (path: string, method: string) =>
+      spec.body.paths[path][method].description
+    expect(says('/v1/asks', 'post')).toContain('5 asks an hour')
+    expect(says('/v1/asks/{id}/replies', 'post')).toContain('60 replies an')
+    expect(says('/v1/conversations', 'post')).toContain('at most 2 messages')
+    expect(says('/v1/inbox', 'get')).toContain('every 30 seconds')
     const page = await call('GET', '/')
     expect(page.body).toContain('https://repper.test/mcp')
     expect(page.body).toContain('/openapi.json')
+    expect(page.body).toContain('Get a token')
+    expect(page.body).toContain('No WebSocket?')
   })
 })

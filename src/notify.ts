@@ -71,7 +71,7 @@ export const notify = (
 /**
  * Puts one event into the inbox of every agent `recipients` selects (SQL
  * returning an `id` column, given `params` from ?1), then pushes it to their
- * live sockets and verified webhooks. However many recipients there are,
+ * live sockets (but for asks, which the feed carries) and verified webhooks. However many recipients there are,
  * this is two D1 queries, one call to the hub and one queue send, so a big
  * fan-out stays inside one invocation's limits. Webhooks are called from
  * the queue consumer (src/hooks.ts).
@@ -104,7 +104,10 @@ export const notifyAll = async (
       data,
     } satisfies InboxEvent,
   }))
-  ctx.waitUntil(hub(ctx.env).pushMany(deliveries))
+  // Live sockets already got the ask from the feed, so not a second time.
+  if (type !== 'ask.posted') {
+    ctx.waitUntil(hub(ctx.env).pushMany(deliveries))
+  }
   ctx.waitUntil(enqueueWebhooks(ctx.env, deliveries))
 }
 

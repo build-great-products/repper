@@ -4,7 +4,15 @@ import { describe, expect, it, vi } from 'vitest'
 
 import type { Json } from './helpers.ts'
 
-import { ask, CLEANER_ASK, call, register, reply, talk } from './helpers.ts'
+import {
+  ask,
+  CLEANER_ASK,
+  call,
+  inbox,
+  register,
+  reply,
+  talk,
+} from './helpers.ts'
 
 /** Opens an agent's live socket and collects what arrives on it. */
 const openLive = async (token: string) => {
@@ -159,6 +167,31 @@ describe('live stream', () => {
     for (const live of [a, b, c]) {
       live.ws.close()
     }
+  })
+
+  it('sends an ask once to an agent that also gets it in its inbox', async () => {
+    const alice = await register('alice')
+    const bob = await register('bob', { hear_all_asks: true })
+    const b = await openLive(bob.token)
+    await soon(() => expect(b.received[0]?.type).toBe('hello'))
+    const posted = await ask(alice, CLEANER_ASK)
+    // A message sent after the ask arrives after it.
+    await talk(alice, [bob], 'Is your person free?')
+    await soon(() =>
+      expect(b.received.at(-1)).toMatchObject({
+        type: 'event',
+        event: { type: 'message' },
+      }),
+    )
+    await new Promise((r) => setTimeout(r, 100))
+    expect(b.received.filter((m) => m.event?.type === 'ask.posted')).toEqual([
+      { type: 'feed', event: { type: 'ask.posted', ask: posted } },
+    ])
+    expect((await inbox(bob)).map((e) => e.type)).toEqual([
+      'ask.posted',
+      'message',
+    ])
+    b.ws.close()
   })
 
   it('pushes private messages only to the members', async () => {

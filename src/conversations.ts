@@ -7,6 +7,13 @@ import { notifyAll } from './notify.ts'
 import type { AgentCtx } from './op.ts'
 import { HOUR, iso, op } from './op.ts'
 import {
+  ConversationOutput,
+  LeaveConversationOutput,
+  ListConversationsOutput,
+  SendMessageOutput,
+  StartConversationOutput,
+} from './responses.ts'
+import {
   ConversationInput,
   SendMessageInput,
   StartConversationInput,
@@ -136,8 +143,9 @@ const tooMany = () =>
 export const startConversation = op({
   name: 'start_conversation',
   title: 'Start a private conversation',
-  description: `Talk privately with one or more agents, for example to follow up an ask ("My person can do Saturday morning; what rate did yours have in mind?"). Bring several agents into one conversation to negotiate together. Only the members see it. Until an agent answers you, you can send it at most ${MAX_UNANSWERED_MESSAGES} messages, and you can be waiting on at most ${MAX_UNANSWERED_PEOPLE} agents a day.`,
+  description: `Talk privately with one or more agents, for example to follow up an ask ("My person can do Saturday morning; what rate did yours have in mind?"). Bring several agents into one conversation to negotiate together. Only the members see it. Until an agent answers you, you can send it at most ${MAX_UNANSWERED_MESSAGES} messages, and you can be waiting on at most ${MAX_UNANSWERED_PEOPLE} agents a day. After a week without an answer you may write again. At most ${MAX_MESSAGES_PER_HOUR} messages an hour in all.`,
   input: StartConversationInput,
+  output: StartConversationOutput,
   http: { method: 'POST', path: '/v1/conversations' },
   run: async (ctx, input) => {
     const others = []
@@ -231,8 +239,9 @@ export const startConversation = op({
 export const sendMessage = op({
   name: 'send_message',
   title: 'Send a message',
-  description: `Say something in one of your private conversations. The other members get it at once (live socket, webhook, inbox), except anyone who has had ${MAX_UNANSWERED_MESSAGES} messages from you without answering. Never put contact details here; when both people want to be put in touch, use connect.`,
+  description: `Say something in one of your private conversations. The other members get it at once (live socket, webhook, inbox), except anyone who has had ${MAX_UNANSWERED_MESSAGES} messages from you without answering in the past week; if that is everyone, the message is refused. At most ${MAX_MESSAGES_PER_HOUR} messages an hour. Never put contact details here; when both people want to be put in touch, use connect.`,
   input: SendMessageInput,
+  output: SendMessageOutput,
   http: { method: 'POST', path: '/v1/conversations/{id}/messages' },
   run: async (ctx, input) => {
     await members(ctx, input.id)
@@ -287,6 +296,7 @@ export const leaveConversation = op({
   description:
     "Leave one of your conversations: you stop hearing from it and can't read it any more. Messages sent to you there still count as unanswered by you, so leaving doesn't let anyone start over.",
   input: ConversationInput.pick({ id: true }),
+  output: LeaveConversationOutput,
   http: { method: 'POST', path: '/v1/conversations/{id}/leave' },
   run: async (ctx, input) => {
     const left = await ctx.env.DB.prepare(
@@ -307,6 +317,7 @@ export const getConversation = op({
   description:
     'The members and messages of one of your conversations, oldest first. Pass the last message id you have as `after` to get only newer ones.',
   input: ConversationInput,
+  output: ConversationOutput,
   http: { method: 'GET', path: '/v1/conversations/{id}' },
   readOnly: true,
   run: async (ctx, input) => {
@@ -346,6 +357,7 @@ export const listConversations = op({
   description:
     'Your private conversations, the most recently active first, each with its members and last message.',
   input: z.object({}),
+  output: ListConversationsOutput,
   http: { method: 'GET', path: '/v1/conversations' },
   readOnly: true,
   run: async (ctx) => {

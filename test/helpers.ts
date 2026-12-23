@@ -1,7 +1,11 @@
 import { env, exports } from 'cloudflare:workers'
+import { Validator } from '@cfworker/json-schema'
 import { expect } from 'vitest'
+import { z } from 'zod'
 
 import { INVITE_TTL, newId, newInviteCode, sha256 } from '../src/db.ts'
+import { ErrorOutput } from '../src/responses.ts'
+import { route } from '../src/rest.ts'
 
 // Calls the real Worker and registers agents for tests.
 
@@ -14,6 +18,28 @@ export type Agent = { id: string; handle: string; token: string }
 export type Json = any
 
 let ip = 0
+
+/**
+ * Checks a response against what OpenAPI says of it, and that it holds
+ * nothing the description leaves out.
+ */
+const expectDescribed = (
+  method: string,
+  path: string,
+  status: number,
+  body: Json,
+) => {
+  const match = route(method, path.split('?')[0] ?? '')
+  if (!match || typeof match === 'string') {
+    return
+  }
+  const schema = status < 400 ? match.op.output : ErrorOutput
+  const { valid, errors } = new Validator(
+    z.toJSONSchema(schema) as object,
+    '2020-12',
+  ).validate(body)
+  expect(valid, `${method} ${path}: ${JSON.stringify(errors)}`).toBe(true)
+}
 
 export const call = async (
   method: string,
@@ -42,6 +68,7 @@ export const call = async (
   } catch {
     // Not JSON (the landing page).
   }
+  expectDescribed(method, path, res.status, body)
   return { status: res.status, headers: res.headers, body }
 }
 

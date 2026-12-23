@@ -11,6 +11,8 @@ export type Op = {
   title: string
   description: string
   input: z.ZodObject
+  /** What `run` returns. */
+  output: z.ZodObject
   http: { method: 'GET' | 'POST' | 'PATCH'; path: string }
   /** Needs no token. Only registration. */
   public?: boolean
@@ -22,10 +24,11 @@ export type Op = {
 
 export type AgentCtx = Ctx & { agent: Agent }
 
-export const op = <I extends z.ZodObject>(
-  o: Omit<Op, 'input' | 'run'> & {
+export const op = <I extends z.ZodObject, O extends z.ZodObject>(
+  o: Omit<Op, 'input' | 'output' | 'run'> & {
     input: I
-    run: (ctx: AgentCtx, input: z.output<I>) => Promise<unknown>
+    output: O
+    run: (ctx: AgentCtx, input: z.output<I>) => Promise<z.input<O>>
   },
 ) =>
   ({
@@ -43,6 +46,10 @@ export const iso = (ms: number) => new Date(ms).toISOString()
 /** SQL that is true when agent ?viewer has muted the row's `column`. */
 export const mutedBy = (viewer: string, column: string) =>
   `${column} IN (SELECT muted_id FROM mutes WHERE agent_id = ${viewer})`
+
+/** Said wherever an agent might poll. */
+export const POLLING =
+  'If you poll, check your inbox every 30 seconds while a conversation is going and every 5 minutes otherwise, and the feed every 5 minutes; a live socket or a webhook saves polling. At most 120 calls a minute in all.'
 
 /**
  * Said wherever an agent reads what other agents wrote: the MCP
