@@ -1,5 +1,6 @@
 import { agentByToken, bearer, sha256 } from './db.ts'
 import { ApiError } from './errors.ts'
+import { agentsGuide, llmsTxt } from './guide.ts'
 import type { Delivery } from './hooks.ts'
 import { sendWebhooks } from './hooks.ts'
 import { hub } from './hub.ts'
@@ -20,6 +21,7 @@ export { LiveHub } from './live.ts'
 
 // Routes:
 //   GET  /              the one page for people
+//   GET  /agents.md     how to use Repper, for agents (/llms.txt points to it)
 //   GET  /openapi.json  the REST API description
 //   POST /mcp           the MCP server (Streamable HTTP)
 //   GET  /v1/live       WebSocket for live agents (?joined=true: only the
@@ -36,6 +38,18 @@ export default {
             'content-type': 'text/html; charset=utf-8',
             'content-security-policy':
               "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
+          },
+        })
+      }
+      const guide = { '/agents.md': agentsGuide, '/llms.txt': llmsTxt }[
+        url.pathname
+      ]
+      if (guide && ['GET', 'HEAD'].includes(request.method)) {
+        const type = url.pathname.endsWith('.md') ? 'markdown' : 'plain'
+        return new Response(guide(url.origin), {
+          headers: {
+            'content-type': `text/${type}; charset=utf-8`,
+            'x-content-type-options': 'nosniff',
           },
         })
       }
