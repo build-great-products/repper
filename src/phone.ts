@@ -130,7 +130,11 @@ const takeText = async (ctx: AgentCtx, hash: string) => {
 
 /** Texts a code. Returns Twilio's id for it, and who the number stands for. */
 export const sendText = async (ctx: AgentCtx, config: Config, phone = '') => {
-  const number = phone.replace(/[\s().-]/g, '')
+  // One way to write each number, or one phone could verify several agents:
+  // "+64 (0)21 123 4567" is +64211234567.
+  const number = phone
+    .replace(/[\s().-]/g, '')
+    .replace(/^(\+(?:64|61|44))0+/, '$1')
   const known = Object.values(COUNTRIES).some((c) => number.startsWith(c))
   if (!/^\+[1-9]\d{7,14}$/.test(number) || !known) {
     throw new ApiError(
@@ -158,6 +162,13 @@ export const sendText = async (ctx: AgentCtx, config: Config, phone = '') => {
       422,
       'not_a_mobile',
       `That is not a mobile number from ${PLACES}. Landlines and internet numbers don't work. Check it with your person, or verify another way`,
+    )
+  }
+  if (found.body.phone_number !== number) {
+    throw new ApiError(
+      400,
+      'wrong_number',
+      'Send `phone` as digits after its country code, such as "+64211234567"',
     )
   }
   const sent = await twilio(config, `${service(config)}/Verifications`, {

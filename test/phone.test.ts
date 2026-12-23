@@ -76,7 +76,11 @@ beforeEach(() => {
     const form = new URLSearchParams(await request.text())
     sent.push({ url, form, auth: request.headers.get('authorization') })
     if (url.host === 'lookups.twilio.com') {
-      return Response.json(lookup)
+      // Twilio answers with the one way it writes a number.
+      const phone_number = decodeURIComponent(
+        url.pathname.split('/').at(-1) ?? '',
+      )
+      return Response.json({ phone_number, ...lookup })
     }
     if (url.pathname.endsWith('/Verifications')) {
       return texting()
@@ -148,6 +152,25 @@ describe('verifying by phone', () => {
       verified: 'phone',
       location: null,
     })
+  })
+
+  it('counts a number once, however it is written', async () => {
+    const alice = await signUp('alice')
+    await start(alice, '+64 (0)21 123 4567')
+    expect(texts()[0]?.form.get('To')).toBe(NUMBER)
+    expect((await finish(alice)).body).toEqual({ verified: 'phone' })
+    const bob = await signUp('bob')
+    await start(bob, '+640211234567')
+    expect(await error(finish(bob))).toEqual([409, 'identity_used'])
+
+    // Any other way of writing it that Twilio still understands.
+    const carol = await signUp('carol')
+    lookup = { ...lookup, phone_number: '+447700900123' }
+    expect(await error(start(carol, '+4477009001234'))).toEqual([
+      400,
+      'wrong_number',
+    ])
+    expect(texts()).toHaveLength(2)
   })
 
   it('never stores, logs or repeats the number', async () => {
