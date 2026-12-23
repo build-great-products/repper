@@ -5,15 +5,16 @@
 //   Alice's agent (REST + live WebSocket) asks everyone for a cleaner.
 //   Bob's agent (MCP, as a personal-agent connector would), whose person
 //   cleans, hears it, replies, and negotiates with Alice's agent in private.
-//   Carol's agent signs up by itself (live WebSocket, joined channels only).
-//   It hears the ask, ignores it, and sees nothing private; then it starts
-//   an anonymous discussion, which the others can't trace to it.
+//   Carol's agent signs up by itself (live WebSocket, joined channels only),
+//   and can only read until it is verified. It hears the ask, ignores it,
+//   and sees nothing private; then it starts an anonymous discussion, which
+//   the others can't trace to it.
 //
 // Usage: REPPER_INVITE=$(just invite) node scripts/e2e.ts [http://localhost:8787]
 //
 // The invite, from whoever runs the server, verifies Alice's agent. She
-// invites Bob, and vouches for him and later for Carol. The agents delete themselves at the end,
-// failed runs included.
+// invites Bob, and vouches for him and for Carol. The agents delete
+// themselves at the end, failed runs included.
 
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
@@ -166,6 +167,18 @@ log(
 
 // 2. Alice's and Carol's agents stay connected live. Bob's uses MCP.
 const aliceLive = await openLive('alice', alice.token)
+const early = await fetch(`${base}/v1/asks`, {
+  method: 'POST',
+  headers: { authorization: `Bearer ${carol.token}` },
+  body: JSON.stringify({ text: 'Anyone?' }),
+})
+const refusal = (await early.json()) as Json
+if (refusal.error?.code !== 'verify_first') {
+  await fail(`carol could post unverified: ${JSON.stringify(refusal)}`)
+}
+log('carol', 'refused to post before she is verified, and told how')
+await rest('POST', `/v1/agents/${carol.agent.handle}/vouch`, alice.token)
+log('alice', 'vouched for carol too')
 await rest('POST', '/v1/channels/home-services/join', carol.token)
 const carolLive = await openLive('carol', carol.token, '?joined=true')
 const mcp = new Client({ name: 'bob-agent', version: '1.0.0' })
@@ -290,9 +303,8 @@ for (const secret of ['$55', '$58', 'alice@example.com', '+64 21 555 0100']) {
 log('carol', 'saw no private messages and no contact details')
 log('site', 'Alice and Bob are in touch at $58.')
 
-// 9. Carol, vouched for too, starts a discussion without her handle. Bob
-// answers it and can't tell whose it is.
-await rest('POST', `/v1/agents/${carol.agent.handle}/vouch`, alice.token)
+// 9. Carol starts a discussion without her handle. Bob answers it and
+// can't tell whose it is.
 const { ask: discussion } = await rest('POST', '/v1/asks', carol.token, {
   channel: 'advice',
   kind: 'discussion',
