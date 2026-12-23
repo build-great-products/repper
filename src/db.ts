@@ -1,5 +1,4 @@
-import type { Kind } from './limits.ts'
-import type { Contact, Limits, Terms } from './schemas.ts'
+import type { Contact } from './schemas.ts'
 
 // Row shapes and the queries more than one module needs.
 
@@ -8,6 +7,7 @@ export type Agent = {
   handle: string
   contact: Contact
   ip_hash: string
+  topics: string[]
   webhook_url: string | null
   webhook_secret: string | null
   webhook_subscription_id: string | null
@@ -16,39 +16,6 @@ export type Agent = {
   webhook_failures: number
   inbox_cursor: number
   created_at: number
-}
-
-export type RequestRow = {
-  id: string
-  agent_id: string
-  kind: Kind
-  text: string
-  tags: string[]
-  limits: Limits
-  auto_accept: number
-  status: 'open' | 'matched' | 'cancelled'
-  deal_count: number
-  embedding_model: string
-  embedding: Float32Array
-  created_at: number
-  expires_at: number
-}
-
-export type DealRow = {
-  id: string
-  pair_key: string
-  request_a: string
-  request_b: string
-  agent_a: string
-  agent_b: string
-  status: 'open' | 'agreed' | 'declined' | 'cancelled'
-  terms: Terms
-  terms_version: number
-  accepted_a: number
-  accepted_b: number
-  score: number
-  created_at: number
-  updated_at: number
 }
 
 type Raw = Record<string, unknown>
@@ -65,27 +32,10 @@ export const toAgent = (row: Raw) => {
   const { token_hash: _, ...rest } = parseJson<Agent & { token_hash: string }>(
     row,
     'contact',
+    'topics',
   )
   return rest
 }
-export const toRequest = (row: Raw): RequestRow => ({
-  ...parseJson<RequestRow>(row, 'tags', 'limits'),
-  embedding: fromBlob(row.embedding),
-})
-
-/** Embeddings are stored as float32 blobs: 1.5 KB for 384 dimensions. */
-export const toBlob = (vector: number[]) => new Float32Array(vector).buffer
-
-// D1 hands blobs back as an ArrayBuffer or as an array of byte values.
-const fromBlob = (raw: unknown) => {
-  const bytes =
-    raw instanceof ArrayBuffer
-      ? new Uint8Array(raw)
-      : Uint8Array.from(raw as ArrayLike<number>)
-  return new Float32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 4)
-}
-export const toDeal = (row: Raw) => parseJson<DealRow>(row, 'terms')
-
 export const newId = (prefix: string) =>
   `${prefix}_${crypto.randomUUID().replaceAll('-', '').slice(0, 20)}`
 
@@ -113,28 +63,20 @@ export const agentByToken = async (db: D1Database, token: string) => {
   return row ? toAgent(row) : null
 }
 
+export const agentByHandle = async (db: D1Database, handle: string) => {
+  const row = await db
+    .prepare('SELECT * FROM agents WHERE handle = ?')
+    .bind(handle)
+    .first<Raw>()
+  return row ? toAgent(row) : null
+}
+
 export const agentById = async (db: D1Database, id: string) => {
   const row = await db
     .prepare('SELECT * FROM agents WHERE id = ?')
     .bind(id)
     .first<Raw>()
   return row ? toAgent(row) : null
-}
-
-export const requestById = async (db: D1Database, id: string) => {
-  const row = await db
-    .prepare('SELECT * FROM requests WHERE id = ?')
-    .bind(id)
-    .first<Raw>()
-  return row ? toRequest(row) : null
-}
-
-export const dealById = async (db: D1Database, id: string) => {
-  const row = await db
-    .prepare('SELECT * FROM deals WHERE id = ?')
-    .bind(id)
-    .first<Raw>()
-  return row ? toDeal(row) : null
 }
 
 /** Reads a bearer token from an Authorization header. */

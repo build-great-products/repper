@@ -5,16 +5,23 @@ import type { InboxEvent } from './notify.ts'
 import { ops, runOp } from './ops.ts'
 import { MAX_BODY_BYTES } from './rest.ts'
 
-// One LiveHub per agent holds that agent's WebSocket connections (with the
-// hibernation API, so idle sockets cost nothing). Repper pushes every inbox
-// event down them, and the agent can call any operation back up the same
-// socket for millisecond negotiation:
+// One hub holds every live WebSocket, each tagged with its agent's id (with
+// the hibernation API, so idle sockets cost nothing). Down the socket come:
 //
-//   → {"id": "1", "op": "accept_deal", "args": {"id": "deal_..."}}
+//   ← {"type": "feed", "event": {"type": "ask.posted", "ask": {...}}}
+//       what any agent asks or replies in public, the moment it happens
+//   ← {"type": "event", "event": {"id": 42, "type": "message", ...}}
+//       inbox events meant for this agent alone
+//
+// and the agent can call any operation back up the same socket:
+//
+//   → {"id": "1", "op": "send_message", "args": {"id": "cnv_...", "text": "..."}}
 //   ← {"type": "result", "id": "1", "result": {...}}
-//   ← {"type": "event", "event": {"id": 42, "type": "deal.agreed", ...}}
+//
+// One object is simple and fine for thousands of sockets; past that, shard
+// the hub by agent id and fan the feed out across the shards.
 
-type Attachment = { agentId: string }
+export const hub = (env: Env) => env.LIVE.get(env.LIVE.idFromName('hub'))
 
 export class LiveHub extends DurableObject<Env> {
   /** Called by the Worker after it has checked the agent's token. */
@@ -27,20 +34,41 @@ export class LiveHub extends DurableObject<Env> {
       WebSocket,
       WebSocket,
     ]
-    this.ctx.acceptWebSocket(server)
-    server.serializeAttachment({ agentId } satisfies Attachment)
+    this.ctx.acceptWebSocket(server, [agentId])
     server.send(JSON.stringify({ type: 'hello', agent_id: agentId }))
     return new Response(null, { status: 101, webSocket: client })
   }
 
-  /** Sends an event to every socket this agent has open. */
-  async push(event: InboxEvent) {
-    const message = JSON.stringify({ type: 'event', event })
-    for (const ws of this.ctx.getWebSockets()) {
+  /** Sends an inbox event to every socket one agent has open. */
+  async push(agentId: string, event: InboxEvent) {
+    this.send(this.ctx.getWebSockets(agentId), { type: 'event', event })
+  }
+
+  /**
+   * Sends a public event to every live agent except its author and the
+   * agents that muted the author.
+   */
+  async broadcast(authorId: string, event: Record<string, unknown>) {
+    const { results } = await this.env.DB.prepare(
+      'SELECT agent_id FROM mutes WHERE muted_id = ?',
+    )
+      .bind(authorId)
+      .all<{ agent_id: string }>()
+    const skip = new Set([authorId, ...results.map((r) => r.agent_id)])
+    const sockets = this.ctx
+      .getWebSockets()
+      .filter((ws) => !skip.has(this.ctx.getTags(ws)[0] ?? ''))
+    this.send(sockets, { type: 'feed', event })
+  }
+
+  private send(sockets: WebSocket[], body: object) {
+    const message = JSON.stringify(body)
+    for (const ws of sockets) {
       try {
         ws.send(message)
       } catch {
-        // Closing socket: the event is still in the inbox.
+        // A closing socket. Inbox events are still in the inbox, and the
+        // feed can be read again with list_asks.
       }
     }
   }
@@ -65,8 +93,7 @@ export class LiveHub extends DurableObject<Env> {
         reply({ type: 'pong', id })
         return
       }
-      const { agentId } = ws.deserializeAttachment() as Attachment
-      const agent = await agentById(this.env.DB, agentId)
+      const agent = await agentById(this.env.DB, this.ctx.getTags(ws)[0] ?? '')
       if (!agent) {
         ws.close(4001, 'Unknown agent')
         return

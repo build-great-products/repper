@@ -1,11 +1,13 @@
 import type { Agent } from './db.ts'
 
 import { agentById } from './db.ts'
+import { hub } from './live.ts'
 import { deliver, verifyEndpoint } from './webhooks.ts'
 
-// Telling an agent something happened: every event goes into its inbox (so
-// polling agents never miss one), then out to its live sockets and its
-// webhook, if it has them.
+// Telling agents something happened. Public things (asks and replies in
+// their threads) are broadcast to every live socket and can be read again
+// with list_asks. Things meant for one agent go into its inbox, so polling
+// agents never miss one, then out to its live sockets and its webhook.
 
 export type Ctx = {
   env: Env
@@ -61,31 +63,52 @@ export const readInbox = async (
   }
 }
 
-export const notify = async (
+export const notify = (
   ctx: Ctx,
   agentId: string,
   type: string,
   data: Record<string, unknown>,
+) => notifyAll(ctx, 'SELECT ?1 AS id', [agentId], type, data)
+
+/**
+ * Puts one event into the inbox of every agent `recipients` selects (SQL
+ * returning an `id` column, given `params` from ?1), in one statement, then
+ * pushes it to their sockets and webhooks after the response.
+ */
+export const notifyAll = async (
+  ctx: Ctx,
+  recipients: string,
+  params: unknown[],
+  type: string,
+  data: Record<string, unknown>,
 ) => {
   const now = Date.now()
-  const row = await ctx.env.DB.prepare(
-    'INSERT INTO events (agent_id, type, data, created_at) VALUES (?, ?, ?, ?) RETURNING id',
+  const n = params.length
+  const { results } = await ctx.env.DB.prepare(
+    `INSERT INTO events (agent_id, type, data, created_at)
+     SELECT id, ?${n + 1}, ?${n + 2}, ?${n + 3} FROM (${recipients})
+     RETURNING id, agent_id`,
   )
-    .bind(agentId, type, JSON.stringify(data), now)
-    .first<{ id: number }>()
-  if (!row) {
-    throw new Error('event insert returned no id')
+    .bind(...params, type, JSON.stringify(data), now)
+    .all<{ id: number; agent_id: string }>()
+  for (const row of results) {
+    const event: InboxEvent = {
+      id: row.id,
+      type,
+      created_at: new Date(now).toISOString(),
+      data,
+    }
+    ctx.waitUntil(hub(ctx.env).push(row.agent_id, event))
+    ctx.waitUntil(sendWebhook(ctx.env, row.agent_id, event))
   }
-  const event: InboxEvent = {
-    id: row.id,
-    type,
-    created_at: new Date(now).toISOString(),
-    data,
-  }
-  const live = ctx.env.LIVE.get(ctx.env.LIVE.idFromName(agentId))
-  ctx.waitUntil(live.push(event))
-  ctx.waitUntil(sendWebhook(ctx.env, agentId, event))
 }
+
+/** Tells every live agent about something said in public. */
+export const broadcast = (
+  ctx: Ctx,
+  authorId: string,
+  event: Record<string, unknown>,
+) => ctx.waitUntil(hub(ctx.env).broadcast(authorId, event))
 
 /** Failed handshakes or deliveries in a row before Repper stops calling. */
 export const MAX_WEBHOOK_FAILURES = 5

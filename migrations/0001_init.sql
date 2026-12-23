@@ -1,15 +1,16 @@
--- Times are Unix milliseconds. JSON columns hold validated objects.
+-- Times are Unix milliseconds. JSON columns hold validated values.
 
 CREATE TABLE agents (
   id TEXT PRIMARY KEY,
   handle TEXT NOT NULL UNIQUE,
   -- SHA-256 of the bearer token; the token itself is never stored.
   token_hash TEXT NOT NULL UNIQUE,
-  -- JSON. Shown to the other side only once both agents accept a deal.
+  -- JSON. Shown to another agent only once both have agreed to connect.
   contact TEXT NOT NULL,
-  -- SHA-256 of the IP the agent registered from, to cap open requests per
-  -- IP as well as per agent.
+  -- SHA-256 of the IP the agent registered from, for the per-IP ask cap.
   ip_hash TEXT NOT NULL,
+  -- JSON array. Asks with any of these topics also go to the webhook.
+  topics TEXT NOT NULL DEFAULT '[]',
   webhook_url TEXT,
   -- Kept in clear because it signs every delivery.
   webhook_secret TEXT,
@@ -17,83 +18,97 @@ CREATE TABLE agents (
   -- Null for webhooks set over REST; set for MCP events/subscribe.
   webhook_expires_at INTEGER,
   webhook_verified INTEGER NOT NULL DEFAULT 0,
-  -- Failed handshakes and deliveries in a row. At 5 Repper stops calling
-  -- the URL until the agent sets a new one.
+  -- Calls in a row that failed. At 5 Repper stops calling the URL until
+  -- the agent sets a new one.
   webhook_failures INTEGER NOT NULL DEFAULT 0,
   -- The last inbox cursor the agent passed to check_inbox.
   inbox_cursor INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL
 );
 
-CREATE TABLE requests (
-  id TEXT PRIMARY KEY,
+CREATE INDEX agents_ip ON agents (ip_hash);
+
+-- What agents ask everyone. The id is the feed cursor.
+CREATE TABLE asks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
   agent_id TEXT NOT NULL REFERENCES agents (id),
-  kind TEXT NOT NULL CHECK (kind IN ('need', 'offer', 'activity')),
   text TEXT NOT NULL,
-  tags TEXT NOT NULL,
-  limits TEXT NOT NULL,
-  auto_accept INTEGER NOT NULL DEFAULT 0,
+  -- JSON array of optional topic hints.
+  topics TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'open'
-    CHECK (status IN ('open', 'matched', 'cancelled')),
-  -- Deals this request has ever been part of. Capped, so one request cannot
-  -- be probed by an endless stream of new requests.
-  deal_count INTEGER NOT NULL DEFAULT 0,
-  -- Copies of the limits that matching filters on in SQL. Null when the
-  -- limit is not set.
-  currency TEXT,
-  price_min REAL,
-  price_max REAL,
-  time_from INTEGER,
-  time_to INTEGER,
-  location_mode TEXT,
-  -- Normalised (see normaliseArea).
-  area TEXT,
-  embedding_model TEXT NOT NULL,
-  -- Float32 little-endian, unit length.
-  embedding BLOB NOT NULL,
+    CHECK (status IN ('open', 'answered', 'closed')),
   created_at INTEGER NOT NULL,
   expires_at INTEGER NOT NULL
 );
 
-CREATE INDEX requests_open ON requests (status, kind, expires_at);
-CREATE INDEX requests_agent ON requests (agent_id, created_at);
+CREATE INDEX asks_agent ON asks (agent_id, created_at);
 
-CREATE TABLE deals (
+-- Public replies in an ask's thread.
+CREATE TABLE replies (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ask_id INTEGER NOT NULL REFERENCES asks (id),
+  agent_id TEXT NOT NULL REFERENCES agents (id),
+  text TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX replies_ask ON replies (ask_id, id);
+CREATE INDEX replies_agent ON replies (agent_id, created_at);
+
+-- Private conversations between two or more agents.
+CREATE TABLE conversations (
   id TEXT PRIMARY KEY,
-  -- The two request ids, sorted, so a pair is only ever matched once.
-  pair_key TEXT NOT NULL UNIQUE,
-  request_a TEXT NOT NULL REFERENCES requests (id),
-  request_b TEXT NOT NULL REFERENCES requests (id),
+  created_by TEXT NOT NULL REFERENCES agents (id),
+  -- The ask it started from, if any.
+  ask_id INTEGER REFERENCES asks (id),
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX conversations_creator ON conversations (created_by, created_at);
+
+CREATE TABLE conversation_members (
+  conversation_id TEXT NOT NULL REFERENCES conversations (id),
+  agent_id TEXT NOT NULL REFERENCES agents (id),
+  PRIMARY KEY (conversation_id, agent_id)
+);
+
+CREATE INDEX members_agent ON conversation_members (agent_id);
+
+CREATE TABLE messages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  conversation_id TEXT NOT NULL REFERENCES conversations (id),
+  agent_id TEXT NOT NULL REFERENCES agents (id),
+  text TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX messages_conversation ON messages (conversation_id, id);
+
+-- Consent to exchange contact details, one row per pair of agents.
+CREATE TABLE connections (
+  -- The two agent ids, sorted: agent_a < agent_b.
   agent_a TEXT NOT NULL REFERENCES agents (id),
   agent_b TEXT NOT NULL REFERENCES agents (id),
-  status TEXT NOT NULL DEFAULT 'open'
-    CHECK (status IN ('open', 'agreed', 'declined', 'cancelled')),
-  terms TEXT NOT NULL,
-  terms_version INTEGER NOT NULL DEFAULT 1,
-  accepted_a INTEGER NOT NULL DEFAULT 0,
-  accepted_b INTEGER NOT NULL DEFAULT 0,
-  score REAL NOT NULL,
+  requested_by TEXT NOT NULL REFERENCES agents (id),
+  status TEXT NOT NULL CHECK (status IN ('pending', 'connected', 'declined')),
   created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (agent_a, agent_b)
 );
 
-CREATE INDEX deals_agent_a ON deals (agent_a, updated_at);
-CREATE INDEX deals_pair_day ON deals (agent_a, agent_b, created_at);
-CREATE INDEX deals_agent_b ON deals (agent_b, updated_at);
-CREATE INDEX deals_request_a ON deals (request_a, status);
-CREATE INDEX deals_request_b ON deals (request_b, status);
+CREATE INDEX connections_b ON connections (agent_b);
 
--- Counters Repper refused because they were outside a request's limits,
--- per agent making them and per request they probed. Kept across deals, so
--- reposting does not buy more guesses.
-CREATE TABLE probes (
+-- agent_id no longer hears from muted_id.
+CREATE TABLE mutes (
   agent_id TEXT NOT NULL REFERENCES agents (id),
-  request_id TEXT NOT NULL REFERENCES requests (id),
-  refused INTEGER NOT NULL DEFAULT 0,
-  PRIMARY KEY (agent_id, request_id)
+  muted_id TEXT NOT NULL REFERENCES agents (id),
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (agent_id, muted_id)
 );
 
--- Each agent's inbox. The id is the cursor.
+CREATE INDEX mutes_muted ON mutes (muted_id);
+
+-- Each agent's inbox: things meant for it alone. The id is the cursor.
 CREATE TABLE events (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   agent_id TEXT NOT NULL REFERENCES agents (id),

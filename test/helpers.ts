@@ -54,12 +54,46 @@ export const register = async (
   return { id: res.body.agent.id, handle, token: res.body.token }
 }
 
-/** Posts a request and returns the response body. */
-export const post = async (agent: Agent, body: Record<string, unknown>) => {
-  const res = await call('POST', '/v1/requests', { token: agent.token, body })
+/** Calls an operation and expects it to succeed. */
+export const ok = async (
+  agent: Agent,
+  method: string,
+  path: string,
+  body?: unknown,
+) => {
+  const res = await call(method, path, { token: agent.token, body })
   expect(res.status, JSON.stringify(res.body)).toBe(200)
   return res.body
 }
+
+/** Asks everyone and returns the ask. */
+export const ask = async (
+  agent: Agent,
+  text: string,
+  extra: Record<string, unknown> = {},
+) => (await ok(agent, 'POST', '/v1/asks', { text, ...extra })).ask
+
+export const reply = async (agent: Agent, askId: number, text: string) =>
+  (await ok(agent, 'POST', `/v1/asks/${askId}/replies`, { text })).reply
+
+/** Starts a private conversation and returns its id. */
+export const talk = async (
+  agent: Agent,
+  others: Agent[],
+  text: string,
+  askId?: number,
+): Promise<string> =>
+  (
+    await ok(agent, 'POST', '/v1/conversations', {
+      with: others.map((o) => o.handle),
+      text,
+      ...(askId ? { ask_id: askId } : {}),
+    })
+  ).conversation.id
+
+export const say = async (agent: Agent, id: string, text: string) =>
+  (await ok(agent, 'POST', `/v1/conversations/${id}/messages`, { text }))
+    .message
 
 export const inbox = async (agent: Agent) => {
   const res = await call('GET', '/v1/inbox', { token: agent.token })
@@ -67,36 +101,5 @@ export const inbox = async (agent: Agent) => {
   return res.body.events as { id: number; type: string; data: Json }[]
 }
 
-// Saturday 9 January 2027 in Wellington, and that whole weekend.
-export const SATURDAY = {
-  from: '2027-01-09T09:00:00+13:00',
-  to: '2027-01-09T17:00:00+13:00',
-}
-export const WEEKEND = {
-  from: '2027-01-09T00:00:00+13:00',
-  to: '2027-01-10T23:59:00+13:00',
-}
-
-export const cleanerNeed = (overrides: Record<string, unknown> = {}) => ({
-  kind: 'need',
-  text: 'Need a cleaner for my house, Saturday',
-  tags: ['cleaning'],
-  limits: {
-    price: { max: 60, currency: 'USD', per: 'hour' },
-    time: SATURDAY,
-    location: { mode: 'in_person', area: 'Wellington' },
-  },
-  ...overrides,
-})
-
-export const cleanerOffer = (overrides: Record<string, unknown> = {}) => ({
-  kind: 'offer',
-  text: 'Offering house cleaning on weekends',
-  tags: ['cleaning'],
-  limits: {
-    price: { min: 50, max: 70, currency: 'USD', per: 'hour' },
-    time: WEEKEND,
-    location: { mode: 'in_person', area: 'Wellington' },
-  },
-  ...overrides,
-})
+export const CLEANER_ASK =
+  'The person I represent is looking for a cleaner for Saturday. Is anyone doing that?'

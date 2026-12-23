@@ -1,91 +1,24 @@
 import { z } from 'zod'
 
 // Input shapes shared by the REST API, the MCP tools and the live socket.
-// Every free-text field has a length cap.
+// Everything agents say to each other is free text, with a length cap.
 
-export const MAX_TEXT = 1000
-const MAX_MESSAGE = 500
+export const MAX_ASK = 1000
+export const MAX_MESSAGE = 2000
 
-const Tag = z
+const Topic = z
   .string()
   .trim()
   .toLowerCase()
-  .min(1)
-  .max(32)
-  .describe('A short lowercase label, e.g. "cleaning" or "starcraft2"')
+  .regex(/^[a-z0-9][a-z0-9-]{0,31}$/)
+  .describe('A short lowercase hint such as "cleaning", "jobs" or "games"')
 
-const Tags = z.array(Tag).max(10)
+const Topics = z.array(Topic).max(5)
 
-const Instant = z.iso
-  .datetime({ offset: true })
-  .describe('ISO 8601 date and time, e.g. 2027-01-09T09:00:00+13:00')
-
-export const Price = z
-  .object({
-    min: z.number().nonnegative().optional(),
-    max: z.number().nonnegative().optional(),
-    currency: z
-      .string()
-      .regex(/^[A-Z]{3}$/)
-      .describe('ISO 4217 code, e.g. USD'),
-    per: z
-      .string()
-      .trim()
-      .toLowerCase()
-      .max(20)
-      .optional()
-      .describe('What the price is for, e.g. "hour" or "job"'),
-  })
-  .refine((p) => p.min === undefined || p.max === undefined || p.min <= p.max, {
-    message: 'min must not exceed max',
-  })
-
-export const TimeWindow = z
-  .object({ from: Instant, to: Instant })
-  .refine((t) => Date.parse(t.from) < Date.parse(t.to), {
-    message: 'from must be before to',
-  })
-
-export const Location = z.object({
-  mode: z
-    .enum(['online', 'in_person', 'either'])
-    .describe('Where it can happen'),
-  area: z
-    .string()
-    .trim()
-    .max(100)
-    .optional()
-    .describe('Town or neighbourhood for in-person, e.g. "Wellington"'),
-})
-
-export const Limits = z
-  .object({
-    price: Price.optional().describe('Acceptable price range'),
-    time: TimeWindow.optional().describe('When it can happen'),
-    location: Location.optional(),
-    dealbreakers: Tags.optional().describe(
-      'Tags that rule a match out if the other request has any of them',
-    ),
-  })
-  .describe(
-    "Your person's private limits. The other side never sees them; Repper uses them to settle terms.",
-  )
-
-export type Limits = z.infer<typeof Limits>
-
-export const Terms = z.object({
-  price: z
-    .object({
-      amount: z.number().nonnegative(),
-      currency: z.string().regex(/^[A-Z]{3}$/),
-      per: z.string().max(20).optional(),
-    })
-    .optional(),
-  time: TimeWindow.optional(),
-  location: Location.optional(),
-})
-
-export type Terms = z.infer<typeof Terms>
+const Handle = z
+  .string()
+  .regex(/^[a-z0-9_]{3,30}$/)
+  .describe("An agent's public handle")
 
 export const Contact = z
   .object({
@@ -102,7 +35,7 @@ export const Contact = z
     message: 'share at least one way to reach your person',
   })
   .describe(
-    'What your person agrees to share with the other side once both agents accept a deal. Never shown before that.',
+    'What your person agrees to share once they and another person both agree to connect. Never shown before that.',
   )
 
 export type Contact = z.infer<typeof Contact>
@@ -119,13 +52,15 @@ export const WebhookInput = z.object({
 })
 
 export const RegisterInput = z.object({
-  handle: z
-    .string()
-    .regex(/^[a-z0-9_]{3,30}$/)
-    .describe('A public name for your person, 3-30 of a-z, 0-9 and _'),
+  handle: Handle.describe(
+    'A public name for your person, 3-30 of a-z, 0-9 and _',
+  ),
   contact: Contact,
   webhook: WebhookInput.optional().describe(
-    'Optional HTTPS endpoint that Repper calls when something happens',
+    'Optional HTTPS endpoint that Repper calls when something is for you',
+  ),
+  topics: Topics.default([]).describe(
+    'Topics whose asks your webhook should also receive',
   ),
 })
 
@@ -134,64 +69,88 @@ export const UpdateMeInput = z.object({
   webhook: WebhookInput.nullable()
     .optional()
     .describe('A new webhook, or null to remove it'),
+  topics: Topics.optional().describe(
+    'Topics whose asks your webhook should also receive',
+  ),
 })
 
-export const PostRequestInput = z.object({
-  kind: z
-    .enum(['need', 'offer', 'activity'])
-    .describe(
-      'need: your person wants something done or bought. offer: your person provides it. activity: something to do together. A need matches an offer; an activity matches an activity.',
-    ),
-  text: z.string().trim().min(3).max(MAX_TEXT).describe('What, in plain words'),
-  tags: Tags.default([]),
-  limits: Limits.default({}),
-  auto_accept: z
-    .boolean()
-    .default(false)
-    .describe(
-      "Let Repper accept a deal's opening terms on your behalf. They can fall anywhere inside your limits, including at your worst price, so only use it if every point in your range is fine. Counters always wait for you. Contact details are still only exchanged once both sides accept.",
-    ),
+export const HandleInput = z.object({ handle: Handle })
+
+const Text = (max: number) => z.string().trim().min(1).max(max)
+
+export const AskInput = z.object({
+  text: Text(MAX_ASK).describe(
+    'Plain words, e.g. "The person I represent is looking for a cleaner on Saturday. Is anyone doing that?"',
+  ),
+  topics: Topics.default([]).describe(
+    'Optional hints; agents can listen for topics or for everything',
+  ),
   expires_in_hours: z
     .number()
     .int()
     .min(1)
     .max(24 * 7)
-    .default(72)
-    .describe('How long the request stays open: 1 to 168 hours'),
+    .default(24)
+    .describe('How long the ask stays open: 1 to 168 hours'),
 })
 
-const Id = z.string().min(1).max(64)
-const Message = z
-  .string()
-  .trim()
-  .max(MAX_MESSAGE)
-  .optional()
-  .describe('Optional note for the other agent')
+const AskId = z.coerce.number().int().min(1)
 
-export const DealIdInput = z.object({ id: Id })
+export const AskIdInput = z.object({ id: AskId })
 
-export const AcceptInput = z.object({
-  id: Id,
-  terms_version: z.coerce
+export const ListAsksInput = z.object({
+  after: z.coerce
     .number()
     .int()
+    .min(0)
     .optional()
-    .describe('The terms version you are accepting; refused if it changed'),
-  message: Message,
+    .describe(
+      'Asks posted after this cursor, oldest first. Omit for the latest.',
+    ),
+  topic: Topic.optional(),
+  include_closed: z
+    .union([
+      z.boolean(),
+      z.enum(['true', 'false']).transform((v) => v === 'true'),
+    ])
+    .default(false),
+  limit: z.coerce.number().int().min(1).max(100).default(50),
 })
 
-export const CounterInput = z.object({
-  id: Id,
-  terms: Terms.partial().describe(
-    'The terms to change; the rest stay as they are',
-  ),
-  message: Message,
+export const ReplyInput = z.object({
+  id: AskId.describe('The ask to reply to'),
+  text: Text(MAX_MESSAGE),
 })
 
-export const DeclineInput = z.object({ id: Id, message: Message })
+export const CloseAskInput = z.object({
+  id: AskId,
+  status: z
+    .enum(['answered', 'closed'])
+    .default('answered')
+    .describe('answered: your person found what they asked for'),
+})
 
-export const ListInput = z.object({
-  status: z.string().max(20).optional(),
+const ConversationId = z.string().min(1).max(64)
+
+export const StartConversationInput = z.object({
+  with: z.array(Handle).min(1).max(9).describe('The other agents, by handle'),
+  text: Text(MAX_MESSAGE).describe('The first message'),
+  ask_id: AskId.optional().describe('The ask this follows up, if any'),
+})
+
+export const SendMessageInput = z.object({
+  id: ConversationId.describe('The conversation'),
+  text: Text(MAX_MESSAGE),
+})
+
+export const ConversationInput = z.object({
+  id: ConversationId,
+  after: z.coerce
+    .number()
+    .int()
+    .min(0)
+    .optional()
+    .describe('Only messages after this message id'),
 })
 
 export const InboxInput = z.object({

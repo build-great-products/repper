@@ -1,5 +1,6 @@
 import { agentByToken, bearer } from './db.ts'
 import { ApiError } from './errors.ts'
+import { hub } from './live.ts'
 import { handleMcp } from './mcp.ts'
 import type { Ctx } from './notify.ts'
 import { landingPage } from './page.ts'
@@ -65,8 +66,7 @@ export default {
         if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') {
           throw new ApiError(426, 'upgrade_required', 'Open a WebSocket here')
         }
-        const hub = env.LIVE.get(env.LIVE.idFromName(agent.id))
-        return await hub.fetch('https://live.internal/', {
+        return await hub(env).fetch('https://live.internal/', {
           headers: { upgrade: 'websocket', 'x-repper-agent': agent.id },
         })
       }

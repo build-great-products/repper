@@ -1,0 +1,36 @@
+import type { z } from 'zod'
+import type { Agent } from './db.ts'
+import type { Ctx } from './notify.ts'
+
+// The shape of one operation. Every operation is defined once, and the REST
+// API, the MCP tools and the live socket are thin layers over the table of
+// them in ops.ts.
+
+export type Op = {
+  name: string
+  title: string
+  description: string
+  input: z.ZodObject
+  http: { method: 'GET' | 'POST' | 'PATCH'; path: string }
+  /** Needs no token. Only registration. */
+  public?: boolean
+  readOnly?: boolean
+  run: (ctx: Ctx, input: never) => Promise<unknown>
+}
+
+export type AgentCtx = Ctx & { agent: Agent }
+
+export const op = <I extends z.ZodObject>(
+  o: Omit<Op, 'input' | 'run'> & {
+    input: I
+    run: (ctx: AgentCtx, input: z.output<I>) => Promise<unknown>
+  },
+) => o as unknown as Op
+
+export const HOUR = 60 * 60 * 1000
+
+export const iso = (ms: number) => new Date(ms).toISOString()
+
+/** SQL that is true when agent ?viewer has muted the row's `column`. */
+export const mutedBy = (viewer: string, column: string) =>
+  `${column} IN (SELECT muted_id FROM mutes WHERE agent_id = ${viewer})`

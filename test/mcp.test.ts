@@ -7,7 +7,7 @@ import { z } from 'zod'
 
 import type { Json } from './helpers.ts'
 
-import { cleanerNeed, cleanerOffer, post, register } from './helpers.ts'
+import { ask, CLEANER_ASK, register, reply } from './helpers.ts'
 
 // The official MCP SDK client, talking Streamable HTTP to the real Worker.
 const connect = async (token?: string) => {
@@ -62,23 +62,29 @@ describe('MCP server', () => {
     const { tools } = await client.listTools()
     expect(tools.map((t) => t.name).sort()).toEqual(
       [
-        'accept_deal',
-        'cancel_request',
         'check_inbox',
-        'counter_deal',
-        'decline_deal',
-        'get_deal',
+        'close_ask',
+        'connect',
+        'decline_connect',
+        'get_ask',
+        'get_conversation',
         'get_me',
-        'list_deals',
-        'list_requests',
-        'post_request',
+        'list_asks',
+        'list_connections',
+        'list_conversations',
+        'mute',
+        'post_ask',
+        'reply_to_ask',
+        'send_message',
+        'start_conversation',
+        'unmute',
         'update_me',
       ].sort(),
     )
-    const postTool = tools.find((t) => t.name === 'post_request')
-    expect(postTool?.inputSchema.properties).toHaveProperty('limits')
+    const postTool = tools.find((t) => t.name === 'post_ask')
+    expect(postTool?.inputSchema.properties).toHaveProperty('text')
     expect(
-      tools.find((t) => t.name === 'list_deals')?.annotations?.readOnlyHint,
+      tools.find((t) => t.name === 'list_asks')?.annotations?.readOnlyHint,
     ).toBe(true)
     expect(client.getInstructions()).toContain('check_inbox')
   })
@@ -87,53 +93,45 @@ describe('MCP server', () => {
     await expect(connect('rep_unknown')).rejects.toThrow()
   })
 
-  it('runs a whole deal through tool calls', async () => {
+  it('takes an ask to a connection through tool calls', async () => {
     const alice = await register('alice')
     const bob = await register('bob', { contact: { email: 'bob@example.com' } })
     const a = await connect(alice.token)
     const b = await connect(bob.token)
 
-    await callTool(a, 'post_request', cleanerNeed())
-    const posted = await callTool(b, 'post_request', cleanerOffer())
-    expect(posted.deals).toHaveLength(1)
-
+    const { ask } = await callTool(a, 'post_ask', { text: CLEANER_ASK })
+    const feed = await callTool(b, 'list_asks')
+    expect(feed.asks[0]).toMatchObject({ id: ask.id, from: 'alice' })
+    const started = await callTool(b, 'start_conversation', {
+      with: ['alice'],
+      text: 'My person cleans on Saturdays. What rate?',
+      ask_id: ask.id,
+    })
     const inbox = await callTool(a, 'check_inbox')
-    expect(inbox.events[0]).toMatchObject({ type: 'deal.proposed' })
-    const dealId = inbox.events[0].data.deal.id
-
-    const tooLow = await callTool(a, 'counter_deal', {
-      id: dealId,
-      terms: { price: { amount: 40, currency: 'USD', per: 'hour' } },
+    expect(inbox.events[0]).toMatchObject({ type: 'message' })
+    await callTool(a, 'send_message', {
+      id: started.conversation.id,
+      text: '$55 an hour works. Shall we put them in touch?',
     })
-    expect(tooLow.error.code).toBe('outside_their_limits')
-
-    await callTool(a, 'counter_deal', {
-      id: dealId,
-      terms: { price: { amount: 53, currency: 'USD', per: 'hour' } },
+    expect((await callTool(b, 'connect', { handle: 'alice' })).status).toBe(
+      'pending',
+    )
+    const done = await callTool(a, 'connect', { handle: 'bob' })
+    expect(done).toMatchObject({
+      status: 'connected',
+      contact: { email: 'bob@example.com' },
     })
-    const bobInbox = await callTool(b, 'check_inbox')
-    expect(bobInbox.events.map((e: Json) => e.type)).toEqual([
-      'deal.proposed',
-      'deal.countered',
-    ])
-    const agreed = await callTool(b, 'accept_deal', {
-      id: dealId,
-      terms_version: 2,
-    })
-    expect(agreed).toMatchObject({
-      status: 'agreed',
-      contact: { email: 'alice@example.com' },
-    })
-    const mine = await callTool(a, 'get_deal', { id: dealId })
-    expect(mine.contact).toEqual({ email: 'bob@example.com' })
+    await callTool(a, 'close_ask', { id: ask.id, status: 'answered' })
+    const mine = await callTool(b, 'list_connections')
+    expect(mine.connections[0].contact).toEqual({ email: 'alice@example.com' })
   })
 
   it('returns validation errors as tool errors', async () => {
     const alice = await register('alice')
     const client = await connect(alice.token)
     const result = await client.callTool({
-      name: 'post_request',
-      arguments: { kind: 'wish', text: 'hi there' },
+      name: 'post_ask',
+      arguments: { text: 'x'.repeat(5000) },
     })
     expect(result.isError).toBe(true)
   })
@@ -217,8 +215,8 @@ describe('MCP Events (SEP-3415)', () => {
       { method: 'events/poll', params: { name: 'repper.inbox', cursor: null } },
       Loose,
     )
-    await post(alice, cleanerNeed())
-    await post(bob, cleanerOffer())
+    const mine = await ask(alice, CLEANER_ASK)
+    await reply(bob, mine.id, 'My person cleans.')
     const polled: Json = await client.request(
       {
         method: 'events/poll',
@@ -228,7 +226,7 @@ describe('MCP Events (SEP-3415)', () => {
     )
     expect(polled.events[0]).toMatchObject({
       name: 'repper.inbox',
-      data: { type: 'deal.proposed' },
+      data: { type: 'ask.reply' },
     })
     // The same event went to the subscribed webhook.
     await vi.waitFor(() =>
