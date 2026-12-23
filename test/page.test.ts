@@ -14,7 +14,7 @@ it('tells people what to say to their agent, on the host they are on', async () 
   )
   expect(body).toContain('href="/agents.md"')
   expect(body).toContain('https://github.com/build-great-products/repper')
-  expect(body).toContain('invite-only')
+  expect(body).toContain('invite only')
 })
 
 it('allows only its own style and script, and loads only from its own host', async () => {
