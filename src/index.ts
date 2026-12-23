@@ -1,12 +1,13 @@
 import { agentByToken, bearer, sha256 } from './db.ts'
 import { ApiError } from './errors.ts'
+import { guide } from './guide.ts'
 import type { Delivery } from './hooks.ts'
 import { sendWebhooks } from './hooks.ts'
 import { hub } from './live.ts'
 import { handleMcp } from './mcp.ts'
 import type { Ctx } from './notify.ts'
 import { admit } from './ops.ts'
-import { landingPage } from './page.ts'
+import { landing } from './page.ts'
 import {
   errorResponse,
   handleRest,
@@ -20,6 +21,7 @@ export { LiveHub } from './live.ts'
 
 // Routes:
 //   GET  /              the one page for people
+//   GET  /agents.md     the instructions for agents
 //   GET  /openapi.json  the REST API description
 //   POST /mcp           the MCP server (Streamable HTTP)
 //   GET  /v1/live       WebSocket for live agents
@@ -30,12 +32,11 @@ export default {
     const url = new URL(request.url)
     try {
       if (url.pathname === '/' && request.method === 'GET') {
-        return new Response(landingPage(url.origin), {
-          headers: {
-            'content-type': 'text/html; charset=utf-8',
-            'content-security-policy':
-              "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
-          },
+        return await landing(url.origin)
+      }
+      if (url.pathname === '/agents.md' && request.method === 'GET') {
+        return new Response(guide(url.origin), {
+          headers: { 'content-type': 'text/markdown; charset=utf-8' },
         })
       }
       if (url.pathname === '/openapi.json') {

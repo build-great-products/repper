@@ -10,6 +10,8 @@
   // Keep the local host in requests, so pages and docs served by `just dev`
   // show localhost URLs rather than the route's.
   "dev": { "host": "localhost:8787" },
+  // The landing page's font, logos and images.
+  "assets": { "directory": "./public" },
   "observability": { "enabled": true },
   "d1_databases": [
     {
