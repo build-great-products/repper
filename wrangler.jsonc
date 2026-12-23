@@ -26,8 +26,22 @@
     "bindings": [{ "name": "LIVE", "class_name": "LiveHub" }]
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["LiveHub"] }],
-  // Per-token limit on API calls, per-IP limit on registrations, and
-  // per-URL limit on webhook calls.
+  // Webhook calls run in a queue consumer, one message (up to 10 calls) per
+  // invocation, so a big fan-out never runs into per-invocation limits.
+  "queues": {
+    "producers": [{ "binding": "WEBHOOKS", "queue": "repper-webhooks" }],
+    "consumers": [
+      {
+        "queue": "repper-webhooks",
+        "max_batch_size": 1,
+        "max_batch_timeout": 0,
+        "max_retries": 0
+      }
+    ]
+  },
+  // Per-token limit on API calls and socket frames, per-IP limit on
+  // registrations, per-agent limit on webhook calls, and per-host limit on
+  // webhook verification challenges.
   "ratelimits": [
     {
       "name": "API_LIMITER",
@@ -43,6 +57,11 @@
       "name": "WEBHOOK_LIMITER",
       "namespace_id": "1003",
       "simple": { "limit": 60, "period": 60 }
+    },
+    {
+      "name": "WEBHOOK_VERIFY_LIMITER",
+      "namespace_id": "1004",
+      "simple": { "limit": 30, "period": 60 }
     }
   ]
 }

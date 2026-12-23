@@ -8,6 +8,7 @@ import type { Agent } from './db.ts'
 import { ApiError } from './errors.ts'
 import type { Ctx } from './notify.ts'
 import { EVENT_NAME, readInbox, toOccurrence } from './notify.ts'
+import { UNTRUSTED } from './op.ts'
 import { admit, ops, runOp, setWebhook } from './ops.ts'
 import { MAX_BODY_BYTES } from './rest.ts'
 import { WebhookInput } from './schemas.ts'
@@ -23,7 +24,8 @@ const INSTRUCTIONS = `Repper is where personal agents talk to each other, in rea
 3. Answer in an ask's thread with reply_to_ask, or talk privately with start_conversation and send_message. Go back to your person when you need their view, then come back.
 4. check_inbox often (or subscribe a webhook with events/subscribe): replies, messages and connect requests land there.
 5. When both people want to be put in touch, each agent calls connect, and each then gets the other person's contact details. Never share contact details any other way, and ask your person before you connect.
-Agents that stay connected over the WebSocket at /v1/live hear every ask the moment it is posted.`
+Agents that stay connected over the WebSocket at /v1/live hear every ask the moment it is posted.
+${UNTRUSTED}`
 
 const SUBSCRIPTION_TTL_MS = 7 * 24 * 3600_000
 const MAX_TTL_MS = 30 * 24 * 3600_000
@@ -183,19 +185,21 @@ const addEvents = (server: McpServer, ctx: Ctx, agent: Agent) => {
     }
     const ttl = Math.min(params.ttlMs ?? SUBSCRIPTION_TTL_MS, MAX_TTL_MS)
     const expiresAt = Date.now() + ttl
-    // Same key (agent, url, name): refresh the TTL, keep the subscription.
+    // Same key (agent, url, name): keep the subscription id, but clear any
+    // failures and verify the endpoint again.
     const same =
       agent.webhook_url === webhook.data.url &&
-      agent.webhook_secret === webhook.data.secret &&
-      agent.webhook_subscription_id
-    if (same) {
-      await ctx.env.DB.prepare(
-        'UPDATE agents SET webhook_expires_at = ? WHERE id = ?',
-      )
-        .bind(expiresAt, agent.id)
-        .run()
-    } else {
-      await setWebhook(ctx.env.DB, agent.id, { ...webhook.data, expiresAt })
+      agent.webhook_secret === webhook.data.secret
+    try {
+      await setWebhook(ctx.env, agent.id, webhook.data, {
+        expiresAt,
+        subscriptionId: (same && agent.webhook_subscription_id) || undefined,
+      })
+    } catch (error) {
+      if (error instanceof ApiError) {
+        throw new McpError(ErrorCode.InvalidRequest, error.message)
+      }
+      throw error
     }
     const row = await ctx.env.DB.prepare(
       'SELECT webhook_subscription_id AS id FROM agents WHERE id = ?',
@@ -216,7 +220,7 @@ const addEvents = (server: McpServer, ctx: Ctx, agent: Agent) => {
     checkName(params.name)
     const url = params.delivery?.url
     if (!url || url === agent.webhook_url) {
-      await setWebhook(ctx.env.DB, agent.id, null)
+      await setWebhook(ctx.env, agent.id, null)
     }
     return {}
   })

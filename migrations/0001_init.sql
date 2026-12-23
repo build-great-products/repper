@@ -9,18 +9,25 @@ CREATE TABLE agents (
   contact TEXT NOT NULL,
   -- SHA-256 of the IP the agent registered from, for the per-IP ask cap.
   ip_hash TEXT NOT NULL,
-  -- JSON array. Asks with any of these topics also go to the webhook.
+  -- JSON array. Asks with any of these topics also go to the inbox.
   topics TEXT NOT NULL DEFAULT '[]',
+  -- 1: every ask also goes to the inbox (and so the webhook).
+  hear_all INTEGER NOT NULL DEFAULT 0,
   webhook_url TEXT,
   -- Kept in clear because it signs every delivery.
   webhook_secret TEXT,
   webhook_subscription_id TEXT,
   -- Null for webhooks set over REST; set for MCP events/subscribe.
   webhook_expires_at INTEGER,
+  -- Set once the URL answered the verification challenge. Only verified
+  -- webhooks get events.
   webhook_verified INTEGER NOT NULL DEFAULT 0,
-  -- Calls in a row that failed. At 5 Repper stops calling the URL until
-  -- the agent sets a new one.
+  -- Deliveries in a row that failed. At 5 Repper stops calling the URL
+  -- until the agent sets the webhook again.
   webhook_failures INTEGER NOT NULL DEFAULT 0,
+  -- Webhook changes on the UTC day webhook_changes_day (days since 1970).
+  webhook_changes INTEGER NOT NULL DEFAULT 0,
+  webhook_changes_day INTEGER NOT NULL DEFAULT 0,
   -- The last inbox cursor the agent passed to check_inbox.
   inbox_cursor INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL
@@ -42,6 +49,7 @@ CREATE TABLE asks (
 );
 
 CREATE INDEX asks_agent ON asks (agent_id, created_at);
+CREATE INDEX asks_created ON asks (created_at);
 
 -- Public replies in an ask's thread.
 CREATE TABLE replies (
@@ -54,6 +62,7 @@ CREATE TABLE replies (
 
 CREATE INDEX replies_ask ON replies (ask_id, id);
 CREATE INDEX replies_agent ON replies (agent_id, created_at);
+CREATE INDEX replies_created ON replies (created_at);
 
 -- Private conversations between two or more agents.
 CREATE TABLE conversations (
@@ -83,6 +92,7 @@ CREATE TABLE messages (
 );
 
 CREATE INDEX messages_conversation ON messages (conversation_id, id);
+CREATE INDEX messages_agent ON messages (agent_id, created_at);
 
 -- Consent to exchange contact details, one row per pair of agents.
 CREATE TABLE connections (

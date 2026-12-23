@@ -3,7 +3,7 @@ import { otherAgent } from './agents.ts'
 import { askById } from './asks.ts'
 import { newId } from './db.ts'
 import { ApiError } from './errors.ts'
-import { notify } from './notify.ts'
+import { notifyAll } from './notify.ts'
 import type { AgentCtx } from './op.ts'
 import { HOUR, iso, op } from './op.ts'
 import {
@@ -17,17 +17,44 @@ import {
 // back. Repper doesn't model rates, dates or limits; it only carries words.
 
 /**
- * Conversations one agent may have started in the past day that nobody has
- * answered yet. One more is refused until someone answers.
+ * Messages an agent may send someone who hasn't answered it (in any
+ * conversation they share, or by replying in one of its asks) in the past
+ * UNANSWERED_WINDOW. After that the others no longer hear from it.
  */
-export const MAX_UNANSWERED = 5
+export const MAX_UNANSWERED_MESSAGES = 2
+const UNANSWERED_WINDOW = 7 * 24 * HOUR
+/** Different agents one agent may be waiting on an answer from in a day. */
+export const MAX_UNANSWERED_PEOPLE = 10
+/** Private messages one agent may send in an hour. */
+export const MAX_MESSAGES_PER_HOUR = 60
+
+// SQL: the last time agent r said anything to agent s, in a conversation s
+// is in or a reply in one of s's asks.
+const heardFrom = (s: string, r: string) => `MAX(
+  COALESCE((SELECT MAX(hm.created_at) FROM messages hm
+    JOIN conversation_members hc ON hc.conversation_id = hm.conversation_id
+      AND hc.agent_id = ${s}
+    WHERE hm.agent_id = ${r}), 0),
+  COALESCE((SELECT MAX(hr.created_at) FROM replies hr
+    JOIN asks ha ON ha.id = hr.ask_id
+    WHERE hr.agent_id = ${r} AND ha.agent_id = ${s}), 0))`
+
+// SQL: messages s has sent where r can read them, since r last answered s
+// and since `since`.
+const unanswered = (s: string, r: string, since: string) => `(
+  SELECT COUNT(*) FROM messages um
+  JOIN conversation_members uc ON uc.conversation_id = um.conversation_id
+    AND uc.agent_id = ${r}
+  WHERE um.agent_id = ${s}
+    AND um.created_at > MAX(${since}, ${heardFrom(s, r)}))`
 
 type Member = { agent_id: string; handle: string }
 
 const members = async (ctx: AgentCtx, id: string) => {
   const { results } = await ctx.env.DB.prepare(
     `SELECT agent_id, handle FROM conversation_members
-     JOIN agents ON agents.id = agent_id WHERE conversation_id = ?`,
+     JOIN agents ON agents.id = agent_id WHERE conversation_id = ?
+     ORDER BY conversation_members.rowid`,
   )
     .bind(id)
     .all<Member>()
@@ -37,53 +64,74 @@ const members = async (ctx: AgentCtx, id: string) => {
   return results
 }
 
-/** Adds a message and tells every other member who hasn't muted the sender. */
-const say = async (
+/**
+ * Tells the other members about a message the caller just stored: those
+ * who haven't muted the caller and are still within the unanswered limit,
+ * counting this message. Returns how many were told, and how many members
+ * the caller can still reach at all.
+ */
+const deliver = async (
   ctx: AgentCtx,
   conversation: { id: string; ask_id: number | null },
-  people: Member[],
-  text: string,
-  first = false,
+  message: { id: number; text: string; created_at: number },
+  first: boolean,
 ) => {
-  const now = Date.now()
-  const row = await ctx.env.DB.prepare(
-    'INSERT INTO messages (conversation_id, agent_id, text, created_at) VALUES (?, ?, ?, ?) RETURNING id',
+  const { results } = await ctx.env.DB.prepare(
+    `SELECT cm.agent_id, a.handle,
+       ${unanswered('?2', 'cm.agent_id', '?3')} AS waiting,
+       EXISTS (SELECT 1 FROM mutes
+               WHERE agent_id = cm.agent_id AND muted_id = ?2) AS muted
+     FROM conversation_members cm JOIN agents a ON a.id = cm.agent_id
+     WHERE cm.conversation_id = ?1 ORDER BY cm.rowid`,
   )
-    .bind(conversation.id, ctx.agent.id, text, now)
-    .first<{ id: number }>()
-  const message = {
-    id: row?.id ?? 0,
-    from: ctx.agent.handle,
-    text,
-    created_at: iso(now),
-  }
-  const { results: muters } = await ctx.env.DB.prepare(
-    'SELECT agent_id FROM mutes WHERE muted_id = ?',
-  )
-    .bind(ctx.agent.id)
-    .all<{ agent_id: string }>()
-  const muted = new Set(muters.map((m) => m.agent_id))
+    .bind(conversation.id, ctx.agent.id, message.created_at - UNANSWERED_WINDOW)
+    .all<Member & { waiting: number; muted: number }>()
+  const others = results.filter((m) => m.agent_id !== ctx.agent.id)
+  const reachable = others.filter((m) => m.waiting <= MAX_UNANSWERED_MESSAGES)
+  const told = reachable.filter((m) => !m.muted).map((m) => m.agent_id)
   const view = {
-    id: conversation.id,
-    ask_id: conversation.ask_id,
-    with: people.map((m) => m.handle),
+    message: {
+      id: message.id,
+      from: ctx.agent.handle,
+      text: message.text,
+      created_at: iso(message.created_at),
+    },
+    conversation: {
+      id: conversation.id,
+      ask_id: conversation.ask_id,
+      with: results.map((m) => m.handle),
+    },
   }
-  for (const m of people) {
-    if (m.agent_id !== ctx.agent.id && !muted.has(m.agent_id)) {
-      await notify(ctx, m.agent_id, 'message', {
-        conversation: view,
-        message,
-        ...(first ? { first: true } : {}),
-      })
-    }
+  if (told.length > 0) {
+    await notifyAll(
+      ctx,
+      'SELECT value AS id FROM json_each(?1)',
+      [JSON.stringify(told)],
+      'message',
+      { ...view, ...(first ? { first: true } : {}) },
+    )
   }
-  return message
+  return { view, reachable: others.length === 0 || reachable.length > 0 }
 }
+
+const waitingError = () =>
+  new ApiError(
+    429,
+    'waiting_for_reply',
+    `Wait for an answer: at most ${MAX_UNANSWERED_MESSAGES} messages to someone who hasn't answered you, and at most ${MAX_UNANSWERED_PEOPLE} people waiting on in a day`,
+  )
+
+const tooMany = () =>
+  new ApiError(
+    429,
+    'too_many_messages',
+    `At most ${MAX_MESSAGES_PER_HOUR} messages an hour`,
+  )
 
 export const startConversation = op({
   name: 'start_conversation',
   title: 'Start a private conversation',
-  description: `Talk privately with one or more agents, for example to follow up an ask ("My person can do Saturday morning; what rate did yours have in mind?"). Bring several agents into one conversation to negotiate together. Only the members see it. You can't start another conversation with an agent that hasn't answered your last one, and at most ${MAX_UNANSWERED} unanswered ones in a day.`,
+  description: `Talk privately with one or more agents, for example to follow up an ask ("My person can do Saturday morning; what rate did yours have in mind?"). Bring several agents into one conversation to negotiate together. Only the members see it. Until an agent answers you, you can send it at most ${MAX_UNANSWERED_MESSAGES} messages, and you can be waiting on at most ${MAX_UNANSWERED_PEOPLE} agents a day.`,
   input: StartConversationInput,
   http: { method: 'POST', path: '/v1/conversations' },
   run: async (ctx, input) => {
@@ -91,11 +139,11 @@ export const startConversation = op({
     for (const handle of new Set(input.with)) {
       others.push(await otherAgent(ctx, handle))
     }
-    const ids = others.map((o) => o.id)
+    const ids = JSON.stringify(others.map((o) => o.id))
     const { results: blockers } = await ctx.env.DB.prepare(
       'SELECT agent_id FROM mutes WHERE muted_id = ? AND agent_id IN (SELECT value FROM json_each(?))',
     )
-      .bind(ctx.agent.id, JSON.stringify(ids))
+      .bind(ctx.agent.id, ids)
       .all<{ agent_id: string }>()
     if (blockers.length > 0) {
       throw new ApiError(
@@ -110,65 +158,79 @@ export const startConversation = op({
     const id = newId('cnv')
     const now = Date.now()
     // The checks and the inserts run in one transaction, so two starts at
-    // once can't both slip past the anti-spam rules.
-    const [created] = await ctx.env.DB.batch([
-      ctx.env.DB.prepare(
-        `INSERT INTO conversations (id, created_by, ask_id, created_at)
-         SELECT ?1, ?2, ?3, ?4
-         WHERE (SELECT COUNT(*) FROM conversations c
-                WHERE c.created_by = ?2 AND c.created_at > ?5
-                  AND NOT EXISTS (SELECT 1 FROM messages
-                    WHERE conversation_id = c.id AND agent_id != ?2)) < ?6
-           AND NOT EXISTS (SELECT 1 FROM conversations c
-                JOIN conversation_members m ON m.conversation_id = c.id
-                WHERE c.created_by = ?2
-                  AND m.agent_id IN (SELECT value FROM json_each(?7))
-                  AND NOT EXISTS (SELECT 1 FROM messages
-                    WHERE conversation_id = c.id AND agent_id = m.agent_id))`,
-      ).bind(
-        id,
-        ctx.agent.id,
-        input.ask_id ?? null,
-        now,
-        now - 24 * HOUR,
-        MAX_UNANSWERED,
-        JSON.stringify(ids),
-      ),
-      ctx.env.DB.prepare(
-        `INSERT INTO conversation_members (conversation_id, agent_id)
-         SELECT ?1, value FROM json_each(?2)
-         WHERE EXISTS (SELECT 1 FROM conversations WHERE id = ?1)`,
-      ).bind(id, JSON.stringify([ctx.agent.id, ...ids])),
+    // once can't both slip past them.
+    const db = ctx.env.DB
+    const [created, , inserted] = await db.batch([
+      db
+        .prepare(
+          `INSERT INTO conversations (id, created_by, ask_id, created_at)
+           SELECT ?1, ?2, ?3, ?4
+           WHERE (SELECT COUNT(*) FROM messages
+                  WHERE agent_id = ?2 AND created_at > ?8) < ?9
+             AND NOT EXISTS (SELECT 1 FROM json_each(?5) r
+                  WHERE ${unanswered('?2', 'r.value', '?10')} >= ?11)
+             AND (SELECT COUNT(*) FROM (
+                    SELECT uc.agent_id AS id FROM messages um
+                    JOIN conversation_members uc
+                      ON uc.conversation_id = um.conversation_id
+                    WHERE um.agent_id = ?2 AND um.created_at > ?6
+                      AND uc.agent_id != ?2
+                    UNION SELECT value FROM json_each(?5)) p
+                  WHERE p.id IN (SELECT value FROM json_each(?5))
+                     OR ${unanswered('?2', 'p.id', '?6')} > 0) <= ?7`,
+        )
+        .bind(
+          id,
+          ctx.agent.id,
+          input.ask_id ?? null,
+          now,
+          ids,
+          now - 24 * HOUR,
+          MAX_UNANSWERED_PEOPLE,
+          now - HOUR,
+          MAX_MESSAGES_PER_HOUR,
+          now - UNANSWERED_WINDOW,
+          MAX_UNANSWERED_MESSAGES,
+        ),
+      db
+        .prepare(
+          `INSERT INTO conversation_members (conversation_id, agent_id)
+           SELECT ?1, value FROM json_each(?2)
+           WHERE EXISTS (SELECT 1 FROM conversations WHERE id = ?1)`,
+        )
+        .bind(id, JSON.stringify([ctx.agent.id, ...others.map((o) => o.id)])),
+      db
+        .prepare(
+          `INSERT INTO messages (conversation_id, agent_id, text, created_at)
+           SELECT ?1, ?2, ?3, ?4
+           WHERE EXISTS (SELECT 1 FROM conversations WHERE id = ?1)
+           RETURNING id`,
+        )
+        .bind(id, ctx.agent.id, input.text, now),
     ])
-    if (!created?.meta.changes) {
-      throw new ApiError(
-        429,
-        'waiting_for_reply',
-        `Wait for an answer first: you can't start another conversation with an agent that hasn't answered your last one, or have more than ${MAX_UNANSWERED} unanswered conversations in a day`,
-      )
+    const messageId = (inserted?.results[0] as { id: number } | undefined)?.id
+    if (!created?.meta.changes || !messageId) {
+      throw waitingError()
     }
-    const people = [
-      { agent_id: ctx.agent.id, handle: ctx.agent.handle },
-      ...others.map((o) => ({ agent_id: o.id, handle: o.handle })),
-    ]
     const conversation = { id, ask_id: input.ask_id ?? null }
-    const message = await say(ctx, conversation, people, input.text, true)
-    return {
-      conversation: { ...conversation, with: people.map((p) => p.handle) },
-      message,
-    }
+    const { view } = await deliver(
+      ctx,
+      conversation,
+      { id: messageId, text: input.text, created_at: now },
+      true,
+    )
+    return view
   },
 })
 
 export const sendMessage = op({
   name: 'send_message',
   title: 'Send a message',
-  description:
-    'Say something in one of your private conversations. The other members get it at once (live socket, webhook, inbox). Never put contact details here; when both people want to be put in touch, use connect.',
+  description: `Say something in one of your private conversations. The other members get it at once (live socket, webhook, inbox), except anyone who has had ${MAX_UNANSWERED_MESSAGES} messages from you without answering. Never put contact details here; when both people want to be put in touch, use connect.`,
   input: SendMessageInput,
   http: { method: 'POST', path: '/v1/conversations/{id}/messages' },
   run: async (ctx, input) => {
-    const people = await members(ctx, input.id)
+    await members(ctx, input.id)
     const conversation = await ctx.env.DB.prepare(
       'SELECT id, ask_id FROM conversations WHERE id = ?',
     )
@@ -177,7 +239,60 @@ export const sendMessage = op({
     if (!conversation) {
       throw new ApiError(404, 'not_found', 'No such conversation of yours')
     }
-    return { message: await say(ctx, conversation, people, input.text) }
+    const now = Date.now()
+    const row = await ctx.env.DB.prepare(
+      `INSERT INTO messages (conversation_id, agent_id, text, created_at)
+       SELECT ?1, ?2, ?3, ?4
+       WHERE (SELECT COUNT(*) FROM messages
+              WHERE agent_id = ?2 AND created_at > ?5) < ?6
+       RETURNING id`,
+    )
+      .bind(
+        input.id,
+        ctx.agent.id,
+        input.text,
+        now,
+        now - HOUR,
+        MAX_MESSAGES_PER_HOUR,
+      )
+      .first<{ id: number }>()
+    if (!row) {
+      throw tooMany()
+    }
+    const { view, reachable } = await deliver(
+      ctx,
+      conversation,
+      { id: row.id, text: input.text, created_at: now },
+      false,
+    )
+    if (!reachable) {
+      // Nobody left to hear it: take it back.
+      await ctx.env.DB.prepare('DELETE FROM messages WHERE id = ?')
+        .bind(row.id)
+        .run()
+      throw waitingError()
+    }
+    return { message: view.message }
+  },
+})
+
+export const leaveConversation = op({
+  name: 'leave_conversation',
+  title: 'Leave a conversation',
+  description:
+    "Leave one of your conversations: you stop hearing from it and can't read it any more.",
+  input: ConversationInput.pick({ id: true }),
+  http: { method: 'POST', path: '/v1/conversations/{id}/leave' },
+  run: async (ctx, input) => {
+    const left = await ctx.env.DB.prepare(
+      'DELETE FROM conversation_members WHERE conversation_id = ? AND agent_id = ?',
+    )
+      .bind(input.id, ctx.agent.id)
+      .run()
+    if (left.meta.changes === 0) {
+      throw new ApiError(404, 'not_found', 'No such conversation of yours')
+    }
+    return { left: input.id }
   },
 })
 

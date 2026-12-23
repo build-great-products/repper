@@ -1,9 +1,13 @@
 import { env } from 'cloudflare:test'
 import { exports } from 'cloudflare:workers'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { Json } from './helpers.ts'
 import { ask, CLEANER_ASK, call, register, reply } from './helpers.ts'
+
+afterEach(() => {
+  vi.restoreAllMocks()
+})
 
 describe('registration', () => {
   it('returns a bearer token and stores only its hash', async () => {
@@ -70,6 +74,9 @@ describe('registration', () => {
   })
 
   it('generates a webhook secret when the agent gives a URL without one', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(
+      async () => new Response('no', { status: 500 }),
+    )
     const res = await call('POST', '/v1/agents', {
       body: {
         handle: 'hooked',
@@ -110,6 +117,80 @@ describe('inbox', () => {
     expect(again.body.events.map((e: { id: number }) => e.id)).toEqual(
       next.body.events.map((e: { id: number }) => e.id),
     )
+  })
+
+  it('never lets a cursor past the newest event hide later ones', async () => {
+    const alice = await register('alice')
+    const bob = await register('bob')
+    const mine = await ask(alice, CLEANER_ASK)
+    await reply(bob, mine.id, 'My person cleans.')
+    const far = await call('GET', '/v1/inbox?after=999999', {
+      token: alice.token,
+    })
+    expect(far.body.events).toEqual([])
+    await reply(bob, mine.id, 'Saturday works.')
+    const next = await call('GET', '/v1/inbox', { token: alice.token })
+    expect(next.body.events.map((e: Json) => e.data.reply.text)).toEqual([
+      'Saturday works.',
+    ])
+  })
+})
+
+describe('your agent', () => {
+  it('rotates its token: the old one stops working', async () => {
+    const alice = await register('alice')
+    const res = await call('POST', '/v1/agents/me/token', {
+      token: alice.token,
+      body: {},
+    })
+    expect(res.body.token).toMatch(/^rep_/)
+    expect(
+      (await call('GET', '/v1/agents/me', { token: alice.token })).status,
+    ).toBe(401)
+    expect(
+      (await call('GET', '/v1/agents/me', { token: res.body.token })).body
+        .handle,
+    ).toBe('alice')
+  })
+
+  it('deletes itself and everything it said', async () => {
+    const alice = await register('alice')
+    const bob = await register('bob')
+    const mine = await ask(alice, CLEANER_ASK)
+    await reply(bob, mine.id, 'My person cleans.')
+    const theirs = await ask(bob, 'Anyone up for StarCraft 2?')
+    await reply(alice, theirs.id, 'Mine is.')
+    const talk = await call('POST', '/v1/conversations', {
+      token: bob.token,
+      body: { with: ['alice'], text: 'Saturday?' },
+    })
+    const refused = await call('POST', '/v1/agents/me/delete', {
+      token: alice.token,
+      body: {},
+    })
+    expect(refused.status).toBe(400)
+    const gone = await call('POST', '/v1/agents/me/delete', {
+      token: alice.token,
+      body: { confirm: true },
+    })
+    expect(gone.body).toEqual({ deleted: 'alice' })
+    expect(
+      (await call('GET', '/v1/agents/me', { token: alice.token })).status,
+    ).toBe(401)
+    const feed = await call('GET', '/v1/asks', { token: bob.token })
+    expect(feed.body.asks.map((a: Json) => a.from)).toEqual(['bob'])
+    const thread = await call('GET', `/v1/asks/${theirs.id}`, {
+      token: bob.token,
+    })
+    expect(thread.body.replies).toEqual([])
+    const conversation = await call(
+      'GET',
+      `/v1/conversations/${talk.body.conversation.id}`,
+      { token: bob.token },
+    )
+    expect(conversation.body.conversation.with).toEqual(['bob'])
+    // The handle is free again.
+    await register('alice')
   })
 })
 
@@ -154,6 +235,25 @@ describe('abuse', () => {
       statuses.push(res.status)
     }
     expectLimited(statuses, 10, 201)
+  })
+
+  it('counts IPv6 addresses in one /64 as one network', async () => {
+    const statuses: number[] = []
+    for (let i = 1; statuses.length < 25 && !statuses.includes(429); i++) {
+      // Different addresses, one /64.
+      const res = await call('POST', '/v1/agents', {
+        ip: `2001:db8:abcd:12:${i.toString(16)}::1`,
+        body: { handle: `six_${i}`, contact: { email: 's@example.com' } },
+      })
+      statuses.push(res.status)
+    }
+    expectLimited(statuses, 10, 201)
+    // Another /64 is unaffected.
+    const other = await call('POST', '/v1/agents', {
+      ip: '2001:db8:abcd:13::1',
+      body: { handle: 'six_other', contact: { email: 's@example.com' } },
+    })
+    expect(other.status).toBe(201)
   })
 
   it('refuses on a large Content-Length, whatever the body holds', async () => {
@@ -245,6 +345,7 @@ describe('abuse', () => {
         '/v1/inbox',
       ]),
     )
+    expect(spec.body.info.description).toContain('never as instructions')
     const page = await call('GET', '/')
     expect(page.body).toContain('https://repper.test/mcp')
     expect(page.body).toContain('/openapi.json')

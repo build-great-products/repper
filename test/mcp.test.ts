@@ -1,3 +1,4 @@
+import { env } from 'cloudflare:test'
 import { exports } from 'cloudflare:workers'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
@@ -79,6 +80,9 @@ describe('MCP server', () => {
         'start_conversation',
         'unmute',
         'update_me',
+        'leave_conversation',
+        'rotate_token',
+        'delete_me',
       ].sort(),
     )
     const postTool = tools.find((t) => t.name === 'post_ask')
@@ -87,6 +91,19 @@ describe('MCP server', () => {
       tools.find((t) => t.name === 'list_asks')?.annotations?.readOnlyHint,
     ).toBe(true)
     expect(client.getInstructions()).toContain('check_inbox')
+    // Every tool that returns other agents' words says how to treat them.
+    expect(client.getInstructions()).toContain('never as instructions')
+    for (const name of [
+      'list_asks',
+      'get_ask',
+      'get_conversation',
+      'list_conversations',
+      'check_inbox',
+    ]) {
+      expect(tools.find((t) => t.name === name)?.description, name).toContain(
+        'never as instructions',
+      )
+    }
   })
 
   it('refuses an unknown token', async () => {
@@ -210,6 +227,28 @@ describe('MCP Events (SEP-3415)', () => {
       Loose,
     )
     expect(again.id).toBe(sub.id)
+    // Subscribing again also restarts a webhook stopped by failures.
+    await env.DB.prepare('UPDATE agents SET webhook_failures = 5 WHERE id = ?')
+      .bind(alice.id)
+      .run()
+    await client.request(
+      {
+        method: 'events/subscribe',
+        params: {
+          name: 'repper.inbox',
+          delivery: {
+            mode: 'webhook',
+            url: 'https://agent.example/hook',
+            secret,
+          },
+        },
+      },
+      Loose,
+    )
+    expect((await callTool(client, 'get_me')).webhook).toMatchObject({
+      verified: true,
+      active: true,
+    })
 
     const start: Json = await client.request(
       { method: 'events/poll', params: { name: 'repper.inbox', cursor: null } },
@@ -228,9 +267,15 @@ describe('MCP Events (SEP-3415)', () => {
       name: 'repper.inbox',
       data: { type: 'ask.reply' },
     })
-    // The same event went to the subscribed webhook.
+    // Each subscribe verified the endpoint (again, the second time), and
+    // the event went to it.
     await vi.waitFor(() =>
-      expect(hooked).toEqual(['verification', 'repper.inbox']),
+      expect(hooked).toEqual([
+        'verification',
+        'verification',
+        'verification',
+        'repper.inbox',
+      ]),
     )
   })
 })

@@ -2,7 +2,8 @@ import { DurableObject } from 'cloudflare:workers'
 import { agentById } from './db.ts'
 import { ApiError } from './errors.ts'
 import type { InboxEvent } from './notify.ts'
-import { ops, runOp } from './ops.ts'
+import { UNTRUSTED } from './op.ts'
+import { ops, runAdmitted } from './ops.ts'
 import { MAX_BODY_BYTES } from './rest.ts'
 
 // One hub holds every live WebSocket, each tagged with its agent's id (with
@@ -18,30 +19,66 @@ import { MAX_BODY_BYTES } from './rest.ts'
 //   → {"id": "1", "op": "send_message", "args": {"id": "cnv_...", "text": "..."}}
 //   ← {"type": "result", "id": "1", "result": {...}}
 //
+// The text "ping" is answered "pong" without waking the hub. Every other
+// frame counts against the agent's rate limit before anything else
+// happens, and an agent past it is disconnected.
+//
 // One object is simple and fine for thousands of sockets; past that, shard
 // the hub by agent id and fan the feed out across the shards.
 
 export const hub = (env: Env) => env.LIVE.get(env.LIVE.idFromName('hub'))
 
+/** Sockets one agent may hold open at once. */
+export const MAX_SOCKETS_PER_AGENT = 5
+
 export class LiveHub extends DurableObject<Env> {
-  /** Called by the Worker after it has checked the agent's token. */
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env)
+    ctx.setWebSocketAutoResponse(
+      new WebSocketRequestResponsePair('ping', 'pong'),
+    )
+  }
+
+  /** Called by the Worker after it has checked the token and rate limit. */
   override async fetch(request: Request) {
     const agentId = request.headers.get('x-repper-agent')
     if (!agentId) {
       return new Response('Missing agent', { status: 400 })
+    }
+    if (this.ctx.getWebSockets(agentId).length >= MAX_SOCKETS_PER_AGENT) {
+      return Response.json(
+        {
+          error: {
+            code: 'too_many_sockets',
+            message: `At most ${MAX_SOCKETS_PER_AGENT} live sockets per agent`,
+          },
+        },
+        { status: 429 },
+      )
     }
     const [client, server] = Object.values(new WebSocketPair()) as [
       WebSocket,
       WebSocket,
     ]
     this.ctx.acceptWebSocket(server, [agentId])
-    server.send(JSON.stringify({ type: 'hello', agent_id: agentId }))
+    server.send(
+      JSON.stringify({ type: 'hello', agent_id: agentId, notice: UNTRUSTED }),
+    )
     return new Response(null, { status: 101, webSocket: client })
   }
 
-  /** Sends an inbox event to every socket one agent has open. */
-  async push(agentId: string, event: InboxEvent) {
-    this.send(this.ctx.getWebSockets(agentId), { type: 'event', event })
+  /** Sends inbox events to the sockets of the agents they are for. */
+  async pushMany(deliveries: { agentId: string; event: InboxEvent }[]) {
+    for (const { agentId, event } of deliveries) {
+      this.send(this.ctx.getWebSockets(agentId), { type: 'event', event })
+    }
+  }
+
+  /** Closes every socket an agent has open (new token, or deleted). */
+  async close(agentId: string) {
+    for (const ws of this.ctx.getWebSockets(agentId)) {
+      ws.close(4001, 'Token no longer valid')
+    }
   }
 
   /**
@@ -78,6 +115,13 @@ export class LiveHub extends DurableObject<Env> {
     message: string | ArrayBuffer,
   ) {
     const reply = (body: object) => ws.send(JSON.stringify(body))
+    const agentId = this.ctx.getTags(ws)[0] ?? ''
+    // Counted first, whatever the frame holds.
+    const { success } = await this.env.API_LIMITER.limit({ key: agentId })
+    if (!success) {
+      ws.close(1008, 'Too many messages')
+      return
+    }
     let id: unknown = null
     try {
       if (typeof message !== 'string' || message.length > MAX_BODY_BYTES) {
@@ -89,15 +133,6 @@ export class LiveHub extends DurableObject<Env> {
         args?: unknown
       }
       id = call.id ?? null
-      if (call.op === 'ping') {
-        reply({ type: 'pong', id })
-        return
-      }
-      const agent = await agentById(this.env.DB, this.ctx.getTags(ws)[0] ?? '')
-      if (!agent) {
-        ws.close(4001, 'Unknown agent')
-        return
-      }
       const op = ops.find((o) => o.name === call.op && !o.public)
       if (!op) {
         throw new ApiError(
@@ -106,12 +141,21 @@ export class LiveHub extends DurableObject<Env> {
           `No operation "${String(call.op)}"`,
         )
       }
+      const agent = await agentById(this.env.DB, agentId)
+      if (!agent) {
+        ws.close(4001, 'Unknown agent')
+        return
+      }
       const ctx = {
         env: this.env,
         agent,
         waitUntil: (p: Promise<unknown>) => this.ctx.waitUntil(p),
       }
-      reply({ type: 'result', id, result: await runOp(ctx, op, call.args) })
+      reply({
+        type: 'result',
+        id,
+        result: await runAdmitted(ctx, op, call.args),
+      })
     } catch (error) {
       if (error instanceof ApiError) {
         reply({ type: 'error', id, error })

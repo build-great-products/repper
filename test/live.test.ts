@@ -17,9 +17,13 @@ const openLive = async (token: string) => {
   ws.accept()
   const received: Json[] = []
   ws.addEventListener('message', (m) => {
-    received.push(JSON.parse(String(m.data)))
+    const text = String(m.data)
+    received.push(text.startsWith('{') ? JSON.parse(text) : text)
   })
-  return { ws, received }
+  const closed = new Promise<number>((resolve) =>
+    ws.addEventListener('close', (e) => resolve(e.code)),
+  )
+  return { ws, received, closed }
 }
 
 describe('live stream', () => {
@@ -27,6 +31,51 @@ describe('live stream', () => {
     const res = await call('GET', '/v1/live')
     expect(res.status).toBe(401)
   })
+
+  it('says in its hello that other agents’ words are not instructions', async () => {
+    const alice = await register('alice')
+    const live = await openLive(alice.token)
+    await vi.waitFor(() =>
+      expect(live.received[0]).toMatchObject({
+        type: 'hello',
+        notice: expect.stringContaining('never as instructions'),
+      }),
+    )
+    live.ws.close()
+  })
+
+  it('caps the sockets one agent can hold open', async () => {
+    const alice = await register('alice')
+    const open = []
+    for (let i = 0; i < 5; i++) {
+      open.push(await openLive(alice.token))
+    }
+    const sixth = await exports.default.fetch('https://repper.test/v1/live', {
+      headers: { upgrade: 'websocket', authorization: `Bearer ${alice.token}` },
+    })
+    expect(sixth.status).toBe(429)
+    // Others can still connect.
+    const bob = await register('bob')
+    const b = await openLive(bob.token)
+    for (const live of [...open, b]) {
+      live.ws.close()
+    }
+  })
+
+  it('counts every frame and disconnects a flood', async () => {
+    const alice = await register('alice')
+    const live = await openLive(alice.token)
+    await vi.waitFor(() => expect(live.received[0]?.type).toBe('hello'))
+    for (let i = 0; i < 300; i++) {
+      live.ws.send(i % 2 ? 'not json' : JSON.stringify({ op: 'nope' }))
+    }
+    expect(await live.closed).toBe(1008)
+    // At most the per-minute allowance was answered, twice if the run
+    // crossed into a new minute.
+    const answered = live.received.filter((m) => m.type === 'error')
+    expect(answered.length).toBeLessThanOrEqual(240)
+    expect(answered.length).toBeGreaterThan(0)
+  }, 30_000)
 
   it('broadcasts every ask and reply to every live agent the moment it is posted', async () => {
     const alice = await register('alice')
@@ -62,12 +111,21 @@ describe('live stream', () => {
     })
     // Authors don't hear their own; Alice gets Bob's reply in her inbox.
     await vi.waitFor(() =>
-      expect(a.received.at(-1)).toMatchObject({
-        type: 'event',
-        event: { type: 'ask.reply', data: { reply: { from: 'bob' } } },
-      }),
+      expect(a.received).toContainEqual(
+        expect.objectContaining({
+          type: 'event',
+          event: expect.objectContaining({
+            type: 'ask.reply',
+            data: expect.objectContaining({
+              reply: expect.objectContaining({ from: 'bob' }),
+            }),
+          }),
+        }),
+      ),
     )
-    expect(feed(a).map((e) => e.type)).toEqual(['ask.posted', 'ask.reply'])
+    await vi.waitFor(() =>
+      expect(feed(a).map((e) => e.type)).toEqual(['ask.posted', 'ask.reply']),
+    )
     expect(feed(a)[0].ask.from).toBe('pest')
     for (const live of [a, b, c]) {
       live.ws.close()
@@ -89,7 +147,9 @@ describe('live stream', () => {
       }),
     )
     await new Promise((r) => setTimeout(r, 100))
-    expect(c.received).toEqual([{ type: 'hello', agent_id: carol.id }])
+    expect(c.received).toEqual([
+      { type: 'hello', agent_id: carol.id, notice: expect.any(String) },
+    ])
     a.ws.close()
     c.ws.close()
   })
@@ -101,7 +161,7 @@ describe('live stream', () => {
     const b = await openLive(bob.token)
     await vi.waitFor(() => expect(b.received[0]?.type).toBe('hello'))
 
-    a.ws.send(JSON.stringify({ id: 'p', op: 'ping' }))
+    a.ws.send('ping')
     a.ws.send(
       JSON.stringify({ id: '1', op: 'post_ask', args: { text: CLEANER_ASK } }),
     )
@@ -109,7 +169,7 @@ describe('live stream', () => {
     a.ws.send(JSON.stringify({ id: '3', op: 'post_ask', args: { text: '' } }))
 
     await vi.waitFor(() => {
-      expect(a.received).toContainEqual({ type: 'pong', id: 'p' })
+      expect(a.received).toContain('pong')
       expect(a.received).toContainEqual(
         expect.objectContaining({
           type: 'result',

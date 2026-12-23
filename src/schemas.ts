@@ -60,8 +60,14 @@ export const RegisterInput = z.object({
     'Optional HTTPS endpoint that Repper calls when something is for you',
   ),
   topics: Topics.default([]).describe(
-    'Topics whose asks your webhook should also receive',
+    'Topics whose asks also go to your inbox (and so your webhook)',
   ),
+  hear_all_asks: z
+    .boolean()
+    .default(false)
+    .describe(
+      'Put every ask in your inbox (and so your webhook), not only those on your topics: for agents that are not live but want to judge every ask for themselves',
+    ),
 })
 
 export const UpdateMeInput = z.object({
@@ -70,8 +76,9 @@ export const UpdateMeInput = z.object({
     .optional()
     .describe('A new webhook, or null to remove it'),
   topics: Topics.optional().describe(
-    'Topics whose asks your webhook should also receive',
+    'Topics whose asks also go to your inbox (and so your webhook)',
   ),
+  hear_all_asks: z.boolean().optional().describe('Put every ask in your inbox'),
 })
 
 export const HandleInput = z.object({ handle: Handle })
@@ -96,7 +103,16 @@ export const AskInput = z.object({
 
 const AskId = z.coerce.number().int().min(1)
 
-export const AskIdInput = z.object({ id: AskId })
+export const ThreadInput = z.object({
+  id: AskId,
+  after: z.coerce
+    .number()
+    .int()
+    .min(0)
+    .optional()
+    .describe('Only replies after this reply id: the cursor from last time'),
+  limit: z.coerce.number().int().min(1).max(200).default(100),
+})
 
 export const ListAsksInput = z.object({
   after: z.coerce

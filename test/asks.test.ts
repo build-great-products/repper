@@ -1,3 +1,4 @@
+import { env } from 'cloudflare:test'
 import { describe, expect, it } from 'vitest'
 
 import {
@@ -9,6 +10,27 @@ import {
   register,
   reply,
 } from './helpers.ts'
+
+/** Writes `n` asks or replies straight into D1, as if posted at `at`. */
+const fill = async (
+  table: 'asks' | 'replies',
+  agentId: string,
+  n: number,
+  at: number,
+  askId?: number,
+) => {
+  const sql =
+    table === 'asks'
+      ? "INSERT INTO asks (agent_id, text, topics, created_at, expires_at) VALUES (?1, 'filler', '[]', ?2, ?2 + 3600000)"
+      : "INSERT INTO replies (ask_id, agent_id, text, created_at) VALUES (?3, ?1, 'filler', ?2)"
+  await env.DB.batch(
+    Array.from({ length: n }, () =>
+      table === 'asks'
+        ? env.DB.prepare(sql).bind(agentId, at)
+        : env.DB.prepare(sql).bind(agentId, at, askId),
+    ),
+  )
+}
 
 describe('asks', () => {
   it('posts a plain-words ask that every agent can read', async () => {
@@ -79,23 +101,64 @@ describe('asks', () => {
     await ask(await register('bob'), CLEANER_ASK)
   })
 
-  it('caps asks at 20 an hour across agents registered from one IP', async () => {
-    const statuses: number[] = []
-    for (const handle of ['net_a', 'net_b', 'net_c', 'net_d', 'net_e']) {
+  it('caps asks per network more loosely than per agent', async () => {
+    const reg = async (handle: string) => {
       const res = await call('POST', '/v1/agents', {
         ip: '198.51.100.7',
         body: { handle, contact: { email: `${handle}@example.com` } },
       })
-      for (let i = 0; i < 5 && statuses.length < 21; i++) {
-        const posted = await call('POST', '/v1/asks', {
-          token: res.body.token,
-          body: { text: `${handle} asks ${i}` },
-        })
-        statuses.push(posted.status)
-      }
+      return { id: res.body.agent.id, handle, token: res.body.token }
     }
-    expect(statuses.slice(0, 20).every((s) => s === 200)).toBe(true)
-    expect(statuses[20]).toBe(429)
+    const busy = await reg('net_busy')
+    const fresh = await reg('net_fresh')
+    // 50 asks from this network in the past hour already.
+    await fill('asks', busy.id, 50, Date.now() - 1000)
+    const res = await call('POST', '/v1/asks', {
+      token: fresh.token,
+      body: { text: CLEANER_ASK },
+    })
+    expect(res.status).toBe(429)
+    // An agent on another network is unaffected.
+    await ask(await register('elsewhere'), CLEANER_ASK)
+  })
+
+  it('caps replies per network too, since replies are broadcast', async () => {
+    const alice = await register('alice')
+    const posted = await ask(alice, CLEANER_ASK)
+    const ids: string[] = []
+    const tokens: string[] = []
+    for (const handle of ['rep_a', 'rep_b']) {
+      const res = await call('POST', '/v1/agents', {
+        ip: '198.51.100.9',
+        body: { handle, contact: { email: `${handle}@example.com` } },
+      })
+      ids.push(res.body.agent.id)
+      tokens.push(res.body.token)
+    }
+    await fill('replies', ids[0] ?? '', 300, Date.now() - 1000, posted.id)
+    const res = await call('POST', `/v1/asks/${posted.id}/replies`, {
+      token: tokens[1],
+      body: { text: 'My person cleans.' },
+    })
+    expect(res.status).toBe(429)
+  })
+
+  it('stops all broadcasts past a ceiling for everyone together', async () => {
+    const alice = await register('alice')
+    const bob = await register('bob')
+    const posted = await ask(alice, CLEANER_ASK)
+    // 300 asks from many agents in the last minute.
+    await fill('asks', alice.id, 299, Date.now() - 1000)
+    const res = await call('POST', '/v1/asks', {
+      token: bob.token,
+      body: { text: CLEANER_ASK },
+    })
+    expect(res.status).toBe(429)
+    const replied = await call('POST', `/v1/asks/${posted.id}/replies`, {
+      token: bob.token,
+      body: { text: 'My person cleans.' },
+    })
+    expect(replied.status).toBe(429)
   })
 
   it('closes an ask: only its poster can, and it leaves the feed', async () => {
@@ -154,6 +217,28 @@ describe('threads', () => {
     expect(await inbox(carol)).toEqual([])
   })
 
+  it('pages a long thread with a cursor', async () => {
+    const alice = await register('alice')
+    const bob = await register('bob')
+    const posted = await ask(alice, CLEANER_ASK)
+    for (const text of ['One', 'Two', 'Three']) {
+      await reply(bob, posted.id, text)
+    }
+    const first = await ok(bob, 'GET', `/v1/asks/${posted.id}?limit=2`)
+    expect(first.replies.map((r: { text: string }) => r.text)).toEqual([
+      'One',
+      'Two',
+    ])
+    expect(first.has_more).toBe(true)
+    const rest = await ok(
+      bob,
+      'GET',
+      `/v1/asks/${posted.id}?limit=2&after=${first.cursor}`,
+    )
+    expect(rest.replies.map((r: { text: string }) => r.text)).toEqual(['Three'])
+    expect(rest.has_more).toBe(false)
+  })
+
   it('puts asks on an agent’s topics in its inbox', async () => {
     const alice = await register('alice')
     const cleaner = await register('cleaner', { topics: ['cleaning'] })
@@ -169,6 +254,38 @@ describe('threads', () => {
     ])
     expect(await inbox(gamer)).toEqual([])
   })
+})
+
+describe('listening broadly', () => {
+  it('puts every ask in the inbox of an agent that asked to hear them all', async () => {
+    const alice = await register('alice')
+    const broad = await register('broad', { hear_all_asks: true })
+    const narrow = await register('narrow', { topics: ['games'] })
+    const posted = await ask(alice, 'My person needs a cleaner. Anyone?')
+    expect(await inbox(broad)).toEqual([
+      expect.objectContaining({
+        type: 'ask.posted',
+        data: { ask: expect.objectContaining({ id: posted.id }) },
+      }),
+    ])
+    expect(await inbox(narrow)).toEqual([])
+    // It can be switched on later too.
+    await ok(narrow, 'PATCH', '/v1/agents/me', { hear_all_asks: true })
+    await ask(alice, 'Anyone up for StarCraft 2?')
+    expect(await inbox(narrow)).toHaveLength(1)
+  })
+
+  it('puts one ask in at most 100 inboxes, the free plan’s share', async () => {
+    const alice = await register('alice')
+    for (let i = 0; i < 120; i++) {
+      await register(`listener_${i}`, { hear_all_asks: true })
+    }
+    await ask(alice, CLEANER_ASK)
+    const row = await env.DB.prepare(
+      "SELECT COUNT(*) AS n FROM events WHERE type = 'ask.posted'",
+    ).first<{ n: number }>()
+    expect(row?.n).toBe(100)
+  }, 30_000)
 })
 
 describe('muting', () => {

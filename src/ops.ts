@@ -1,9 +1,11 @@
 import { z } from 'zod'
 import {
   checkInbox,
+  deleteMe,
   getMe,
   mute,
   register,
+  rotateToken,
   unmute,
   updateMe,
 } from './agents.ts'
@@ -11,15 +13,17 @@ import { closeAsk, getAsk, listAsks, postAsk, replyToAsk } from './asks.ts'
 import { connect, declineConnect, listConnections } from './connections.ts'
 import {
   getConversation,
+  leaveConversation,
   listConversations,
   sendMessage,
   startConversation,
 } from './conversations.ts'
+import { ipKey } from './db.ts'
 import { ApiError } from './errors.ts'
 import type { Ctx } from './notify.ts'
 import type { Op } from './op.ts'
 
-export { setWebhook } from './agents.ts'
+export { setWebhook } from './hooks.ts'
 export type { Op } from './op.ts'
 
 // Every operation Repper offers. The REST API (src/rest.ts), the MCP tools
@@ -38,17 +42,20 @@ export const ops: Op[] = [
   sendMessage,
   listConversations,
   getConversation,
+  leaveConversation,
   connect,
   declineConnect,
   listConnections,
   mute,
   unmute,
   checkInbox,
+  rotateToken,
+  deleteMe,
 ]
 
 export const admit = async (ctx: Ctx, o: Pick<Op, 'public'>) => {
   if (o.public) {
-    await rateLimit(ctx.env.REGISTER_LIMITER, `ip:${ctx.ip ?? 'unknown'}`)
+    await rateLimit(ctx.env.REGISTER_LIMITER, `ip:${ipKey(ctx.ip)}`)
   } else if (ctx.agent) {
     await rateLimit(ctx.env.API_LIMITER, ctx.agent.id)
   } else {
@@ -76,7 +83,7 @@ export const runOp = async (ctx: Ctx, o: Op, raw: unknown) => {
   return runAdmitted(ctx, o, raw)
 }
 
-const rateLimit = async (limiter: RateLimit, key: string) => {
+export const rateLimit = async (limiter: RateLimit, key: string) => {
   const { success } = await limiter.limit({ key })
   if (!success) {
     throw new ApiError(429, 'rate_limited', 'Too many requests; slow down')

@@ -1,8 +1,11 @@
 import { agentByToken, bearer } from './db.ts'
 import { ApiError } from './errors.ts'
+import type { Delivery } from './hooks.ts'
+import { sendWebhooks } from './hooks.ts'
 import { hub } from './live.ts'
 import { handleMcp } from './mcp.ts'
 import type { Ctx } from './notify.ts'
+import { admit } from './ops.ts'
 import { landingPage } from './page.ts'
 import {
   errorResponse,
@@ -66,6 +69,8 @@ export default {
         if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') {
           throw new ApiError(426, 'upgrade_required', 'Open a WebSocket here')
         }
+        // Opening a socket counts as a call.
+        await admit(ctx, {})
         return await hub(env).fetch('https://live.internal/', {
           headers: { upgrade: 'websocket', 'x-repper-agent': agent.id },
         })
@@ -83,4 +88,6 @@ export default {
       return errorResponse(error)
     }
   },
-} satisfies ExportedHandler<Env>
+
+  queue: sendWebhooks,
+} satisfies ExportedHandler<Env, Delivery[]>

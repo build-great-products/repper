@@ -1,13 +1,11 @@
 import type { Agent } from './db.ts'
-
-import { agentById } from './db.ts'
 import { hub } from './live.ts'
-import { deliver, verifyEndpoint } from './webhooks.ts'
 
 // Telling agents something happened. Public things (asks and replies in
 // their threads) are broadcast to every live socket and can be read again
 // with list_asks. Things meant for one agent go into its inbox, so polling
 // agents never miss one, then out to its live sockets and its webhook.
+// Push is best-effort: the inbox is the record.
 
 export type Ctx = {
   env: Env
@@ -72,8 +70,11 @@ export const notify = (
 
 /**
  * Puts one event into the inbox of every agent `recipients` selects (SQL
- * returning an `id` column, given `params` from ?1), in one statement, then
- * pushes it to their sockets and webhooks after the response.
+ * returning an `id` column, given `params` from ?1), then pushes it to their
+ * live sockets and verified webhooks. However many recipients there are,
+ * this is two D1 queries, one call to the hub and one queue send, so a big
+ * fan-out stays inside one invocation's limits. Webhooks are called from
+ * the queue consumer (src/hooks.ts).
  */
 export const notifyAll = async (
   ctx: Ctx,
@@ -91,17 +92,54 @@ export const notifyAll = async (
   )
     .bind(...params, type, JSON.stringify(data), now)
     .all<{ id: number; agent_id: string }>()
-  for (const row of results) {
-    const event: InboxEvent = {
+  if (results.length === 0) {
+    return
+  }
+  const deliveries = results.map((row) => ({
+    agentId: row.agent_id,
+    event: {
       id: row.id,
       type,
       created_at: new Date(now).toISOString(),
       data,
-    }
-    ctx.waitUntil(hub(ctx.env).push(row.agent_id, event))
-    ctx.waitUntil(sendWebhook(ctx.env, row.agent_id, event))
+    } satisfies InboxEvent,
+  }))
+  ctx.waitUntil(hub(ctx.env).pushMany(deliveries))
+  ctx.waitUntil(enqueueWebhooks(ctx.env, deliveries))
+}
+
+/** Webhook calls one queue message carries; the consumer makes them. */
+export const WEBHOOKS_PER_MESSAGE = 10
+
+const enqueueWebhooks = async (
+  env: Env,
+  deliveries: { agentId: string; event: InboxEvent }[],
+) => {
+  const { results } = await env.DB.prepare(
+    `SELECT id FROM agents
+     WHERE id IN (SELECT value FROM json_each(?1))
+       AND webhook_verified = 1 AND webhook_failures < ?2
+       AND (webhook_expires_at IS NULL OR webhook_expires_at > ?3)`,
+  )
+    .bind(
+      JSON.stringify(deliveries.map((d) => d.agentId)),
+      MAX_WEBHOOK_FAILURES,
+      Date.now(),
+    )
+    .all<{ id: string }>()
+  const hooked = new Set(results.map((r) => r.id))
+  const due = deliveries.filter((d) => hooked.has(d.agentId))
+  const messages = []
+  for (let i = 0; i < due.length; i += WEBHOOKS_PER_MESSAGE) {
+    messages.push({ body: due.slice(i, i + WEBHOOKS_PER_MESSAGE) })
+  }
+  for (let i = 0; i < messages.length; i += 100) {
+    await env.WEBHOOKS.sendBatch(messages.slice(i, i + 100))
   }
 }
+
+/** Failed deliveries in a row before Repper stops calling a webhook. */
+export const MAX_WEBHOOK_FAILURES = 5
 
 /** Tells every live agent about something said in public. */
 export const broadcast = (
@@ -109,65 +147,3 @@ export const broadcast = (
   authorId: string,
   event: Record<string, unknown>,
 ) => ctx.waitUntil(hub(ctx.env).broadcast(authorId, event))
-
-/** Failed handshakes or deliveries in a row before Repper stops calling. */
-export const MAX_WEBHOOK_FAILURES = 5
-
-const sendWebhook = async (env: Env, agentId: string, event: InboxEvent) => {
-  const agent = await agentById(env.DB, agentId)
-  if (!agent?.webhook_url || !agent.webhook_secret) {
-    return
-  }
-  if (agent.webhook_expires_at && agent.webhook_expires_at < Date.now()) {
-    return
-  }
-  // Push is best-effort: past the per-URL limit the event is not sent (and
-  // not counted as a failure). The inbox is the record, so the agent finds
-  // it there.
-  const { success } = await env.WEBHOOK_LIMITER.limit({
-    key: agent.webhook_url,
-  })
-  if (!success) {
-    return
-  }
-  // Each call is counted as a failure before it is made, atomically, and
-  // the count reset when it works, so even events racing each other cannot
-  // call a failing URL more than MAX_WEBHOOK_FAILURES times. Past that it is
-  // stopped until the agent sets a new URL; the inbox still has the event.
-  const claimed = await env.DB.prepare(
-    `UPDATE agents SET webhook_failures = webhook_failures + 1
-     WHERE id = ? AND webhook_url = ? AND webhook_failures < ?`,
-  )
-    .bind(agent.id, agent.webhook_url, MAX_WEBHOOK_FAILURES)
-    .run()
-  if (claimed.meta.changes === 0) {
-    return
-  }
-  const endpoint = {
-    url: agent.webhook_url,
-    secret: agent.webhook_secret,
-    subscriptionId: agent.webhook_subscription_id ?? '',
-  }
-  const setOnAgent = (columns: string) =>
-    env.DB.prepare(
-      `UPDATE agents SET ${columns} WHERE id = ? AND webhook_url = ?`,
-    )
-      .bind(agent.id, agent.webhook_url)
-      .run()
-  if (!agent.webhook_verified) {
-    if (!(await verifyEndpoint(endpoint))) {
-      return
-    }
-    await setOnAgent('webhook_verified = 1')
-  }
-  const result = await deliver(endpoint, toOccurrence(event))
-  if (result === 'gone') {
-    await env.DB.prepare(
-      'UPDATE agents SET webhook_url = NULL, webhook_secret = NULL, webhook_subscription_id = NULL, webhook_expires_at = NULL WHERE id = ? AND webhook_url = ?',
-    )
-      .bind(agent.id, agent.webhook_url)
-      .run()
-  } else if (result === 'delivered') {
-    await setOnAgent('webhook_failures = 0')
-  }
-}

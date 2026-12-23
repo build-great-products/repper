@@ -1,9 +1,15 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { newWebhookSecret, sign, verify } from '../src/webhooks.ts'
-import { call, register, say, talk } from './helpers.ts'
+import type { Agent } from './helpers.ts'
+import { ask, call, register, talk } from './helpers.ts'
 
-const HOOK = 'https://agent.example/repper'
+/**
+ * A fresh endpoint host per test: challenges are rate-limited per host,
+ * and the limiter is shared across tests.
+ */
+const freshHook = () =>
+  `https://hooks-${crypto.randomUUID().slice(0, 8)}.example/repper`
 
 describe('signing', () => {
   // The test vector from the Standard Webhooks specification.
@@ -54,12 +60,8 @@ describe('delivery', () => {
   /** Captures what Repper posts to the agent's endpoint. */
   const captureWebhooks = () => {
     const sent: { url: string; headers: Headers; body: string }[] = []
-    const realFetch = globalThis.fetch
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const request = new Request(input, init)
-      if (!request.url.startsWith(HOOK)) {
-        return realFetch(input, init)
-      }
       const body = await request.text()
       sent.push({ url: request.url, headers: request.headers, body })
       const parsed = JSON.parse(body)
@@ -74,7 +76,8 @@ describe('delivery', () => {
   it('verifies the endpoint, then posts signed MCP Events occurrences', async () => {
     const sent = captureWebhooks()
     const secret = newWebhookSecret()
-    const alice = await register('alice', { webhook: { url: HOOK, secret } })
+    const url = freshHook()
+    const alice = await register('alice', { webhook: { url, secret } })
     const bob = await register('bob')
     await talk(bob, [alice], 'My person cleans. Saturday?')
 
@@ -104,8 +107,19 @@ describe('delivery', () => {
     expect(event.headers.get('webhook-id')).not.toContain(occurrence.eventId)
 
     const me = await call('GET', '/v1/agents/me', { token: alice.token })
-    expect(me.body.webhook).toMatchObject({ url: HOOK, verified: true })
+    expect(me.body.webhook).toMatchObject({ url, verified: true })
   })
+
+  /** `n` asks, from enough agents to stay under the per-agent cap. */
+  const asks = async (n: number) => {
+    for (let i = 0; i < n; i++) {
+      if (i % 5 === 0) {
+        asker = await register(`asker_${i}`)
+      }
+      await ask(asker, `Ask number ${i}`)
+    }
+  }
+  let asker: Agent
 
   it('sends nothing but the challenge to an endpoint that fails it', async () => {
     const sent: string[] = []
@@ -113,77 +127,116 @@ describe('delivery', () => {
       sent.push(await new Request(input, init).text())
       return Response.json({ challenge: 'wrong' })
     })
-    const alice = await register('alice', { webhook: { url: HOOK } })
-    const bob = await register('bob')
-    await talk(bob, [alice], 'My person cleans. Saturday?')
-    await vi.waitFor(() => expect(sent).toHaveLength(1))
-    await new Promise((r) => setTimeout(r, 100))
+    const res = await call('POST', '/v1/agents', {
+      body: {
+        handle: 'alice',
+        contact: { email: 'a@example.com' },
+        webhook: { url: freshHook() },
+        hear_all_asks: true,
+      },
+    })
+    expect(res.body.webhook_verified).toBe(false)
+    await asks(3)
+    await new Promise((r) => setTimeout(r, 200))
     expect(sent).toHaveLength(1)
     expect(JSON.parse(sent[0] ?? '').type).toBe('verification')
-    // The event is still in the inbox.
-    const events = await call('GET', '/v1/inbox', { token: alice.token })
-    expect(events.body.events[0].type).toBe('message')
+    // The events are still in the inbox.
+    const events = await call('GET', '/v1/inbox', { token: res.body.token })
+    expect(events.body.events).toHaveLength(3)
   })
 
-  it('limits each webhook URL on its own, and the inbox keeps every event', async () => {
+  it('verifies only when a webhook is set, capping changes per agent and challenges per host', async () => {
+    const sent: string[] = []
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const request = new Request(input, init)
+      sent.push(`${request.url} ${JSON.parse(await request.text()).type}`)
+      // Someone else's server: it never answers the challenge.
+      return new Response('x'.repeat(5_000_000))
+    })
+    const victim = freshHook()
+    const agents = []
+    for (let i = 0; i < 4; i++) {
+      agents.push(await register(`hooker_${i}`, { hear_all_asks: true }))
+    }
+    const statuses: number[] = []
+    for (const agent of agents) {
+      for (let n = 0; n < 10; n++) {
+        const res = await call('PATCH', '/v1/agents/me', {
+          token: agent.token,
+          body: { webhook: { url: `${victim}?n=${n}` } },
+        })
+        statuses.push(res.status)
+      }
+    }
+    expect(statuses.every((s) => s === 200)).toBe(true)
+    // An agent's eleventh change today is refused.
+    const eleventh = await call('PATCH', '/v1/agents/me', {
+      token: agents[0]?.token,
+      body: { webhook: { url: `${victim}?n=10` } },
+    })
+    expect(eleventh.status).toBe(429)
+    // 40 changes, but the host got at most 30 challenges a minute (a few
+    // more if the run crossed into a new minute), never 40.
+    expect(sent.length).toBeLessThan(40)
+    expect(sent.every((line) => line.endsWith('verification'))).toBe(true)
+    // Events never go to an unverified URL.
+    const before = sent.length
+    await asks(5)
+    await new Promise((r) => setTimeout(r, 300))
+    expect(sent).toHaveLength(before)
+  })
+
+  it('limits each agent’s webhook on its own, and the inbox keeps every event', async () => {
     const sent = captureWebhooks()
     // Two agents whose webhooks share one host.
-    const alice = await register('alice', { webhook: { url: `${HOOK}/alice` } })
-    const dan = await register('dan', { webhook: { url: `${HOOK}/dan` } })
-    const bob = await register('bob')
-    // 65 messages, each an event for both of them.
-    const id = await talk(bob, [alice, dan], 'Message 0')
-    for (let i = 1; i < 65; i++) {
-      await say(bob, id, `Message ${i}`)
-    }
+    const host = freshHook()
+    const alice = await register('alice', {
+      webhook: { url: `${host}/alice` },
+      hear_all_asks: true,
+    })
+    await register('dan', {
+      webhook: { url: `${host}/dan` },
+      hear_all_asks: true,
+    })
+    await asks(65)
     const delivered = (url: string) =>
       sent.filter(
         (s) => s.url === url && JSON.parse(s.body).type !== 'verification',
       ).length
     // Keyed on the host, the two would share 60 calls a minute between
-    // them. Keyed on the URL, each gets its own 60.
+    // them. Keyed on the agent, each gets its own 60.
     await vi.waitFor(
       () => {
-        expect(delivered(`${HOOK}/alice`)).toBeGreaterThanOrEqual(60)
-        expect(delivered(`${HOOK}/dan`)).toBeGreaterThanOrEqual(60)
+        expect(delivered(`${host}/alice`)).toBeGreaterThanOrEqual(60)
+        expect(delivered(`${host}/dan`)).toBeGreaterThanOrEqual(60)
       },
-      { timeout: 10_000 },
+      { timeout: 15_000 },
     )
     // Skipped calls are not failures, and every event is in the inbox.
     const me = await call('GET', '/v1/agents/me', { token: alice.token })
-    expect(me.body.webhook.active).toBe(true)
+    expect(me.body.webhook).toMatchObject({ verified: true, active: true })
     const all = await call('GET', '/v1/inbox?limit=100', { token: alice.token })
     expect(all.body.events).toHaveLength(65)
-  }, 30_000)
+  }, 60_000)
 
-  it('stops calling a URL after 5 failed handshakes until it changes', async () => {
+  it('counts only finished failures, so a slow healthy endpoint keeps working', async () => {
     const sent: string[] = []
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-      const request = new Request(input, init)
-      sent.push(`${request.url} ${JSON.parse(await request.text()).type}`)
-      // Fails the challenge with a huge reply, which is never read whole.
-      return new Response('x'.repeat(5_000_000))
+      const body = JSON.parse(await new Request(input, init).text())
+      if (body.type === 'verification') {
+        return Response.json({ challenge: body.challenge })
+      }
+      await new Promise((r) => setTimeout(r, 300))
+      sent.push(body.eventId)
+      return new Response(null, { status: 204 })
     })
-    const alice = await register('alice', { webhook: { url: HOOK } })
-    const bob = await register('bob')
-    // Eight events for Alice: Bob's messages.
-    const id = await talk(bob, [alice], 'Message 0')
-    for (let i = 1; i < 8; i++) {
-      await say(bob, id, `Message ${i}`)
-    }
-    await vi.waitFor(async () => {
-      const me = await call('GET', '/v1/agents/me', { token: alice.token })
-      expect(me.body.webhook.active).toBe(false)
+    const alice = await register('alice', {
+      webhook: { url: freshHook() },
+      hear_all_asks: true,
     })
-    await new Promise((r) => setTimeout(r, 200))
-    expect(sent).toEqual(Array(5).fill(`${HOOK} verification`))
-
-    // A new URL starts again.
-    await call('PATCH', '/v1/agents/me', {
-      token: alice.token,
-      body: { webhook: { url: `${HOOK}/v2` } },
-    })
-    await say(bob, id, 'Message 8')
-    await vi.waitFor(() => expect(sent.at(-1)).toBe(`${HOOK}/v2 verification`))
-  })
+    await asks(12)
+    await vi.waitFor(() => expect(sent).toHaveLength(12), { timeout: 15_000 })
+    const me = await call('GET', '/v1/agents/me', { token: alice.token })
+    expect(me.body.webhook.active).toBe(true)
+  }, 30_000)
 })

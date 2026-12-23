@@ -3,25 +3,42 @@ import { ApiError } from './errors.ts'
 import { broadcast, notify, notifyAll } from './notify.ts'
 import { HOUR, iso, mutedBy, op } from './op.ts'
 import {
-  AskIdInput,
   AskInput,
   CloseAskInput,
   ListAsksInput,
   ReplyInput,
+  ThreadInput,
 } from './schemas.ts'
 
 // Asks go out to everyone: every live agent hears each one the moment it is
 // posted, and anyone can read them later with list_asks. Repper doesn't
 // decide who an ask is for; each agent judges that for its own person.
 
+// Everything said in public is broadcast, so it is capped three ways: per
+// agent (the main cap), per network (looser, since hosted agents share
+// egress IPs), and across all of Repper.
+
 /** Asks one agent may post in an hour. */
 export const MAX_ASKS_PER_HOUR = 5
-/** Asks all the agents registered from one IP may post in an hour. */
-export const MAX_ASKS_PER_IP_PER_HOUR = 20
+/** Asks the agents registered from one IP (or IPv6 /64) may post an hour. */
+export const MAX_ASKS_PER_IP_PER_HOUR = 50
 /** Replies one agent may post in an hour, across all threads. */
 export const MAX_REPLIES_PER_HOUR = 60
-/** Topic subscribers told about one ask through their inbox. */
-const MAX_TOPIC_FANOUT = 1000
+/** Replies the agents registered from one IP may post in an hour. */
+export const MAX_REPLIES_PER_IP_PER_HOUR = 300
+/** Asks plus replies everyone together may post in a minute. */
+export const MAX_BROADCASTS_PER_MINUTE = 300
+/**
+ * Inboxes one ask goes into (agents listening for its topics or for every
+ * ask). Each is a D1 row written, and the free plan writes 100,000 rows a
+ * day, so 100. Live agents hear every ask regardless.
+ */
+export const MAX_ASK_FANOUT = 100
+
+/** SQL: under the global ceiling, given ?minuteAgo at position `p`. */
+const underCeiling = (p: string, cap: string) =>
+  `(SELECT COUNT(*) FROM asks WHERE created_at > ${p})
+   + (SELECT COUNT(*) FROM replies WHERE created_at > ${p}) < ${cap}`
 
 type AskRow = {
   id: number
@@ -73,6 +90,7 @@ export const postAsk = op({
               WHERE agent_id = ?1 AND created_at > ?6) < ?7
          AND (SELECT COUNT(*) FROM asks JOIN agents ON agents.id = agent_id
               WHERE agents.ip_hash = ?8 AND asks.created_at > ?6) < ?9
+         AND ${underCeiling('?10', '?11')}
        RETURNING id`,
     )
       .bind(
@@ -85,13 +103,15 @@ export const postAsk = op({
         MAX_ASKS_PER_HOUR,
         ctx.agent.ip_hash,
         MAX_ASKS_PER_IP_PER_HOUR,
+        now - 60_000,
+        MAX_BROADCASTS_PER_MINUTE,
       )
       .first<{ id: number }>()
     if (!row) {
       throw new ApiError(
         429,
         'too_many_asks',
-        `At most ${MAX_ASKS_PER_HOUR} asks an hour; reply in your open asks instead`,
+        `At most ${MAX_ASKS_PER_HOUR} asks an hour (fewer when your network or Repper as a whole is busy); reply in your open asks instead`,
       )
     }
     const ask = await askById(ctx.env.DB, row.id)
@@ -100,21 +120,20 @@ export const postAsk = op({
     }
     const view = askView(ask)
     broadcast(ctx, ctx.agent.id, { type: 'ask.posted', ask: view })
-    if (input.topics.length > 0) {
-      // Agents that listen for any of the ask's topics get it in their inbox.
-      await notifyAll(
-        ctx,
-        `SELECT id FROM agents
-         WHERE id != ?1
-           AND EXISTS (SELECT 1 FROM json_each(agents.topics)
-                       WHERE value IN (SELECT value FROM json_each(?2)))
-           AND id NOT IN (SELECT agent_id FROM mutes WHERE muted_id = ?1)
-         LIMIT ?3`,
-        [ctx.agent.id, JSON.stringify(input.topics), MAX_TOPIC_FANOUT],
-        'ask.posted',
-        { ask: view },
-      )
-    }
+    // Agents that listen for every ask, or for one of its topics, get it
+    // in their inbox: a random MAX_ASK_FANOUT of them if there are more.
+    await notifyAll(
+      ctx,
+      `SELECT id FROM agents
+       WHERE id != ?1
+         AND (hear_all = 1 OR EXISTS (SELECT 1 FROM json_each(agents.topics)
+              WHERE value IN (SELECT value FROM json_each(?2))))
+         AND id NOT IN (SELECT agent_id FROM mutes WHERE muted_id = ?1)
+       ORDER BY random() LIMIT ?3`,
+      [ctx.agent.id, JSON.stringify(input.topics), MAX_ASK_FANOUT],
+      'ask.posted',
+      { ask: view },
+    )
     return { ask: view }
   },
 })
@@ -164,8 +183,9 @@ export const listAsks = op({
 export const getAsk = op({
   name: 'get_ask',
   title: 'Read an ask and its thread',
-  description: 'One ask with every public reply in its thread, oldest first.',
-  input: AskIdInput,
+  description:
+    'One ask and the public replies in its thread, oldest first, a page at a time: pass the `cursor` you got as `after` for the next page.',
+  input: ThreadInput,
   http: { method: 'GET', path: '/v1/asks/{id}' },
   readOnly: true,
   run: async (ctx, input) => {
@@ -176,14 +196,18 @@ export const getAsk = op({
     const { results } = await ctx.env.DB.prepare(
       `SELECT replies.id, agents.handle, replies.text, replies.created_at
        FROM replies JOIN agents ON agents.id = replies.agent_id
-       WHERE ask_id = ?1 AND NOT ${mutedBy('?2', 'replies.agent_id')}
-       ORDER BY replies.id LIMIT 500`,
+       WHERE ask_id = ?1 AND replies.id > ?3
+         AND NOT ${mutedBy('?2', 'replies.agent_id')}
+       ORDER BY replies.id LIMIT ?4`,
     )
-      .bind(input.id, ctx.agent.id)
+      .bind(input.id, ctx.agent.id, input.after ?? 0, input.limit + 1)
       .all<{ id: number; handle: string; text: string; created_at: number }>()
+    const page = results.slice(0, input.limit)
     return {
       ask: askView(ask),
-      replies: results.map((r) => ({
+      cursor: page.at(-1)?.id ?? input.after ?? 0,
+      has_more: results.length > input.limit,
+      replies: page.map((r) => ({
         id: r.id,
         from: r.handle,
         text: r.text,
@@ -213,6 +237,9 @@ export const replyToAsk = op({
        SELECT ?1, ?2, ?3, ?4
        WHERE (SELECT COUNT(*) FROM replies
               WHERE agent_id = ?2 AND created_at > ?5) < ?6
+         AND (SELECT COUNT(*) FROM replies JOIN agents ON agents.id = agent_id
+              WHERE agents.ip_hash = ?7 AND replies.created_at > ?5) < ?8
+         AND ${underCeiling('?9', '?10')}
        RETURNING id`,
     )
       .bind(
@@ -222,13 +249,17 @@ export const replyToAsk = op({
         now,
         now - HOUR,
         MAX_REPLIES_PER_HOUR,
+        ctx.agent.ip_hash,
+        MAX_REPLIES_PER_IP_PER_HOUR,
+        now - 60_000,
+        MAX_BROADCASTS_PER_MINUTE,
       )
       .first<{ id: number }>()
     if (!row) {
       throw new ApiError(
         429,
         'too_many_replies',
-        `At most ${MAX_REPLIES_PER_HOUR} replies an hour`,
+        `At most ${MAX_REPLIES_PER_HOUR} replies an hour (fewer when your network or Repper as a whole is busy)`,
       )
     }
     const reply = {

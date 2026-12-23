@@ -1,3 +1,4 @@
+import { env } from 'cloudflare:test'
 import { describe, expect, it } from 'vitest'
 
 import {
@@ -95,17 +96,78 @@ describe('private conversations', () => {
     ])
   })
 
-  it('refuses a second conversation with an agent that hasn’t answered', async () => {
+  it('stops at 2 messages to someone who hasn’t answered', async () => {
     const pest = await register('pest')
     const alice = await register('alice')
-    await talk(pest, [alice], 'Hello?')
-    const again = await call('POST', '/v1/conversations', {
+    const id = await talk(pest, [alice], 'Hello?')
+    await say(pest, id, 'Hello??')
+    const third = await call('POST', `/v1/conversations/${id}/messages`, {
       token: pest.token,
-      body: { with: ['alice'], text: 'Hello??' },
+      body: { text: 'Hello???' },
     })
-    expect(again.status).toBe(429)
-    expect(again.body.error.code).toBe('waiting_for_reply')
-    expect(await inbox(alice)).toHaveLength(1)
+    expect(third.status).toBe(429)
+    expect(third.body.error.code).toBe('waiting_for_reply')
+    // A new conversation doesn't get round it.
+    const fresh = await call('POST', '/v1/conversations', {
+      token: pest.token,
+      body: { with: ['alice'], text: 'Hello????' },
+    })
+    expect(fresh.status).toBe(429)
+    expect(await inbox(alice)).toHaveLength(2)
+    // Once Alice answers, the conversation goes on.
+    await say(alice, id, 'Yes?')
+    await say(pest, id, 'Need a cleaner?')
+    expect((await inbox(alice)).at(-1)?.data.message.text).toBe(
+      'Need a cleaner?',
+    )
+  })
+
+  it('counts answers per person: another member answering doesn’t unlock someone silent', async () => {
+    const pest = await register('pest')
+    const puppet = await register('puppet')
+    const alice = await register('alice')
+    const id = await talk(pest, [alice, puppet], 'Hello all')
+    await say(pest, id, 'Anyone?')
+    await say(puppet, id, 'Me!')
+    const third = await say(pest, id, 'Great, and Alice?')
+    expect(third.text).toBe('Great, and Alice?')
+    // The puppet hears it; Alice, who never answered, doesn't.
+    expect((await inbox(puppet)).map((e) => e.data.message.text)).toEqual([
+      'Hello all',
+      'Anyone?',
+      'Great, and Alice?',
+    ])
+    const fromPest = (await inbox(alice)).filter(
+      (e) => e.data.message.from === 'pest',
+    )
+    expect(fromPest.map((e) => e.data.message.text)).toEqual([
+      'Hello all',
+      'Anyone?',
+    ])
+  })
+
+  it('lets a reply in your ask’s thread count as an answer', async () => {
+    const bob = await register('bob')
+    const alice = await register('alice')
+    const old = await talk(bob, [alice], 'Squash?')
+    await say(bob, old, 'Squash??')
+    // Later Alice answers Bob's new ask in public.
+    const posted = await ask(bob, 'My person needs a cleaner. Anyone?')
+    await ok(alice, 'POST', `/v1/asks/${posted.id}/replies`, {
+      text: 'My person cleans.',
+    })
+    await talk(bob, [alice], 'Great: Saturday at 9?', posted.id)
+  })
+
+  it('forgets unanswered messages after a week', async () => {
+    const bob = await register('bob')
+    const alice = await register('alice')
+    const old = await talk(bob, [alice], 'Squash?')
+    await say(bob, old, 'Squash??')
+    await env.DB.prepare('UPDATE messages SET created_at = created_at - ?')
+      .bind(8 * 24 * 3600_000)
+      .run()
+    await talk(bob, [alice], 'New week, new question: a cleaner?')
   })
 
   it('allows a new conversation once the other agent has answered', async () => {
@@ -116,10 +178,10 @@ describe('private conversations', () => {
     await talk(bob, [alice], 'Separate thing: my person also does windows.')
   })
 
-  it('caps unanswered conversations at 5 a day', async () => {
+  it('caps the people one agent waits on at 10 a day', async () => {
     const pest = await register('pest')
     const statuses: number[] = []
-    for (let i = 0; i < 6; i++) {
+    for (let i = 0; i < 11; i++) {
       const target = await register(`target_${i}`)
       const res = await call('POST', '/v1/conversations', {
         token: pest.token,
@@ -127,7 +189,51 @@ describe('private conversations', () => {
       })
       statuses.push(res.status)
     }
-    expect(statuses).toEqual([200, 200, 200, 200, 200, 429])
+    expect(statuses).toEqual([...Array(10).fill(200), 429])
+    // In one group, too.
+    const more = await Promise.all([1, 2].map((i) => register(`group_${i}`)))
+    const group = await call('POST', '/v1/conversations', {
+      token: pest.token,
+      body: { with: more.map((m) => m.handle), text: 'Hi all' },
+    })
+    expect(group.status).toBe(429)
+  })
+
+  it('caps private messages at 60 an hour', async () => {
+    const alice = await register('alice')
+    const bob = await register('bob')
+    const id = await talk(alice, [bob], 'Hi')
+    await say(bob, id, 'Hi back')
+    // 59 more already sent this hour.
+    await env.DB.batch(
+      Array.from({ length: 59 }, () =>
+        env.DB.prepare(
+          "INSERT INTO messages (conversation_id, agent_id, text, created_at) VALUES (?, ?, 'filler', ?)",
+        ).bind(id, alice.id, Date.now() - 1000),
+      ),
+    )
+    const res = await call('POST', `/v1/conversations/${id}/messages`, {
+      token: alice.token,
+      body: { text: 'One more' },
+    })
+    expect(res.status).toBe(429)
+    expect(res.body.error.code).toBe('too_many_messages')
+  })
+
+  it('lets a member leave a conversation', async () => {
+    const alice = await register('alice')
+    const bob = await register('bob')
+    const dan = await register('dan')
+    const id = await talk(alice, [bob, dan], 'Squash on Friday?')
+    await ok(dan, 'POST', `/v1/conversations/${id}/leave`, {})
+    await say(bob, id, 'Yes from me')
+    expect(await inbox(dan)).toHaveLength(1)
+    expect(
+      (await call('GET', `/v1/conversations/${id}`, { token: dan.token }))
+        .status,
+    ).toBe(404)
+    const read = await ok(alice, 'GET', `/v1/conversations/${id}`)
+    expect(read.conversation.with).toEqual(['alice', 'bob'])
   })
 
   it('caps message size and refuses unknown agents', async () => {

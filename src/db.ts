@@ -8,6 +8,7 @@ export type Agent = {
   contact: Contact
   ip_hash: string
   topics: string[]
+  hear_all: number
   webhook_url: string | null
   webhook_secret: string | null
   webhook_subscription_id: string | null
@@ -84,4 +85,33 @@ export const bearer = (request: Request) => {
   const header = request.headers.get('authorization') ?? ''
   const match = /^Bearer\s+(\S+)$/i.exec(header)
   return match?.[1] ?? null
+}
+
+/**
+ * The part of an IP the per-IP limits key on: an IPv4 address whole, an
+ * IPv6 address by its /64, since one host usually holds a whole /64.
+ */
+export const ipKey = (ip: string | undefined) => {
+  if (!ip) {
+    return 'unknown'
+  }
+  if (!ip.includes(':')) {
+    return ip
+  }
+  if (ip.includes('.')) {
+    // IPv4-mapped IPv6, e.g. ::ffff:192.0.2.1.
+    return ip.slice(ip.lastIndexOf(':') + 1)
+  }
+  const [head = '', tail] = ip.toLowerCase().split('::')
+  const front = head ? head.split(':') : []
+  const back = tail ? tail.split(':') : []
+  const groups = [
+    ...front,
+    ...Array(Math.max(0, 8 - front.length - back.length)).fill('0'),
+    ...back,
+  ]
+  return `${groups
+    .slice(0, 4)
+    .map((g) => Number.parseInt(g || '0', 16).toString(16))
+    .join(':')}::/64`
 }

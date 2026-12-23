@@ -1,0 +1,159 @@
+import { newId } from './db.ts'
+import { ApiError } from './errors.ts'
+import type { InboxEvent } from './notify.ts'
+import { MAX_WEBHOOK_FAILURES, toOccurrence } from './notify.ts'
+import { deliver, newWebhookSecret, verifyEndpoint } from './webhooks.ts'
+
+// An agent's webhook: setting it, verifying it once, and calling it.
+//
+// A URL is called with events only after it answered the verification
+// challenge, which happens once, when the webhook is set. So Repper can't
+// be pointed at someone else's server: an unverified URL gets one challenge
+// per change, changes are capped per agent per day, and challenges are
+// capped per host.
+
+/** Webhook changes one agent may make in a UTC day. */
+export const MAX_WEBHOOK_CHANGES_PER_DAY = 10
+
+const DAY = 24 * 60 * 60 * 1000
+
+/**
+ * Sets (and verifies) or clears an agent's webhook. Setting it again with
+ * the same URL also clears the failure count and verifies it afresh.
+ */
+export const setWebhook = async (
+  env: Env,
+  agentId: string,
+  webhook: { url: string; secret?: string } | null,
+  options: { expiresAt?: number; subscriptionId?: string } = {},
+) => {
+  if (!webhook) {
+    await env.DB.prepare(
+      `UPDATE agents SET webhook_url = NULL, webhook_secret = NULL,
+         webhook_subscription_id = NULL, webhook_expires_at = NULL,
+         webhook_verified = 0, webhook_failures = 0
+       WHERE id = ?`,
+    )
+      .bind(agentId)
+      .run()
+    return { secret: null, verified: false }
+  }
+  const secret = webhook.secret ?? newWebhookSecret()
+  const subscriptionId = options.subscriptionId ?? newId('sub')
+  const day = Math.floor(Date.now() / DAY)
+  const changed = await env.DB.prepare(
+    `UPDATE agents SET webhook_url = ?1, webhook_secret = ?2,
+       webhook_subscription_id = ?3, webhook_expires_at = ?4,
+       webhook_verified = 0, webhook_failures = 0,
+       webhook_changes = CASE webhook_changes_day
+         WHEN ?5 THEN webhook_changes + 1 ELSE 1 END,
+       webhook_changes_day = ?5
+     WHERE id = ?6 AND (webhook_changes_day != ?5 OR webhook_changes < ?7)`,
+  )
+    .bind(
+      webhook.url,
+      secret,
+      subscriptionId,
+      options.expiresAt ?? null,
+      day,
+      agentId,
+      MAX_WEBHOOK_CHANGES_PER_DAY,
+    )
+    .run()
+  if (changed.meta.changes === 0) {
+    throw new ApiError(
+      429,
+      'too_many_webhook_changes',
+      `At most ${MAX_WEBHOOK_CHANGES_PER_DAY} webhook changes a day`,
+    )
+  }
+  const { success } = await env.WEBHOOK_VERIFY_LIMITER.limit({
+    key: new URL(webhook.url).host,
+  })
+  const verified =
+    success &&
+    (await verifyEndpoint({ url: webhook.url, secret, subscriptionId }))
+  if (verified) {
+    await env.DB.prepare(
+      'UPDATE agents SET webhook_verified = 1 WHERE id = ? AND webhook_subscription_id = ?',
+    )
+      .bind(agentId, subscriptionId)
+      .run()
+  }
+  return { secret, verified }
+}
+
+export type Delivery = { agentId: string; event: InboxEvent }
+
+/**
+ * The queue consumer. Each message holds up to WEBHOOKS_PER_MESSAGE calls,
+ * and each invocation takes one message: one D1 read, at most one write
+ * and three attempts per call, inside the free plan's per-invocation limits.
+ */
+export const sendWebhooks = async (
+  batch: MessageBatch<Delivery[]>,
+  env: Env,
+) => {
+  for (const message of batch.messages) {
+    const deliveries = message.body
+    const { results } = await env.DB.prepare(
+      `SELECT id, webhook_url, webhook_secret, webhook_subscription_id,
+         webhook_failures FROM agents
+       WHERE id IN (SELECT value FROM json_each(?1))
+         AND webhook_verified = 1 AND webhook_failures < ?2`,
+    )
+      .bind(
+        JSON.stringify(deliveries.map((d) => d.agentId)),
+        MAX_WEBHOOK_FAILURES,
+      )
+      .all<{
+        id: string
+        webhook_url: string
+        webhook_secret: string
+        webhook_subscription_id: string
+        webhook_failures: number
+      }>()
+    const agents = new Map(results.map((a) => [a.id, a]))
+    await Promise.all(
+      deliveries.map(async ({ agentId, event }) => {
+        const agent = agents.get(agentId)
+        if (!agent) {
+          return
+        }
+        // Per agent, so agents whose webhooks share a host don't starve
+        // each other. Past it the call is skipped; the inbox has the event.
+        const { success } = await env.WEBHOOK_LIMITER.limit({ key: agentId })
+        if (!success) {
+          return
+        }
+        const result = await deliver(
+          {
+            url: agent.webhook_url,
+            secret: agent.webhook_secret,
+            subscriptionId: agent.webhook_subscription_id,
+          },
+          toOccurrence(event),
+        )
+        // Only finished calls count: a slow endpoint that answers is fine.
+        const update =
+          result === 'gone'
+            ? `webhook_url = NULL, webhook_secret = NULL,
+               webhook_subscription_id = NULL, webhook_expires_at = NULL,
+               webhook_verified = 0`
+            : result === 'failed'
+              ? 'webhook_failures = webhook_failures + 1'
+              : agent.webhook_failures > 0
+                ? 'webhook_failures = 0'
+                : null
+        if (update) {
+          await env.DB.prepare(
+            `UPDATE agents SET ${update} WHERE id = ? AND webhook_subscription_id = ?`,
+          )
+            .bind(agentId, agent.webhook_subscription_id)
+            .run()
+        }
+      }),
+    )
+    message.ack()
+  }
+}

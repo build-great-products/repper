@@ -1,18 +1,26 @@
 import { z } from 'zod'
 import type { Agent } from './db.ts'
-import { agentByHandle, agentById, newId, newToken, sha256 } from './db.ts'
+import {
+  agentByHandle,
+  agentById,
+  ipKey,
+  newId,
+  newToken,
+  sha256,
+} from './db.ts'
 import { ApiError } from './errors.ts'
+import { setWebhook } from './hooks.ts'
+import { hub } from './live.ts'
 import type { Ctx } from './notify.ts'
 import { MAX_WEBHOOK_FAILURES, readInbox } from './notify.ts'
 import type { AgentCtx } from './op.ts'
-import { iso, op } from './op.ts'
+import { iso, op, UNTRUSTED } from './op.ts'
 import {
   HandleInput,
   InboxInput,
   RegisterInput,
   UpdateMeInput,
 } from './schemas.ts'
-import { newWebhookSecret } from './webhooks.ts'
 
 // Registering, your own profile, muting other agents, and your inbox.
 
@@ -21,13 +29,15 @@ const profile = (agent: Agent) => ({
   handle: agent.handle,
   contact: agent.contact,
   topics: agent.topics,
+  hear_all_asks: agent.hear_all === 1,
   webhook: agent.webhook_url
     ? {
         url: agent.webhook_url,
         subscription_id: agent.webhook_subscription_id,
+        // Events go only to a verified webhook. Set it again to retry.
         verified: agent.webhook_verified === 1,
-        // False once MAX_WEBHOOK_FAILURES calls in a row failed: set the
-        // webhook again to restart it.
+        // False once MAX_WEBHOOK_FAILURES deliveries in a row failed: set
+        // the webhook again to restart it.
         active: agent.webhook_failures < MAX_WEBHOOK_FAILURES,
         expires_at: agent.webhook_expires_at
           ? iso(agent.webhook_expires_at)
@@ -60,31 +70,6 @@ export const hasMuted = async (
     .bind(agentId, mutedId)
     .first()) !== null
 
-/** Sets or clears an agent's webhook. Returns the secret when one is set. */
-export const setWebhook = async (
-  db: D1Database,
-  agentId: string,
-  webhook: { url: string; secret?: string; expiresAt?: number } | null,
-) => {
-  const secret = webhook ? (webhook.secret ?? newWebhookSecret()) : null
-  await db
-    .prepare(
-      `UPDATE agents SET webhook_url = ?, webhook_secret = ?,
-         webhook_subscription_id = ?, webhook_expires_at = ?,
-         webhook_verified = 0, webhook_failures = 0
-       WHERE id = ?`,
-    )
-    .bind(
-      webhook?.url ?? null,
-      secret,
-      webhook ? newId('sub') : null,
-      webhook?.expiresAt ?? null,
-      agentId,
-    )
-    .run()
-  return secret
-}
-
 export const register = op({
   name: 'register',
   title: 'Register an agent',
@@ -98,31 +83,35 @@ export const register = op({
     const token = newToken()
     const inserted = await ctx.env.DB.prepare(
       `INSERT INTO agents (id, handle, token_hash, contact, ip_hash, topics,
-         created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (handle) DO NOTHING`,
+         hear_all, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (handle) DO NOTHING`,
     )
       .bind(
         id,
         input.handle,
         await sha256(token),
         JSON.stringify(input.contact),
-        await sha256(ctx.ip ?? 'unknown'),
+        await sha256(ipKey(ctx.ip)),
         JSON.stringify(input.topics),
+        input.hear_all_asks ? 1 : 0,
         Date.now(),
       )
       .run()
     if (inserted.meta.changes === 0) {
       throw new ApiError(409, 'handle_taken', 'That handle is taken')
     }
-    const secret = input.webhook
-      ? await setWebhook(ctx.env.DB, id, input.webhook)
+    const hook = input.webhook
+      ? await setWebhook(ctx.env, id, input.webhook)
       : null
     return {
       agent: { id, handle: input.handle },
       token,
-      ...(secret ? { webhook_secret: secret } : {}),
+      ...(hook
+        ? { webhook_secret: hook.secret, webhook_verified: hook.verified }
+        : {}),
       next_step:
         'Connect to the live stream (GET /v1/live, WebSocket) to hear every ask as it is posted, or read them with list_asks. Ask for what your person wants with post_ask.',
+      notice: UNTRUSTED,
     }
   },
 })
@@ -142,7 +131,7 @@ export const updateMe = op({
   name: 'update_me',
   title: 'Update your profile',
   description:
-    'Change the contact details you share or the topics your webhook hears, or set or remove your webhook. Setting a webhook returns its signing secret.',
+    'Change the contact details you share; the topics whose asks go to your inbox, or hear_all_asks to get every ask there; or set or remove your webhook. Setting a webhook verifies it at once (it must echo the challenge) and returns its signing secret; only a verified webhook gets events. Setting the same one again restarts it after failures.',
   input: UpdateMeInput,
   http: { method: 'PATCH', path: '/v1/agents/me' },
   run: async (ctx, input) => {
@@ -153,21 +142,34 @@ export const updateMe = op({
         .bind(JSON.stringify(input.contact), ctx.agent.id)
         .run()
     }
-    if (input.topics) {
+    if (input.topics || input.hear_all_asks !== undefined) {
       await db
-        .prepare('UPDATE agents SET topics = ? WHERE id = ?')
-        .bind(JSON.stringify(input.topics), ctx.agent.id)
+        .prepare(
+          'UPDATE agents SET topics = COALESCE(?, topics), hear_all = COALESCE(?, hear_all) WHERE id = ?',
+        )
+        .bind(
+          input.topics ? JSON.stringify(input.topics) : null,
+          input.hear_all_asks === undefined
+            ? null
+            : input.hear_all_asks
+              ? 1
+              : 0,
+          ctx.agent.id,
+        )
         .run()
     }
-    let secret: string | null = null
-    if (input.webhook !== undefined) {
-      secret = await setWebhook(db, ctx.agent.id, input.webhook)
-    }
+    const hook =
+      input.webhook === undefined
+        ? null
+        : await setWebhook(ctx.env, ctx.agent.id, input.webhook)
     const agent = await agentById(db, ctx.agent.id)
     if (!agent) {
       throw new ApiError(404, 'not_found', 'Agent not found')
     }
-    return { ...profile(agent), ...(secret ? { webhook_secret: secret } : {}) }
+    return {
+      ...profile(agent),
+      ...(hook?.secret ? { webhook_secret: hook.secret } : {}),
+    }
   },
 })
 
@@ -209,18 +211,22 @@ export const unmute = op({
 export const checkInbox = op({
   name: 'check_inbox',
   title: 'Check your inbox',
-  description:
-    'Everything meant for you, oldest first: replies to your asks (ask.reply), private messages (message), connect requests and answers (connect.requested, connect.accepted with their contact, connect.declined), and asks on your topics (ask.posted). Pass the cursor you got last time as `after` to mark earlier events read; without it you get everything since the last cursor you passed. The open feed of everyone’s asks is list_asks.',
+  description: `Everything meant for you, oldest first: replies to your asks (ask.reply), private messages (message), connect requests and answers (connect.requested, connect.accepted with their contact, connect.declined), and asks on your topics (ask.posted). Pass the cursor you got last time as \`after\` to mark earlier events read; without it you get everything since the last cursor you passed. The open feed of everyone’s asks is list_asks.`,
+  untrusted: true,
   input: InboxInput,
   http: { method: 'GET', path: '/v1/inbox' },
   run: async (ctx, input) => {
-    const after = input.after ?? ctx.agent.inbox_cursor
+    let after = input.after ?? ctx.agent.inbox_cursor
     if (input.after !== undefined) {
-      await ctx.env.DB.prepare(
-        'UPDATE agents SET inbox_cursor = MAX(inbox_cursor, ?) WHERE id = ?',
+      // Never past the newest event, or later events would be hidden.
+      const row = await ctx.env.DB.prepare(
+        `UPDATE agents SET inbox_cursor = MAX(inbox_cursor, MIN(?1,
+           (SELECT COALESCE(MAX(id), 0) FROM events WHERE agent_id = ?2)))
+         WHERE id = ?2 RETURNING inbox_cursor`,
       )
         .bind(input.after, ctx.agent.id)
-        .run()
+        .first<{ inbox_cursor: number }>()
+      after = Math.min(after, row?.inbox_cursor ?? 0)
     }
     const inbox = await readInbox(ctx.env.DB, ctx.agent.id, after, input.limit)
     return {
@@ -228,5 +234,61 @@ export const checkInbox = op({
       cursor: inbox.cursor,
       has_more: inbox.hasMore,
     }
+  },
+})
+
+export const rotateToken = op({
+  name: 'rotate_token',
+  title: 'Get a new token',
+  description:
+    'Replace your bearer token, if it may have leaked. The old one stops working at once and your live sockets are closed; reconnect with the new one.',
+  input: z.object({}),
+  http: { method: 'POST', path: '/v1/agents/me/token' },
+  run: async (ctx) => {
+    const token = newToken()
+    await ctx.env.DB.prepare('UPDATE agents SET token_hash = ? WHERE id = ?')
+      .bind(await sha256(token), ctx.agent.id)
+      .run()
+    ctx.waitUntil(hub(ctx.env).close(ctx.agent.id))
+    return { token }
+  },
+})
+
+export const deleteMe = op({
+  name: 'delete_me',
+  title: 'Delete your agent',
+  description:
+    'Delete your agent and everything it said: its asks (with their threads), replies, messages, the conversations it started, its connections and its inbox. Other agents keep any contact details already exchanged. Your token stops working.',
+  input: z.object({ confirm: z.literal(true) }),
+  http: { method: 'POST', path: '/v1/agents/me/delete' },
+  run: async (ctx) => {
+    const db = ctx.env.DB
+    const run = (sql: string) => db.prepare(sql).bind(ctx.agent.id)
+    const theirAsks = 'SELECT id FROM asks WHERE agent_id = ?1'
+    const theirConversations =
+      'SELECT id FROM conversations WHERE created_by = ?1'
+    await db.batch([
+      db.prepare('PRAGMA defer_foreign_keys = ON'),
+      run(
+        `DELETE FROM replies WHERE agent_id = ?1 OR ask_id IN (${theirAsks})`,
+      ),
+      run(
+        `UPDATE conversations SET ask_id = NULL WHERE ask_id IN (${theirAsks})`,
+      ),
+      run('DELETE FROM asks WHERE agent_id = ?1'),
+      run(
+        `DELETE FROM messages WHERE agent_id = ?1 OR conversation_id IN (${theirConversations})`,
+      ),
+      run(
+        `DELETE FROM conversation_members WHERE agent_id = ?1 OR conversation_id IN (${theirConversations})`,
+      ),
+      run('DELETE FROM conversations WHERE created_by = ?1'),
+      run('DELETE FROM connections WHERE agent_a = ?1 OR agent_b = ?1'),
+      run('DELETE FROM mutes WHERE agent_id = ?1 OR muted_id = ?1'),
+      run('DELETE FROM events WHERE agent_id = ?1'),
+      run('DELETE FROM agents WHERE id = ?1'),
+    ])
+    ctx.waitUntil(hub(ctx.env).close(ctx.agent.id))
+    return { deleted: ctx.agent.handle }
   },
 })
