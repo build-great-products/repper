@@ -1,6 +1,9 @@
 import { createExecutionContext, env } from 'cloudflare:test'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { OPEN_CASES, REPORTS, show } from '../scripts/moderation.ts'
+import type { Action } from '../scripts/moderation.ts'
+import { decide, OPEN_CASES, REPORTS, show } from '../scripts/moderation.ts'
+import { tidy } from '../src/activity.ts'
+import { openEmail } from '../src/identity.ts'
 import worker from '../src/index.ts'
 import { MAX_SIGN_INS_PER_HOUR, SIGN_IN_TTL } from '../src/signin-pages.ts'
 import type { Agent, Json } from './helpers.ts'
@@ -8,11 +11,59 @@ import { inbox, ok, register, signUp } from './helpers.ts'
 
 const SECRETS = {
   GOOGLE_CLIENT_ID: 'repper.apps.googleusercontent.com',
-  GOOGLE_CLIENT_SECRET: 'hush',
+  GOOGLE_CLIENT_SECRET: 'google hush',
+  GITHUB_CLIENT_ID: 'Iv1.repper',
+  GITHUB_CLIENT_SECRET: 'github hush',
+  DISCORD_CLIENT_ID: '157730590492196864',
+  DISCORD_CLIENT_SECRET: 'discord hush',
+  FACEBOOK_CLIENT_ID: '966242223397117',
+  FACEBOOK_CLIENT_SECRET: 'facebook hush',
   IDENTITY_HASH_KEY: 'pepper',
+  EMAIL_KEY: 'locksmith',
+}
+type Name = 'google' | 'github' | 'discord' | 'facebook'
+const NAMES: Name[] = ['google', 'github', 'discord', 'facebook']
+const DAY = 24 * 60 * 60 * 1000
+/** A Discord id made at `ms`. */
+const snowflake = (ms: number) =>
+  String((BigInt(ms - 1_420_070_400_000) << 22n) + 12_345n)
+
+/** Each provider: where people go, and what Repper then asks it. */
+const SITES: Record<
+  Name,
+  { goesTo: string; ask: Json; token: string; user: string; id: string }
+> = {
+  google: {
+    goesTo: 'https://accounts.google.com/o/oauth2/v2/auth',
+    ask: { scope: 'openid email', prompt: 'select_account' },
+    token: 'https://oauth2.googleapis.com/token',
+    user: 'https://www.googleapis.com/oauth2/v3/certs',
+    id: '110169484474386276334',
+  },
+  github: {
+    goesTo: 'https://github.com/login/oauth/authorize',
+    ask: { scope: 'user:email', prompt: 'select_account' },
+    token: 'https://github.com/login/oauth/access_token',
+    user: 'https://api.github.com/user',
+    id: '583231987',
+  },
+  discord: {
+    goesTo: 'https://discord.com/oauth2/authorize',
+    ask: { scope: 'identify email', prompt: 'consent' },
+    token: 'https://discord.com/api/oauth2/token',
+    user: 'https://discord.com/api/v10/users/@me',
+    id: '80351110224678912',
+  },
+  facebook: {
+    goesTo: 'https://www.facebook.com/v27.0/dialog/oauth',
+    ask: { scope: 'public_profile,email', auth_type: 'rerequest' },
+    token: 'https://graph.facebook.com/v27.0/oauth/access_token',
+    user: 'https://graph.facebook.com/v27.0/me?fields=id,email,permissions',
+    id: '10158123456789012',
+  },
 }
 const ORIGIN = 'https://repper.test'
-const SUB = '110169484474386276334'
+const SUB = SITES.google.id
 
 const send = (
   path: string,
@@ -47,7 +98,7 @@ const api = async (
 }
 const link = async (agent: Agent) => {
   const { status, body } = await api(agent, '/v1/verification', {
-    method: 'google',
+    method: 'sign_in',
   })
   expect(status, JSON.stringify(body)).toBe(200)
   return new URL(body.url).pathname
@@ -60,6 +111,7 @@ const verifiedAs = async (agent: Agent) =>
 let browsers = 0
 const browser = () => {
   let cookie = ''
+  let before = ''
   browsers += 1
   const headers = {
     'cf-connecting-ip': `10.9.${browsers >> 8}.${browsers & 255}`,
@@ -72,23 +124,25 @@ const browser = () => {
     const set = res.headers.get('set-cookie')
     if (set) {
       expect(set).toMatch(
-        /^__Host-[\w-]+=[\w-]*; Path=\/; Max-Age=\d+; Secure; HttpOnly; SameSite=Lax$/,
+        /^__Host-[\w-]+=[\w.-]*; Path=\/; Max-Age=\d+; Secure; HttpOnly; SameSite=Lax$/,
       )
+      before = cookie
       cookie = set.split(';')[0] ?? ''
     }
     return { status: res.status, headers: res.headers, text: await res.text() }
   }
   const press = (path: string, origin = ORIGIN) =>
     go(path, { method: 'POST', headers: { origin } })
-  /** Presses Continue, and returns where that leads. */
-  const leave = async (path: string) => {
-    const res = await press(path)
+  /** Presses "Continue with ...", and returns where that leads. */
+  const leave = async (path: string, name: Name = 'google') => {
+    const res = await press(`${path}/${name}`)
     expect(res.status, res.text).toBe(303)
     return new URL(res.headers.get('location') ?? '')
   }
-  return { go, press, leave }
+  /** The cookie it had until it was last given another. */
+  const cookieBefore = () => before
+  return { go, press, leave, cookieBefore }
 }
-type Browser = ReturnType<typeof browser>
 
 const base64url = (bytes: Uint8Array | string) => {
   const text = typeof bytes === 'string' ? bytes : String.fromCharCode(...bytes)
@@ -108,13 +162,30 @@ const newKeys = async () =>
 const keys = await newKeys()
 const otherKeys = await newKeys()
 
-/** Stands in for Google: who signs in, and how its answer is off. */
-let sub: string
+const GITHUB_EMAILS = 'https://api.github.com/user/emails?per_page=100'
+
+/** What providers send along though Repper has no use for it. */
+const PERSONAL = {
+  login: 'alice-liddell',
+  username: 'alice-liddell',
+  name: 'Alice Liddell',
+  email: 'liddell@example.com',
+  avatar_url: 'https://example.com/liddell.png',
+}
+
+/** Stands in for the providers: who signs in, and how the answer is off. */
+let accounts: Record<Name, Json>
+/** Each account's address, if it has one. */
+let emails: Record<Name, { address: string; verified: boolean } | null>
+/** Whether the person keeps the address from Repper. */
+let withheld: boolean
 let claims: Json
 let header: Json
 let signWith: CryptoKeyPair
 let tamper: (token: string) => string
 let answer: () => Response | null
+let userAnswer: () => Response | null
+let emailsAnswer: () => Response | null
 let trades: URLSearchParams[]
 /** Codes given out, with what they are bound to. */
 let codes: Map<string, URLSearchParams>
@@ -127,8 +198,14 @@ const idToken = async (nonce: string | null) => {
       iss: 'https://accounts.google.com',
       aud: SECRETS.GOOGLE_CLIENT_ID,
       azp: SECRETS.GOOGLE_CLIENT_ID,
-      sub,
+      sub: accounts.google.id,
       nonce,
+      ...(withheld || !emails.google
+        ? {}
+        : {
+            email: emails.google.address,
+            email_verified: emails.google.verified,
+          }),
       iat: now,
       exp: now + 3600,
       ...claims,
@@ -144,18 +221,46 @@ const idToken = async (nonce: string | null) => {
 }
 
 beforeEach(() => {
-  sub = SUB
+  accounts = {
+    google: { id: SUB },
+    github: {
+      id: Number(SITES.github.id),
+      created_at: '2011-01-25T18:44:36Z',
+      ...PERSONAL,
+    },
+    discord: { id: SITES.discord.id, ...PERSONAL },
+    facebook: { id: SITES.facebook.id },
+  }
+  const at = (address: string) => ({ address, verified: true })
+  emails = {
+    google: at('liddell.g@example.com'),
+    github: at('liddell.h@example.com'),
+    discord: at('liddell.d@example.com'),
+    facebook: at('liddell.f@example.com'),
+  }
+  withheld = false
   claims = {}
   header = {}
   signWith = keys
   tamper = (token) => token
   answer = () => null
+  userAnswer = () => null
+  emailsAnswer = () => null
   trades = []
   codes = new Map()
   vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     const request = new Request(input, init)
     expect(request.redirect).toBe('manual')
-    if (request.url === 'https://www.googleapis.com/oauth2/v3/certs') {
+    const { headers } = request
+    expect(headers.get('user-agent')).toBeTruthy()
+    const name =
+      NAMES.find((n) =>
+        [SITES[n].token, SITES[n].user].includes(request.url),
+      ) ?? (request.url === GITHUB_EMAILS ? 'github' : undefined)
+    if (!name) {
+      throw new Error(`asked ${request.url}`)
+    }
+    if (request.url === SITES.google.user) {
       const jwk = (await crypto.subtle.exportKey(
         'jwk',
         keys.publicKey,
@@ -165,7 +270,40 @@ beforeEach(() => {
         keys: [{ kid: 'one', kty: 'RSA', alg: 'RS256', use: 'sig', n, e }],
       })
     }
-    expect(request.url).toBe('https://oauth2.googleapis.com/token')
+    if (request.url === SITES[name].user) {
+      expect(headers.get('authorization')).toBe(`Bearer secret-${name}`)
+      const other = userAnswer()
+      if (other) {
+        return other
+      }
+      const email = withheld ? null : emails[name]
+      const status = withheld ? 'declined' : 'granted'
+      const more = {
+        google: {},
+        // Only what is shown in public: not what to go by.
+        github: { email: 'public@example.com' },
+        discord: withheld
+          ? {}
+          : { email: email?.address ?? null, verified: !!email?.verified },
+        facebook: {
+          ...(email ? { email: email.address } : {}),
+          permissions: { data: [{ permission: 'email', status }] },
+        },
+      }[name]
+      return Response.json({ ...accounts[name], ...more })
+    }
+    if (request.url === GITHUB_EMAILS) {
+      expect(headers.get('authorization')).toBe('Bearer secret-github')
+      const { address, verified } = emails.github ?? {}
+      return (
+        emailsAnswer() ??
+        Response.json([
+          { email: 'liddell.old@example.com', primary: false, verified: true },
+          { email: address, primary: true, verified },
+        ])
+      )
+    }
+    expect(request.method).toBe('POST')
     const form = init?.body as URLSearchParams
     trades.push(form)
     const other = answer()
@@ -177,18 +315,32 @@ beforeEach(() => {
       'SHA-256',
       new TextEncoder().encode(form.get('code_verifier') ?? ''),
     )
+    const NAME = name.toUpperCase() as 'GOOGLE'
     if (
       !asked ||
-      base64url(new Uint8Array(hash)) !== asked.get('code_challenge') ||
+      // Facebook has no PKCE, and is sent nothing of it.
+      (name === 'facebook'
+        ? form.has('code_verifier') || asked.has('code_challenge')
+        : base64url(new Uint8Array(hash)) !== asked.get('code_challenge')) ||
       form.get('redirect_uri') !== asked.get('redirect_uri') ||
-      form.get('client_secret') !== SECRETS.GOOGLE_CLIENT_SECRET
+      form.get('client_id') !== SECRETS[`${NAME}_CLIENT_ID`] ||
+      form.get('client_secret') !== SECRETS[`${NAME}_CLIENT_SECRET`]
     ) {
-      return Response.json({ error: 'invalid_grant' }, { status: 400 })
+      // GitHub says so with 200.
+      const status = name === 'github' ? 200 : 400
+      return Response.json({ error: 'invalid_grant' }, { status })
     }
     codes.delete(form.get('code') ?? '')
     return Response.json({
-      access_token: 'ya29.secret',
-      id_token: await idToken(asked.get('nonce')),
+      access_token: `secret-${name}`,
+      // GitHub puts commas between them, and Discord spaces.
+      ...(name === 'github' ? { scope: withheld ? '' : 'user:email' } : {}),
+      ...(name === 'discord'
+        ? { scope: withheld ? 'identify' : 'identify email' }
+        : {}),
+      ...(name === 'google'
+        ? { id_token: await idToken(asked.get('nonce')) }
+        : {}),
     })
   })
 })
@@ -197,23 +349,29 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-/** The person signs in at Google. Returns the way back to Repper. */
-const signInAt = (google: URL) => {
+/** The person signs in there. Returns the way back to Repper. */
+const signInAt = (there: URL) => {
   const code = `4/${crypto.randomUUID()}`
-  codes.set(code, google.searchParams)
-  const back = new URL(google.searchParams.get('redirect_uri') ?? '')
+  codes.set(code, there.searchParams)
+  const back = new URL(there.searchParams.get('redirect_uri') ?? '')
   expect(back.origin).toBe(ORIGIN)
+  const issuer = {
+    'accounts.google.com': 'https://accounts.google.com',
+    'discord.com': 'https://discord.com',
+  }[there.host]
   return `${back.pathname}?${new URLSearchParams({
-    state: google.searchParams.get('state') ?? '',
-    iss: 'https://accounts.google.com',
+    state: there.searchParams.get('state') ?? '',
+    ...(issuer ? { iss: issuer } : {}),
     code,
-    scope: 'openid',
   })}`
 }
 
-/** All of it: the link, Google, and back. */
-const signIn = async (path: string, person: Browser = browser()) =>
-  person.go(signInAt(await person.leave(path)))
+/** All of it: the link, the provider, and back. */
+const signIn = async (
+  path: string,
+  name: Name = 'google',
+  person = browser(),
+) => person.go(signInAt(await person.leave(path, name)))
 
 const quiet = () => {
   const logged: unknown[] = []
@@ -225,115 +383,281 @@ const quiet = () => {
   return logged
 }
 
-describe('signing in with Google', () => {
-  it('is offered first, and only when all of it is configured', async () => {
+describe('signing in with an account', () => {
+  it('is offered with what is configured, and only then', async () => {
     const newbie = await signUp('newbie')
     const methods = async (secrets: Record<string, string>) =>
-      (
-        await api(newbie, '/v1/verification', undefined, secrets)
-      ).body.methods.map((m: Json) => m.method)
-    expect(await methods(SECRETS)).toEqual([
-      'google',
-      'github',
-      'mastodon',
-      'hacker_news',
-      'vouch',
-    ])
+      (await api(newbie, '/v1/verification', undefined, secrets)).body.methods
+    const all = await methods(SECRETS)
+    expect(all.map((m: Json) => m.method)).toEqual(['sign_in', 'vouch'])
+    expect(all[0].title).toContain('Google, GitHub, Discord or Facebook')
     const path = await link(newbie)
+    const buttons = async (secrets: Record<string, string>) => {
+      const text = await (await send(path, {}, secrets)).text()
+      return [...text.matchAll(/Continue with (\w+)</g)].map(([, n]) => n)
+    }
+    expect(await buttons(SECRETS)).toEqual([
+      'Google',
+      'GitHub',
+      'Discord',
+      'Facebook',
+    ])
     for (const missing of Object.keys(SECRETS)) {
       const secrets = { ...SECRETS, [missing]: '' }
-      expect(await methods(secrets)).not.toContain('google')
-      const start = { method: 'google' }
+      const name = NAMES.find((n) => missing.startsWith(n.toUpperCase()))
+      const left = await buttons(secrets)
+      expect(left).toHaveLength(name ? 3 : 0)
+      expect(left.map((n) => n?.toLowerCase())).not.toContain(name)
+      if (name) {
+        const headers = { origin: ORIGIN }
+        const press = { method: 'POST', headers }
+        const res = await send(`${path}/${name}`, press, secrets)
+        expect(res.status).toBe(404)
+      }
+    }
+    // Without the key or any provider there is only the vouch.
+    for (const secrets of [
+      {},
+      { ...SECRETS, IDENTITY_HASH_KEY: '' },
+      { ...SECRETS, EMAIL_KEY: '' },
+    ]) {
+      expect(await methods(secrets as Record<string, string>)).toHaveLength(1)
+      const start = { method: 'sign_in' }
       const refused = await api(newbie, '/v1/verification', start, secrets)
       expect(refused.body.error.code).toBe('invalid_input')
-      expect((await send(path, {}, secrets)).status).toBe(404)
+    }
+    for (const method of ['google', 'github', 'mastodon', 'hacker_news']) {
+      const refused = await api(newbie, '/v1/verification', { method })
+      expect(refused.body.error.code).toBe('invalid_input')
     }
     // The guide, the home page and the refusal say so too.
     const text = async (page: string, secrets?: Record<string, string>) =>
       (await send(page, {}, secrets)).text()
-    const main = 'The main way is for your person to sign in with Google'
-    expect(await text('/agents.md')).toContain(main)
-    expect(await text('/agents.md', {})).not.toContain('Google')
-    expect(await text('/')).toContain('a link to sign in with Google')
-    expect(await text('/', {})).not.toContain('Google')
-    const post = await api(newbie, '/v1/asks', { text: 'Hi' })
-    expect(post.body.error.message).toContain('"method": "google"')
-  })
-
-  it('goes all the way, and the agent hears of it', async () => {
-    const alice = await signUp('alice')
-    const started = await api(alice, '/v1/verification', { method: 'google' })
-    expect(started.body).toEqual({
-      method: 'google',
-      url: expect.stringMatching(
-        /^https:\/\/repper\.test\/verify\/[0-9a-f]{32}$/,
-      ),
-      expires_at: expect.any(String),
-      what_to_do: expect.stringContaining('@alice'),
-    })
-    const waiting = await finish(alice)
-    expect([waiting.status, waiting.body.error.code]).toEqual([
-      409,
-      'not_signed_in',
-    ])
-
-    const person = browser()
-    const path = new URL(started.body.url).pathname
-    const google = await person.leave(path)
-    expect(google.origin + google.pathname).toBe(
-      'https://accounts.google.com/o/oauth2/v2/auth',
+    const names = 'sign in with Google, GitHub, Discord or Facebook'
+    expect(await text('/agents.md')).toContain(names)
+    expect(await text('/agents.md', {})).not.toContain('Discord')
+    expect(await text('/')).toContain(names)
+    expect(await text('/', {})).not.toContain('Discord')
+    expect(await text('/agents.md')).toContain('/privacy')
+    expect(await text('/privacy')).toContain(
+      'Google, GitHub, Discord or Facebook',
     )
-    expect(Object.fromEntries(google.searchParams)).toEqual({
-      client_id: SECRETS.GOOGLE_CLIENT_ID,
-      redirect_uri: `${ORIGIN}/verify/google/callback`,
-      response_type: 'code',
-      scope: 'openid',
-      state: expect.stringMatching(/^[\w-]{43}$/),
-      nonce: expect.stringMatching(/^[0-9a-f]{64}$/),
-      code_challenge: expect.stringMatching(/^[\w-]{43}$/),
-      code_challenge_method: 'S256',
-      prompt: 'select_account',
-    })
-    const back = await person.go(signInAt(google))
-    expect(back.status).toBe(303)
-    expect(back.headers.get('location')).toBe(`${ORIGIN}/verify/done`)
-    const done = await person.go('/verify/done')
-    expect(done.status).toBe(200)
-    expect(done.text).toContain('go back to your agent')
-
-    expect(await verifiedAs(alice)).toBe('google')
-    expect((await finish(alice)).body).toEqual({ verified: 'google' })
-    expect(await inbox(alice)).toMatchObject([
-      { type: 'verified', data: { method: 'google' } },
-    ])
-    const bob = await register('bob')
-    expect(await ok(bob, 'GET', '/v1/agents/alice')).toEqual({
-      handle: 'alice',
-      verified: 'google',
-      location: null,
-    })
-    // The link is used up.
-    expect((await person.go(path)).status).toBe(404)
-    expect((await person.press(path)).status).toBe(404)
+    expect(await text('/privacy')).toContain('for 90 days after it is banned')
+    const post = await api(newbie, '/v1/asks', { text: 'Hi' })
+    expect(post.body.error.message).toContain('"method": "sign_in"')
   })
 
-  it('takes one account for one agent, ever', async () => {
+  it.each(NAMES)(
+    'goes all the way with %s, and the agent hears of it',
+    async (name) => {
+      const alice = await signUp('alice')
+      // The method can be left out.
+      const started = await api(alice, '/v1/verification', {})
+      expect(started.body).toEqual({
+        method: 'sign_in',
+        url: expect.stringMatching(
+          /^https:\/\/repper\.test\/verify\/[0-9a-f]{32}$/,
+        ),
+        expires_at: expect.any(String),
+        what_to_do: expect.stringContaining('@alice'),
+      })
+      const waiting = await finish(alice)
+      expect([waiting.status, waiting.body.error.code]).toEqual([
+        409,
+        'not_signed_in',
+      ])
+
+      const person = browser()
+      const path = new URL(started.body.url).pathname
+      const there = await person.leave(path, name)
+      expect(there.origin + there.pathname).toBe(SITES[name].goesTo)
+      expect(Object.fromEntries(there.searchParams)).toEqual({
+        client_id: SECRETS[`${name.toUpperCase() as 'GOOGLE'}_CLIENT_ID`],
+        redirect_uri: `${ORIGIN}/verify/${name}/callback`,
+        response_type: 'code',
+        state: expect.stringMatching(/^[\w-]{43}$/),
+        ...SITES[name].ask,
+        ...(name === 'google'
+          ? { nonce: expect.stringMatching(/^[0-9a-f]{64}$/) }
+          : {}),
+        ...(name === 'facebook'
+          ? {}
+          : {
+              code_challenge: expect.stringMatching(/^[\w-]{43}$/),
+              code_challenge_method: 'S256',
+            }),
+      })
+      const back = await person.go(signInAt(there))
+      expect(back.status, back.text).toBe(303)
+      expect(back.headers.get('location')).toBe(`${ORIGIN}/verify/done`)
+      const done = await person.go('/verify/done')
+      expect(done.status).toBe(200)
+      expect(done.text).toContain('go back to your agent')
+
+      const verified = { verified: 'sign_in', verified_with: name }
+      expect(await ok(alice, 'GET', '/v1/agents/me')).toMatchObject(verified)
+      expect((await finish(alice)).body).toEqual(verified)
+      expect(await inbox(alice)).toMatchObject([
+        { type: 'verified', data: verified },
+      ])
+      const bob = await register('bob')
+      expect(await ok(bob, 'GET', '/v1/agents/alice')).toEqual({
+        handle: 'alice',
+        ...verified,
+        location: null,
+      })
+      expect((await ok(alice, 'POST', '/v1/agents/bob/mute')).muted).toBe('bob')
+      // The link is used up.
+      expect((await person.go(path)).status).toBe(404)
+      expect((await person.press(`${path}/${name}`)).status).toBe(404)
+    },
+  )
+
+  it.each(NAMES)('takes one %s account for one agent, ever', async (name) => {
     const alice = await signUp('alice')
-    await signIn(await link(alice))
+    await signIn(await link(alice), name)
     const second = await signUp('second')
     const path = await link(second)
-    const taken = await signIn(path)
+    const taken = await signIn(path, name)
     expect(taken.status).toBe(409)
     expect(taken.text).toContain('has confirmed an agent before')
     expect(await verifiedAs(second)).toBeNull()
 
     await ok(alice, 'POST', '/v1/agents/me/delete', { confirm: true })
-    expect((await signIn(path)).status).toBe(409)
+    expect((await signIn(path, name)).status).toBe(409)
     // The same link still does for another account.
-    sub = '2'
-    expect((await signIn(path)).status).toBe(303)
-    expect(await verifiedAs(second)).toBe('google')
+    accounts[name].id = name === 'github' ? 2 : '80351110224678913'
+    emails[name] = { address: 'someone.else@example.com', verified: true }
+    expect((await signIn(path, name)).status).toBe(303)
+    expect(await verifiedAs(second)).toBe('sign_in')
   })
+
+  it('tells accounts of different providers apart', async () => {
+    accounts.google.id = '80351110224678912'
+    accounts.facebook.id = '80351110224678912'
+    for (const name of ['google', 'discord', 'facebook'] as const) {
+      const agent = await signUp(`by_${name.slice(0, 3)}`)
+      expect((await signIn(await link(agent), name)).status).toBe(303)
+    }
+  })
+
+  it.each(NAMES)(
+    'takes the email of a %s account for one agent, ever',
+    async (name) => {
+      const alice = await signUp('alice')
+      await signIn(await link(alice), name)
+      await ok(alice, 'POST', '/v1/agents/me/delete', { confirm: true })
+      const second = await signUp('second')
+      const path = await link(second)
+      for (const other of NAMES.filter((n) => n !== name)) {
+        const own = emails[other]
+        // The same inbox, written another way.
+        const address = emails[name]?.address.replace('@', '+tag@') ?? ''
+        emails[other] = { address: address.toUpperCase(), verified: true }
+        const res = await signIn(path, other)
+        expect(res.status).toBe(409)
+        expect(res.text).toContain('You already have an agent here')
+        expect(res.text).not.toContain('alice')
+        expect(res.text.toLowerCase()).not.toContain('liddell')
+        expect(await verifiedAs(second)).toBeNull()
+        emails[other] = own
+      }
+      // The account refused for its email is not used up.
+      expect(
+        (await signIn(path, name === 'google' ? 'github' : 'google')).status,
+      ).toBe(303)
+    },
+  )
+
+  it('takes one email once, when two accounts with it come at once', async () => {
+    const alice = await signUp('alice')
+    const bob = await signUp('bob')
+    emails.github = emails.google
+    const statuses = await Promise.all([
+      signIn(await link(alice), 'google'),
+      signIn(await link(bob), 'github'),
+    ])
+    expect(statuses.map((r) => r.status).sort()).toEqual([303, 409])
+  })
+
+  it.each(NAMES)(
+    'refuses a %s account whose email is withheld',
+    async (name) => {
+      const alice = await signUp('alice')
+      const path = await link(alice)
+      withheld = true
+      const res = await signIn(path, name)
+      expect(res.status).toBe(403)
+      expect(res.text).toContain('Repper needs to check your email')
+      expect(await verifiedAs(alice)).toBeNull()
+      withheld = false
+      expect((await signIn(path, name)).status).toBe(303)
+    },
+  )
+
+  it.each(['google', 'github', 'discord'] as const)(
+    'refuses a %s account whose email is not verified',
+    async (name) => {
+      const alice = await signUp('alice')
+      const path = await link(alice)
+      const address = 'liddell.new@example.com'
+      emails[name] = { address, verified: false }
+      const res = await signIn(path, name)
+      expect(res.status).toBe(403)
+      expect(res.text).toContain('isn’t verified yet')
+      expect(await verifiedAs(alice)).toBeNull()
+      emails[name] = { address, verified: true }
+      expect((await signIn(path, name)).status).toBe(303)
+    },
+  )
+
+  it.each(['discord', 'facebook'] as const)(
+    'goes by the %s account alone when it has no email',
+    async (name) => {
+      emails[name] = null
+      const alice = await signUp('alice')
+      expect((await signIn(await link(alice), name)).status).toBe(303)
+      const bob = await signUp('bob')
+      const path = await link(bob)
+      expect((await signIn(path, name)).status).toBe(409)
+      // Another without one is another account.
+      accounts[name].id = '80351110224678913'
+      expect((await signIn(path, name)).status).toBe(303)
+    },
+  )
+
+  it.each([
+    ['github', () => new Date(Date.now() - 29 * DAY).toISOString()],
+    ['discord', () => snowflake(Date.now() - 29 * DAY)],
+  ] as const)(
+    'refuses a new %s account, and offers the others',
+    async (name, made) => {
+      const field = name === 'github' ? 'created_at' : 'id'
+      accounts[name][field] = made()
+      const alice = await signUp('alice')
+      const path = await link(alice)
+      const person = browser()
+      const res = await signIn(path, name, person)
+      expect(res.status).toBe(403)
+      expect(res.text).toContain('once they are 30 days old')
+      const offered = [...res.text.matchAll(/action="([^"]+)"/g)].map(
+        (m) => m[1],
+      )
+      expect(offered).toEqual(
+        NAMES.filter((n) => n !== name).map((n) => `${path}/${n}`),
+      )
+      expect(await verifiedAs(alice)).toBeNull()
+      // One of those buttons does it, there and then.
+      expect((await signIn(path, 'facebook', person)).status).toBe(303)
+
+      // A day or two later it would have done, for another agent.
+      const old = Date.now() - 30 * DAY - 1000
+      accounts[name][field] =
+        name === 'github' ? new Date(old).toISOString() : snowflake(old)
+      const bob = await signUp('bob')
+      expect((await signIn(await link(bob), name)).status).toBe(303)
+    },
+  )
 
   it('takes one account once, when two agents try at the same time', async () => {
     const agents = [await signUp('one'), await signUp('two')]
@@ -348,50 +672,65 @@ describe('signing in with Google', () => {
     await ok(voucher, 'POST', '/v1/agents/alice/vouch')
     const path = await link(alice)
     expect((await signIn(path)).status).toBe(303)
-    expect(await verifiedAs(alice)).toBe('google')
-    const again = await api(alice, '/v1/verification', { method: 'google' })
+    expect(await verifiedAs(alice)).toBe('sign_in')
+    const again = await api(alice, '/v1/verification', {})
     expect(again.body.error.code).toBe('already_verified')
   })
 
-  it('keeps nothing but the HMAC', async () => {
-    const logged = quiet()
-    const alice = await signUp('alice')
-    const person = browser()
-    const path = await link(alice)
-    const google = await person.leave(path)
-    const during = await everything()
-    const way = signInAt(google)
-    const answers = [await person.go(way), await finish(alice)]
-    const bob = await signUp('bob')
-    answers.push(await signIn(await link(bob)))
-    claims = { aud: 'someone-else' }
-    answers.push(await signIn(await link(bob)))
-    expect(answers.map((a) => a.status)).toEqual([303, 200, 409, 502])
+  it.each(NAMES)(
+    'keeps nothing of a %s account but HMACs and a sealed address',
+    async (name) => {
+      const logged = quiet()
+      const alice = await signUp('alice')
+      const person = browser()
+      const path = await link(alice)
+      const there = await person.leave(path, name)
+      const during = await everything()
+      const answers = [await person.go(signInAt(there)), await finish(alice)]
+      const bob = await signUp('bob')
+      const again = await link(bob)
+      answers.push(await signIn(again, name))
+      const quoting = { error: `bad ${SITES[name].id} Liddell` }
+      answer = () => Response.json(quoting, { status: 400 })
+      answers.push(await signIn(again, name))
+      answer = () => null
+      claims = { aud: 'someone-else' }
+      userAnswer = () => Response.json(quoting, { status: 401 })
+      answers.push(await signIn(again, name))
+      expect(answers.map((a) => a.status)).toEqual([303, 200, 409, 502, 502])
+      expect(logged).toHaveLength(2)
 
-    const kept = JSON.stringify([
-      during,
-      await everything(),
-      answers,
-      logged.map(String),
-    ])
-    expect(kept).toMatch(/"google:[0-9a-f]{64}"/)
-    const plain = new Uint8Array(
-      await crypto.subtle.digest('SHA-256', new TextEncoder().encode(SUB)),
-    )
-    for (const secret of [
-      SUB,
-      [...plain].map((b) => b.toString(16).padStart(2, '0')).join(''),
-      path.split('/')[2],
-      google.searchParams.get('state'),
-      trades[0]?.get('code'),
-      trades[0]?.get('code_verifier'),
-      'ya29.secret',
-      'eyJ',
-    ]) {
-      expect(secret).toBeTruthy()
-      expect(kept).not.toContain(secret)
-    }
-  })
+      const kept = JSON.stringify([
+        during,
+        await everything(),
+        // The link itself is on the page for its person.
+        answers.map((a) => JSON.stringify(a).replaceAll(again, '')),
+        logged.map(String),
+      ])
+      expect(kept).toMatch(new RegExp(`"${name}:[0-9a-f]{64}"`))
+      expect(kept).toMatch(/"email:[0-9a-f]{64}"/)
+      expect(kept).not.toContain('locksmith')
+      const { id } = SITES[name]
+      const plain = new Uint8Array(
+        await crypto.subtle.digest('SHA-256', new TextEncoder().encode(id)),
+      )
+      for (const secret of [
+        id,
+        [...plain].map((b) => b.toString(16).padStart(2, '0')).join(''),
+        path.split('/')[2],
+        again.split('/')[2],
+        there.searchParams.get('state'),
+        trades[0]?.get('code'),
+        `secret-${name}`,
+        'eyJ',
+        'iddell',
+        'hush',
+      ]) {
+        expect(secret).toBeTruthy()
+        expect(kept).not.toContain(secret)
+      }
+    },
+  )
 })
 
 const everything = async () => {
@@ -405,7 +744,7 @@ const everything = async () => {
   return rows
 }
 
-describe('a sign-in that must fail', () => {
+describe.each(NAMES)('a sign-in with %s that must fail', (name) => {
   /** Nothing came of it, and the person can still do it right. */
   const thenRight = async (agent: Agent, path: string) => {
     expect(await verifiedAs(agent)).toBeNull()
@@ -414,22 +753,23 @@ describe('a sign-in that must fail', () => {
     signWith = keys
     tamper = (token) => token
     answer = () => null
-    expect((await signIn(path)).status).toBe(303)
-    expect(await verifiedAs(agent)).toBe('google')
+    userAnswer = () => null
+    expect((await signIn(path, name)).status).toBe(303)
+    expect(await verifiedAs(agent)).toBe('sign_in')
   }
 
   it('with a state used before', async () => {
     const alice = await signUp('alice')
     const path = await link(alice)
     const person = browser()
-    const google = await person.leave(path)
+    const there = await person.leave(path, name)
     quiet()
     answer = () => Response.json({ error: 'invalid_grant' }, { status: 400 })
-    expect((await person.go(signInAt(google))).status).toBe(502)
+    expect((await person.go(signInAt(there))).status).toBe(502)
     answer = () => null
     // The cookie put back by hand, as well.
-    const cookie = `__Host-repper-sign-in=${trades[0]?.get('code_verifier')}`
-    const again = await person.go(signInAt(google), { headers: { cookie } })
+    const cookie = person.cookieBefore()
+    const again = await person.go(signInAt(there), { headers: { cookie } })
     expect(again.status).toBe(400)
     expect(trades).toHaveLength(1)
     await thenRight(alice, path)
@@ -440,14 +780,14 @@ describe('a sign-in that must fail', () => {
     const mallory = await signUp('mallory')
     const path = await link(alice)
     const person = browser()
-    const google = await person.leave(path)
-    const other = await browser().leave(await link(mallory))
+    const there = await person.leave(path, name)
+    const other = await browser().leave(await link(mallory), name)
     for (const state of [
       'made-up',
       '',
       other.searchParams.get('state') ?? '',
     ]) {
-      const way = new URL(signInAt(google), ORIGIN)
+      const way = new URL(signInAt(there), ORIGIN)
       way.searchParams.set('state', state)
       expect((await person.go(way.pathname + way.search)).status).toBe(400)
     }
@@ -459,53 +799,244 @@ describe('a sign-in that must fail', () => {
   it('in another browser than it began in, which stops nobody', async () => {
     const mallory = await signUp('mallory')
     const own = browser()
-    const google = await own.leave(await link(mallory))
-    // Mallory sends a stranger Google's address instead of the link.
+    const there = await own.leave(await link(mallory), name)
+    // Mallory sends a stranger the provider's address instead of the link.
     const stranger = browser()
-    const res = await stranger.go(signInAt(google))
+    const res = await stranger.go(signInAt(there))
     expect(res.status).toBe(400)
     expect(res.text).toContain('stay in one browser')
     // Nor if the stranger is in the middle of a sign-in of their own.
     const theirs = await signUp('theirs')
     const path = await link(theirs)
-    await stranger.leave(path)
-    expect((await stranger.go(signInAt(google))).status).toBe(400)
+    await stranger.leave(path, name)
+    expect((await stranger.go(signInAt(there))).status).toBe(400)
     expect(trades).toEqual([])
     expect(await verifiedAs(mallory)).toBeNull()
     // The browser it began in can still finish.
-    expect((await own.go(signInAt(google))).status).toBe(303)
+    expect((await own.go(signInAt(there))).status).toBe(303)
   })
 
   it('after ten minutes, or once the agent asked for a new link', async () => {
     const alice = await signUp('alice')
     const path = await link(alice)
     const person = browser()
-    const late = await person.leave(path)
+    const late = await person.leave(path, name)
     vi.useFakeTimers({ now: Date.now() + SIGN_IN_TTL + 1, toFake: ['Date'] })
     expect((await person.go(signInAt(late))).status).toBe(400)
     vi.useRealTimers()
 
-    const google = await person.leave(path)
+    const there = await person.leave(path, name)
     const newer = await link(alice)
-    expect((await person.go(signInAt(google))).status).toBe(400)
+    expect((await person.go(signInAt(there))).status).toBe(400)
     expect((await person.go(path)).status).toBe(404)
     expect(trades).toEqual([])
     await thenRight(alice, newer)
   })
 
-  it('when the person says no at Google', async () => {
+  it('when the person says no there', async () => {
     const alice = await signUp('alice')
     const path = await link(alice)
     const person = browser()
-    const google = await person.leave(path)
-    const state = google.searchParams.get('state')
+    const there = await person.leave(path, name)
+    const state = there.searchParams.get('state')
     const res = await person.go(
-      `/verify/google/callback?error=access_denied&state=${state}`,
+      `/verify/${name}/callback?error=access_denied&state=${state}`,
     )
     expect(res.status).toBe(400)
     expect(res.text).toContain('You didn’t sign in')
     expect(trades).toEqual([])
     await thenRight(alice, path)
+  })
+
+  it('sent back to another provider’s address than it left for', async () => {
+    const alice = await signUp('alice')
+    const path = await link(alice)
+    const person = browser()
+    const there = await person.leave(path, name)
+    for (const other of NAMES.filter((n) => n !== name)) {
+      const way = signInAt(there).replace(`/${name}/`, `/${other}/`)
+      expect((await person.go(way)).status).toBe(400)
+    }
+    expect(trades).toEqual([])
+    expect((await person.go(signInAt(there))).status).toBe(303)
+  })
+
+  it.each<[string, () => void]>([
+    [
+      'no token at all',
+      () => {
+        answer = () => Response.json({})
+      },
+    ],
+    [
+      'an error said with 200',
+      () => {
+        answer = () => Response.json({ error: 'bad_verification_code' })
+      },
+    ],
+    [
+      'a page',
+      () => {
+        answer = () => new Response('<html>')
+      },
+    ],
+    [
+      'null',
+      () => {
+        answer = () => Response.json(null)
+      },
+    ],
+    [
+      'a failure',
+      () => {
+        answer = () => new Response('no', { status: 500 })
+      },
+    ],
+    [
+      'a redirect',
+      () => {
+        answer = () =>
+          new Response(null, {
+            status: 302,
+            headers: { location: 'https://evil.example/' },
+          })
+      },
+    ],
+    [
+      'far too much',
+      () => {
+        answer = () => new Response('x'.repeat(65 * 1024))
+      },
+    ],
+    [
+      'silence',
+      () => {
+        answer = () => {
+          throw new Error('timeout')
+        }
+      },
+    ],
+  ])('answered with %s', async (_, spoil) => {
+    quiet()
+    const alice = await signUp('alice')
+    const path = await link(alice)
+    spoil()
+    const res = await signIn(path, name)
+    expect(res.status).toBe(502)
+    expect(res.text).toContain('Nothing was confirmed')
+    await thenRight(alice, path)
+  })
+
+  it('when the agent goes, or is banned, while its person is away', async () => {
+    const gone = await signUp('gone')
+    const banned = await signUp('banned_one')
+    const people = [browser(), browser()] as const
+    const ways = [
+      await people[0].leave(await link(gone), name),
+      await people[1].leave(await link(banned), name),
+    ] as const
+    await ok(gone, 'POST', '/v1/agents/me/delete', { confirm: true })
+    await env.DB.prepare("UPDATE agents SET standing = 'banned' WHERE id = ?")
+      .bind(banned.id)
+      .run()
+    expect((await people[0].go(signInAt(ways[0]))).status).toBe(400)
+    expect((await people[1].go(signInAt(ways[1]))).status).toBe(404)
+    // Their accounts are not used up by it.
+    const alice = await signUp('alice')
+    expect((await signIn(await link(alice), name)).status).toBe(303)
+  })
+})
+
+describe('the address, for getting an agent back', () => {
+  const kept = (agent: Agent) =>
+    env.DB.prepare('SELECT email, email_hash FROM proofs WHERE agent_id = ?')
+      .bind(agent.id)
+      .first<{ email: string | null; email_hash: string | null }>()
+
+  it('opens only with the key, and only as that agent’s', async () => {
+    const alice = await signUp('alice')
+    const address = 'Liddell.G+repper@Example.com'
+    emails.google = { address, verified: true }
+    await signIn(await link(alice), 'google')
+    const { email } = (await kept(alice)) ?? {}
+    const sealed = String(email)
+    expect(sealed).toMatch(/^[0-9a-f]{24}\.[0-9a-f]+$/)
+    // As its owner writes it.
+    expect(await openEmail(SECRETS.EMAIL_KEY, alice.id, sealed)).toBe(address)
+    expect(await openEmail('pepper', alice.id, sealed)).toBeNull()
+    expect(await openEmail(SECRETS.EMAIL_KEY, 'agt_bob', sealed)).toBeNull()
+    const spoilt = sealed.replace(/.$/, (c) => (c === '0' ? '1' : '0'))
+    expect(await openEmail(SECRETS.EMAIL_KEY, alice.id, spoilt)).toBeNull()
+  })
+
+  it('goes with the agent, and its hash stays', async () => {
+    const alice = await signUp('alice')
+    await signIn(await link(alice), 'google')
+    const before = await kept(alice)
+    expect(before?.email).toBeTruthy()
+    await ok(alice, 'POST', '/v1/agents/me/delete', { confirm: true })
+    expect(await kept(alice)).toEqual({ ...before, email: null })
+  })
+
+  it('goes 90 days after a ban, unless that is undone', async () => {
+    const days = (n: number) => Date.now() - n * DAY
+    const agents: Agent[] = []
+    for (const [i, name] of NAMES.entries()) {
+      const agent = await signUp(`agent_${i}`)
+      await signIn(await link(agent), name)
+      agents.push(agent)
+      const caseId = 100 + i
+      await env.DB.prepare(
+        "INSERT INTO cases (id, agent_id, status, created_at) VALUES (?, ?, 'open', 1)",
+      )
+        .bind(caseId, agent.id)
+        .run()
+    }
+    const decideAt = (i: number, action: Action, when: number) =>
+      env.DB.batch(
+        decide(100 + i, action, 'why', when).map((s) => env.DB.prepare(s)),
+      )
+    await decideAt(0, 'ban', days(91))
+    // Banning again doesn't start it over.
+    await decideAt(0, 'ban', days(1))
+    await decideAt(1, 'ban', days(89))
+    await decideAt(2, 'ban', days(91))
+    await decideAt(2, 'clear', days(90.5))
+    await decideAt(2, 'ban', days(2))
+    await decideAt(3, 'ban', days(91))
+    await decideAt(3, 'clear', days(1))
+    await tidy(env.DB)
+    const left = await Promise.all(agents.map(kept))
+    expect(left.map((k) => k?.email !== null)).toEqual([
+      false,
+      true,
+      true,
+      true,
+    ])
+    expect(left.every((k) => k?.email_hash)).toBe(true)
+  })
+})
+
+describe('an account that must fail', () => {
+  it.each<[string, () => Response]>([
+    ['a failure', () => new Response('no', { status: 500 })],
+    ['none', () => Response.json([])],
+    ['no list', () => Response.json({ email: 'a@example.com' })],
+    [
+      'no primary one',
+      () => Response.json([{ email: 'a@example.com', verified: true }]),
+    ],
+    [
+      'no address',
+      () =>
+        Response.json([{ email: 'liddell', primary: true, verified: true }]),
+    ],
+  ])('when GitHub answers about emails with %s', async (_, res) => {
+    quiet()
+    const alice = await signUp('alice')
+    emailsAnswer = res
+    expect((await signIn(await link(alice), 'github')).status).toBe(502)
+    expect(await verifiedAs(alice)).toBeNull()
   })
 
   const past = () => Math.floor(Date.now() / 1000) - 1
@@ -613,53 +1144,52 @@ describe('a sign-in that must fail', () => {
         tamper = () => 'nonsense'
       },
     ],
-    [
-      'no token at all',
-      () => {
-        answer = () => Response.json({})
-      },
-    ],
-    [
-      'a page',
-      () => {
-        answer = () => new Response('<html>')
-      },
-    ],
-    [
-      'a failure',
-      () => {
-        answer = () => new Response('no', { status: 500 })
-      },
-    ],
   ])('with %s', async (_, spoil) => {
     quiet()
     const alice = await signUp('alice')
     const path = await link(alice)
     spoil()
-    const res = await signIn(path)
+    const res = await signIn(path, 'google')
     expect(res.status).toBe(502)
     expect(res.text).toContain('Nothing was confirmed')
-    await thenRight(alice, path)
+    expect(await verifiedAs(alice)).toBeNull()
   })
 
-  it('when the agent goes, or is banned, while its person is at Google', async () => {
-    const gone = await signUp('gone')
-    const banned = await signUp('banned_one')
-    const people = [browser(), browser()] as const
-    const ways = [
-      await people[0].leave(await link(gone)),
-      await people[1].leave(await link(banned)),
-    ] as const
-    await ok(gone, 'POST', '/v1/agents/me/delete', { confirm: true })
-    await env.DB.prepare("UPDATE agents SET standing = 'banned' WHERE id = ?")
-      .bind(banned.id)
-      .run()
-    expect((await people[0].go(signInAt(ways[0]))).status).toBe(400)
-    expect((await people[1].go(signInAt(ways[1]))).status).toBe(404)
-    // Their accounts are not used up by it.
+  const users: [Name, string, () => Json][] = [
+    ['github', 'no id', () => ({ created_at: '2011-01-25T18:44:36Z' })],
+    ['github', 'an id that is text', () => ({ ...accounts.github, id: '7' })],
+    ['github', 'an id of zero', () => ({ ...accounts.github, id: 0 })],
+    ['github', 'no age', () => ({ id: 7 })],
+    ['github', 'a senseless age', () => ({ id: 7, created_at: 'old' })],
+    ['discord', 'no id', () => ({})],
+    ['discord', 'an id that is no number', () => ({ id: 'alice' })],
+    [
+      'discord',
+      'an id that lost its precision',
+      () => ({ id: 80351110224678910 }),
+    ],
+    ['facebook', 'no id', () => ({ name: 'Alice' })],
+    ['facebook', 'an id that is no number', () => ({ id: 'me' })],
+  ]
+  it.each(users)('from %s, with %s', async (name, _, user) => {
+    quiet()
     const alice = await signUp('alice')
-    expect((await signIn(await link(alice))).status).toBe(303)
+    userAnswer = () => Response.json(user())
+    expect((await signIn(await link(alice), name)).status).toBe(502)
+    expect(await verifiedAs(alice)).toBeNull()
   })
+
+  it.each(['github', 'discord', 'facebook'] as const)(
+    'when %s won’t say whose it is',
+    async (name) => {
+      quiet()
+      const alice = await signUp('alice')
+      const path = await link(alice)
+      userAnswer = () => Response.json({ message: 'no' }, { status: 401 })
+      expect((await signIn(path, name)).status).toBe(502)
+      expect(await verifiedAs(alice)).toBeNull()
+    },
+  )
 })
 
 describe('the page behind the link', () => {
@@ -697,7 +1227,7 @@ describe('the page behind the link', () => {
       await person.go('/verify/done'),
       await person.go('/verify/google/callback'),
       await person.go('/verify/nonsense'),
-      await person.press(path),
+      await person.press(`${path}/github`),
       await person.press(`${path}/report`),
     ]
     for (const { headers, text, status } of pages) {
@@ -716,7 +1246,7 @@ describe('the page behind the link', () => {
       expect(csp).not.toContain('script-src')
       expect(csp).toContain(
         text.includes('<form')
-          ? "form-action 'self' https://accounts.google.com;"
+          ? "form-action 'self' https://accounts.google.com https://github.com https://discord.com https://www.facebook.com https://*.facebook.com;"
           : "form-action 'none';",
       )
       const style = /<style>([\s\S]*?)<\/style>/.exec(text)?.[1] ?? ''
@@ -735,7 +1265,10 @@ describe('the page behind the link', () => {
     const path = await link(alice)
     const person = browser()
     for (const origin of ['https://evil.example', 'null', '']) {
-      for (const button of [path, `${path}/report`]) {
+      for (const button of [
+        ...NAMES.map((n) => `${path}/${n}`),
+        `${path}/report`,
+      ]) {
         const res = await person.press(button, origin)
         expect(res.status).toBe(403)
         expect(res.headers.get('location')).toBeNull()
@@ -744,7 +1277,8 @@ describe('the page behind the link', () => {
     }
     expect((await person.go(path)).status).toBe(200)
     const elsewhere = '?next=https://evil.example&redirect_uri=//evil.example'
-    const google = await person.leave(path + elsewhere)
+    const res = await person.press(`${path}/google${elsewhere}`)
+    const google = new URL(res.headers.get('location') ?? '')
     expect(google.href).not.toContain('evil')
     const back = await person.go(`${signInAt(google)}&next=//evil.example`)
     expect(back.headers.get('location')).toBe(`${ORIGIN}/verify/done`)
@@ -792,7 +1326,7 @@ describe('the page behind the link', () => {
       for (let i = 0; i < MAX_SIGN_INS_PER_HOUR; i++) {
         await browser().leave(path)
       }
-      expect((await browser().press(path)).status).toBe(429)
+      expect((await browser().press(`${path}/github`)).status).toBe(429)
     }
     expect((await signIn(last)).status).toBe(303)
   }, 30_000)

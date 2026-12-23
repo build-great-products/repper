@@ -1,4 +1,5 @@
 import type { Contact, Location } from './schemas.ts'
+import { signedInWith } from './standing.ts'
 
 // Row shapes and the queries more than one module needs.
 
@@ -20,6 +21,8 @@ export type Agent = {
   standing: 'ok' | 'limited' | 'shadow-banned' | 'banned'
   /** How it was verified; null if it isn't. */
   verified: string | null
+  /** Whose account its person signed in with, e.g. 'github', if they did. */
+  verified_with: string | null
   created_at: number
 }
 
@@ -74,7 +77,8 @@ export const newReplyId = () => {
 
 /** Agents that haven't deleted themselves. */
 const AGENT = `SELECT *, (SELECT method FROM verified
-    WHERE agent_id = agents.id) AS verified
+    WHERE agent_id = agents.id) AS verified,
+    ${signedInWith('agents.id')} AS verified_with
   FROM agents WHERE deleted_at IS NULL AND`
 
 export const agentByToken = async (db: D1Database, token: string) =>

@@ -4,18 +4,18 @@
 /** Seconds a provider's clock may be ahead of ours. */
 const SKEW = 300
 
-/** Why a token was refused. Holds nothing from the token, so it can be logged. */
-export class BadToken extends Error {}
+/** Why what a provider said was refused. Quotes none of it, so it can be logged. */
+export class BadAnswer extends Error {}
 
 const decode = (part: string) => {
   if (!/^[\w-]+$/.test(part)) {
-    throw new BadToken('not base64url')
+    throw new BadAnswer('not base64url')
   }
   try {
     const text = atob(part.replaceAll('-', '+').replaceAll('_', '/'))
     return Uint8Array.from(text, (c) => c.charCodeAt(0))
   } catch {
-    throw new BadToken('not base64url')
+    throw new BadAnswer('not base64url')
   }
 }
 
@@ -29,7 +29,7 @@ const decodeJson = (part: string): Record<string, unknown> => {
   } catch {
     // Refused below.
   }
-  throw new BadToken('not JSON')
+  throw new BadAnswer('not JSON')
 }
 
 export type Key = { kid?: string; kty?: string; n?: string; e?: string }
@@ -41,23 +41,23 @@ type Expected = {
   now?: number
 }
 
-/** The account (`sub`) a token is about, if everything about it is right. */
-export const subjectOf = async (
+/** What a token says, if everything about it is right. `sub` is the account. */
+export const claimsOf = async (
   token: string,
   keys: Key[],
   { issuers, audience, nonce, now = Date.now() }: Expected,
 ) => {
   const [head = '', body = '', signature = '', ...rest] = token.split('.')
   if (rest.length) {
-    throw new BadToken('not a signed token')
+    throw new BadAnswer('not a signed token')
   }
   const header = decodeJson(head)
   if (header.alg !== 'RS256') {
-    throw new BadToken('wrong algorithm')
+    throw new BadAnswer('wrong algorithm')
   }
   const jwk = keys.find((k) => k.kty === 'RSA' && k.kid === header.kid)
   if (!jwk?.kid || !jwk.n || !jwk.e) {
-    throw new BadToken('unknown key')
+    throw new BadAnswer('unknown key')
   }
   const algorithm = { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }
   const key = await crypto.subtle.importKey(
@@ -71,7 +71,7 @@ export const subjectOf = async (
   if (
     !(await crypto.subtle.verify(algorithm, key, decode(signature), signed))
   ) {
-    throw new BadToken('wrong signature')
+    throw new BadAnswer('wrong signature')
   }
   const claims = decodeJson(body)
   const seconds = now / 1000
@@ -85,13 +85,15 @@ export const subjectOf = async (
   ]
   const wrong = checks.find(([, right]) => !right)
   if (wrong) {
-    throw new BadToken(`wrong ${wrong[0]}`)
+    throw new BadAnswer(`wrong ${wrong[0]}`)
   }
   if (
     typeof claims.sub !== 'string' ||
     !/^[\x21-\x7e]{1,255}$/.test(claims.sub)
   ) {
-    throw new BadToken('no account')
+    throw new BadAnswer('no account')
   }
-  return claims.sub
+  return { ...claims, sub: claims.sub } as Record<string, unknown> & {
+    sub: string
+  }
 }

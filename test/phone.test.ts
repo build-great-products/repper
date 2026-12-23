@@ -8,6 +8,7 @@ import {
   MAX_TEXTS_PER_NUMBER,
   MAX_TRIES_PER_CODE,
 } from '../src/phone.ts'
+import { MAX_CHECKS_PER_HOUR } from '../src/verify.ts'
 import type { Agent, Json } from './helpers.ts'
 import { ok, refused, register, signUp } from './helpers.ts'
 
@@ -345,18 +346,32 @@ describe('texts are capped', () => {
     expect((await finish(alice)).body).toEqual({ verified: 'phone' })
   })
 
+  it('and codes an agent may try in an hour, over all its texts', async () => {
+    const alice = await signUp('alice')
+    await start(alice)
+    for (let i = 0; i < MAX_CHECKS_PER_HOUR; i++) {
+      const wrong = i < MAX_TRIES_PER_CODE
+      expect(await error(finish(alice, `00000${i}`))).toEqual(
+        wrong ? [422, 'wrong_code'] : [429, 'too_many_tries'],
+      )
+    }
+    await start(alice)
+    expect(await error(finish(alice))).toEqual([429, 'too_many_checks'])
+  })
+
   it('says what to do when a code is missing or has expired', async () => {
     const alice = await signUp('alice')
     expect(await error(finish(alice))).toEqual([409, 'not_started'])
     await start(alice)
-    const url = 'https://github.com/alice'
-    await refused(alice, 'POST', '/v1/verification/finish', { url }, [
+    // As it is with texts off again.
+    await refused(alice, 'POST', '/v1/verification/finish', { code: CODE }, [
       409,
       'not_started',
     ])
-    expect(
-      await error(call(alice, '/v1/verification/finish', { url })),
-    ).toEqual([400, 'invalid_input'])
+    expect(await error(call(alice, '/v1/verification/finish', {}))).toEqual([
+      400,
+      'invalid_input',
+    ])
     await env.DB.prepare('UPDATE verification_codes SET expires_at = 1').run()
     expect(await error(finish(alice))).toEqual([409, 'not_started'])
     // What it held is dropped within the hour.

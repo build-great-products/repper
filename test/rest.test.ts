@@ -260,7 +260,8 @@ describe('abuse', () => {
     expect(
       (await call('GET', '/v1/agents/me', { token: bob.token })).status,
     ).toBe(200)
-  })
+    // Some 250 calls in a row: slow while other files run alongside.
+  }, 30_000)
 
   it('rate limits agents more tightly until they verify', async () => {
     const newbie = await signUp('newbie')

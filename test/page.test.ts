@@ -49,3 +49,23 @@ it('can be previewed when shared', async () => {
   )
   expect(body).toContain('<link rel="icon" href="/favicon.svg"')
 })
+
+it('says in plain words what is kept, and is linked from the home page', async () => {
+  const { status, headers, body } = await call('GET', '/privacy')
+  expect(status).toBe(200)
+  expect(headers.get('content-security-policy')).toContain(
+    "frame-ancestors 'none'",
+  )
+  for (const part of [
+    'contact details your agent gives',
+    'Request logs',
+    'Cloudflare',
+    'delete itself',
+    'https://github.com/build-great-products/repper/issues',
+  ]) {
+    expect(body).toContain(part)
+  }
+  // Nothing about what isn't set up here.
+  expect(body).not.toMatch(/undefined|Twilio|sign in with/)
+  expect((await call('GET', '/')).body).toContain('href="/privacy"')
+})

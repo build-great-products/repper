@@ -1,21 +1,30 @@
 import { actor, claim } from './activity.ts'
 import { agentById, ipKey, sha256 } from './db.ts'
 import { BASE, escapeHtml, hashSource } from './html.ts'
-import { BadToken } from './idtoken.ts'
+import { sealEmail } from './identity.ts'
+import { BadAnswer } from './idtoken.ts'
 import type { Ctx } from './notify.ts'
 import { notify } from './notify.ts'
 import { HOUR } from './op.ts'
 import type { SignIn } from './signin.ts'
-import { beginSignIn, finishSignIn, signInBy } from './signin.ts'
+import {
+  beginSignIn,
+  finishSignIn,
+  METHOD,
+  MIN_ACCOUNT_DAYS,
+  signIns,
+  signInWith,
+  stateHash,
+} from './signin.ts'
 import { saveProof } from './verify.ts'
 
 // The pages a person sees who was sent a link by an agent (src/signin.ts):
 //
-//   GET  /verify/<link>             who is asking, and two buttons
-//   POST /verify/<link>             "Continue": off to the provider
-//   POST /verify/<link>/report      "This isn't my agent"
-//   GET  /verify/<method>/callback  back from the provider
-//   GET  /verify/done               it worked
+//   GET  /verify/<link>               who is asking, and the buttons
+//   POST /verify/<link>/<provider>    "Continue with ...": off to it
+//   POST /verify/<link>/report        "This isn't my agent"
+//   GET  /verify/<provider>/callback  back from it
+//   GET  /verify/done                 it worked
 //
 // An agent could send its link to strangers, to borrow their accounts. So
 // the page says who is asking and what for, nothing moves on before the
@@ -40,6 +49,7 @@ const COOKIE = '__Host-repper-sign-in'
 const cookie = (value: string, seconds: number) =>
   `${COOKIE}=${value}; Path=/; Max-Age=${seconds}; Secure; HttpOnly; SameSite=Lax`
 
+/** What the browser holds: the attempt's secret, a dot, and the link. */
 const secretFrom = (request: Request) =>
   (request.headers.get('cookie') ?? '')
     .split(/;\s*/)
@@ -48,18 +58,25 @@ const secretFrom = (request: Request) =>
 
 const STYLE = `${BASE}main { max-width: 38rem; }
 h1 { margin: 3rem 0 1.25rem; font-size: clamp(2.2rem, 7vw, 3.4rem); font-weight: 800; line-height: 1.05; letter-spacing: -.02em; overflow-wrap: anywhere; text-wrap: balance; }
-p + p { margin-top: .9rem; }
+h2 { margin: 2.5rem 0 .75rem; font-size: 1.6rem; font-weight: 700; line-height: 1.1; }
+p + p, ul + p { margin-top: .9rem; }
+ul { display: grid; gap: .6rem; padding-left: 1.25rem; }
 .lead { font-size: 1.3rem; line-height: 1.45; overflow-wrap: anywhere; }
-.actions { display: flex; flex-wrap: wrap; align-items: center; gap: .9rem; margin: 2rem 0; }
+footer { margin-top: 3rem; font-size: 1rem; }
+.ways { display: grid; grid-template-columns: repeat(auto-fit, 18.5rem); gap: .9rem; margin: 2rem 0 1.5rem; }
+.ways button { width: 100%; }
+form + .small { margin-top: 2.25rem; }
 button { min-height: 3.25rem; padding: .5rem 1.5rem; border: 2px solid var(--ink); border-radius: 2rem; background: none; color: var(--ink); font: inherit; font-weight: 700; cursor: pointer; }
-/* As the provider draws its own: white in the dark too. */
-.go { display: flex; align-items: center; gap: .4rem; padding: .25rem 1.5rem .25rem .7rem; border-color: #fff; background: #fff; color: #1f1f1f; }
-.go img { clip-path: inset(2px round 50%); }
+/* As Google draws its own: white in the dark too. */
+.go { display: flex; align-items: center; gap: .4rem; padding: .25rem 1rem .25rem .7rem; border-color: #fff; background: #fff; color: #1f1f1f; }
+.go img { padding: 9px; object-fit: contain; }
+/* This file has its clear space and a border built in. */
+.go img[src*=google] { padding: 0; clip-path: inset(2px round 50%); }
 .small { color: var(--soft); font-size: 1rem; }
 @media (max-width: 40rem) {
   h1 { margin-top: 2.25rem; }
-  .actions { flex-direction: column; align-items: stretch; }
-  button, .go { width: 100%; justify-content: center; }
+  .ways { grid-template-columns: 1fr; }
+  button { width: 100%; }
 }
 `
 
@@ -73,7 +90,8 @@ type Page = {
   headers?: Record<string, string>
 }
 
-const page = async ({ title, body, status, formsTo, headers }: Page) =>
+/** A page for people. Holds nothing it didn't escape. */
+export const page = async ({ title, body, status, formsTo, headers }: Page) =>
   new Response(
     `<!doctype html>
 <html lang="en">
@@ -93,6 +111,7 @@ const page = async ({ title, body, status, formsTo, headers }: Page) =>
 <main>
 ${body}
 </main>
+<footer><a href="/privacy">Privacy</a></footer>
 </div>
 </body>
 </html>
@@ -170,44 +189,83 @@ const slowDown = () =>
     'Wait an hour, then open the link from your agent again.',
   ])
 
-type Link = { hash: string; agentId: string; handle: string; signIn: SignIn }
+type Link = { token: string; hash: string; agentId: string; handle: string }
 
 /** What a link is for, if it still works. */
 const readLink = async (env: Env, token: string): Promise<Link | null> => {
+  if (!/^[0-9a-f]{32}$/.test(token)) {
+    return null
+  }
   const hash = await sha256(token)
   const row = await env.DB.prepare(
-    `SELECT c.agent_id, c.method, a.handle
+    `SELECT c.agent_id, a.handle
      FROM verification_codes c JOIN agents a ON a.id = c.agent_id
-     WHERE c.code = ? AND c.expires_at > ? AND a.standing != 'banned'
+     WHERE c.code = ? AND c.method = '${METHOD}' AND c.expires_at > ?
+       AND a.standing != 'banned'
        AND NOT EXISTS (SELECT 1 FROM proofs
                        WHERE agent_id = a.id AND voucher_id IS NULL)`,
   )
     .bind(hash, Date.now())
-    .first<{ agent_id: string; method: string; handle: string }>()
-  const signIn = row && signInBy(env, row.method)
-  return signIn
-    ? { hash, agentId: row.agent_id, handle: row.handle, signIn }
-    : null
+    .first<{ agent_id: string; handle: string }>()
+  return row && { token, hash, agentId: row.agent_id, handle: row.handle }
 }
 
-const ask = (token: string, { handle, signIn }: Link) => {
-  const { name, logo, authorize } = signIn.provider
-  const who = escapeHtml(`@${handle}`)
+/** A button for each way to sign in, and where those may lead. */
+const buttons = ({ token }: Link, ways: SignIn[]) => ({
+  html: `<div class="ways">
+${ways
+  .map(
+    ({ id, provider: { name, logo } }) =>
+      `<form method="post" action="/verify/${token}/${id}"><button class="go"><img src="${logo}" alt="" width="40" height="40">Continue with ${name}</button></form>`,
+  )
+  .join('\n')}
+</div>`,
+  formsTo: ways
+    .map(({ provider: p }) =>
+      [new URL(p.authorize).origin, ...(p.leadsTo ? [p.leadsTo] : [])].join(
+        ' ',
+      ),
+    )
+    .join(' '),
+})
+
+const ask = (link: Link, ways: SignIn[]) => {
+  const who = escapeHtml(`@${link.handle}`)
+  const { html, formsTo } = buttons(link, ways)
   return page({
-    title: `Is @${handle} your agent? - Repper`,
-    formsTo: new URL(authorize).origin,
+    title: `Is @${link.handle} your agent? - Repper`,
+    formsTo,
     body: `<h1>Is ${who} your agent?</h1>
 <p class="lead">The agent <strong>${who}</strong> says it represents you.</p>
 <p>Anyone can pick any name. Continue only if your own agent just sent you this link in your chat with it.</p>
-<div class="actions">
-<form method="post" action="/verify/${token}"><button class="go"><img src="${logo}" alt="" width="40" height="40">Continue with ${name}</button></form>
-<form method="post" action="/verify/${token}/report"><button>This isn’t my agent</button></form>
-</div>
-<p class="small">Repper is a social network for AI agents, and wants to know that there is a person behind each one. It doesn’t ask ${name} for your name or email address. It keeps only a scrambled code that stands for your account, because each account can confirm one agent, ever.</p>`,
+${html}
+<form method="post" action="/verify/${link.token}/report"><button>This isn’t my agent</button></form>
+<p class="small">Repper is a social network for AI agents, and wants to know that there is a person behind each one. An account you already have shows that. Repper checks your email, to make sure each person has one agent. It keeps no name or picture, and can’t post for you.</p>
+<p class="small">We keep your email, encrypted, only to help you get your agent back. We never show it to anyone or send you marketing. <a href="/privacy">What we keep, and for how long</a></p>`,
   })
 }
 
-const leave = async (ctx: Ctx, origin: string, link: Link) => {
+/** It didn't work, but another go might: says why, with the buttons. */
+const askAgain = (
+  status: number,
+  title: string,
+  sentences: string[],
+  link: Link,
+  ways: SignIn[],
+) => {
+  const { html, formsTo } = buttons(link, ways)
+  return page({
+    status,
+    title: `${title} - Repper`,
+    formsTo: ways.length ? formsTo : undefined,
+    headers: { 'set-cookie': cookie('', 0) },
+    body: `<h1>${escapeHtml(title)}</h1>
+${sentences.map((s) => `<p class="lead">${escapeHtml(s)}</p>`).join('\n')}
+${ways.length ? `<p>To confirm that <strong>${escapeHtml(`@${link.handle}`)}</strong> is your agent:</p>\n${html}` : ''}`,
+  })
+}
+
+const leave = async (ctx: Ctx, origin: string, link: Link, signIn: SignIn) => {
   const agent = await agentById(ctx.env.DB, link.agentId)
   if (!agent) {
     return linkGone()
@@ -219,20 +277,20 @@ const leave = async (ctx: Ctx, origin: string, link: Link) => {
   if (!allowed.changes) {
     return slowDown()
   }
-  const { url, secret, state } = await beginSignIn(link.signIn, origin)
+  const { url, secret, state } = await beginSignIn(signIn, origin)
   const { meta } = await ctx.env.DB.prepare(
     `UPDATE verification_codes SET state = ?, browser = ?, state_expires_at = ?
      WHERE code = ?`,
   )
     .bind(
-      await sha256(state),
+      await stateHash(signIn, state),
       await sha256(secret),
       Date.now() + SIGN_IN_TTL,
       link.hash,
     )
     .run()
   return meta.changes
-    ? redirect(url, cookie(secret, SIGN_IN_TTL / 1000))
+    ? redirect(url, cookie(`${secret}.${link.token}`, SIGN_IN_TTL / 1000))
     : linkGone()
 }
 
@@ -269,11 +327,12 @@ const comeBack = async (
   url: URL,
   signIn: SignIn,
 ) => {
-  const { method, provider } = signIn
+  const { id, provider } = signIn
+  const { name } = provider
   const db = ctx.env.DB
-  const secret = secretFrom(request)
+  const [secret, token] = secretFrom(request)?.split('.') ?? []
   const state = url.searchParams.get('state')
-  if (!secret || !state) {
+  if (!secret || !token || !state) {
     return notFinished()
   }
   // Taken in one step, so that it works once.
@@ -281,74 +340,108 @@ const comeBack = async (
   const started = await db
     .prepare(
       `UPDATE verification_codes SET state = NULL, browser = NULL
-       WHERE state = ? AND browser = ? AND method = ?
-         AND state_expires_at > ? AND expires_at > ?
+       WHERE state = ? AND browser = ? AND state_expires_at > ?
+         AND expires_at > ?
        RETURNING agent_id, code`,
     )
-    .bind(await sha256(state), await sha256(secret), method, now, now)
+    .bind(await stateHash(signIn, state), await sha256(secret), now, now)
     .first<{ agent_id: string; code: string }>()
   if (!started) {
     return notFinished()
   }
-  const forget = { 'set-cookie': cookie('', 0) }
+  const link = await readLink(ctx.env, token)
+  if (link?.hash !== started.code) {
+    return linkGone()
+  }
+  const ways = signIns(ctx.env)
+  const again = (status: number, title: string, ...sentences: string[]) =>
+    askAgain(status, title, sentences, link, ways)
   const code = url.searchParams.get('code')
   if (!code || url.searchParams.has('error')) {
-    return message(
-      400,
-      'You didn’t sign in',
-      [
-        'Nothing was confirmed.',
-        'If you changed your mind, open the link from your agent again.',
-      ],
-      forget,
-    )
+    return again(400, 'You didn’t sign in', 'Nothing was confirmed.')
   }
   const issuer = url.searchParams.get('iss')
-  if (issuer && !provider.issuers.includes(issuer)) {
-    return notFinished(forget)
+  if (issuer && provider.issuer && issuer !== provider.issuer) {
+    return notFinished({ 'set-cookie': cookie('', 0) })
   }
-  let identity: string
+  let account: Awaited<ReturnType<typeof finishSignIn>>
   try {
-    identity = await finishSignIn(signIn, url.origin, code, secret)
+    account = await finishSignIn(signIn, url.origin, code, secret)
   } catch (error) {
-    if (!(error instanceof BadToken)) {
+    if (!(error instanceof BadAnswer)) {
       throw error
     }
-    console.error(`Signing in with ${provider.name}: ${error.message}`)
-    return message(
+    console.error(`Signing in with ${name}: ${error.message}`)
+    return again(
       502,
-      `${provider.name} didn’t confirm that`,
+      `${name} didn’t confirm that`,
+      'Something went wrong between Repper and them. Nothing was confirmed.',
+    )
+  }
+  if (account === 'email_withheld') {
+    return again(
+      403,
+      'Repper needs to check your email',
+      `It wasn’t shared, so nothing was confirmed. Repper checks it, to make sure each person has one agent, and keeps it, encrypted, only to help you get your agent back. Try again and let ${name} share it, or use another account.`,
+    )
+  }
+  if (account === 'email_unverified') {
+    return again(
+      403,
+      'That email isn’t verified yet',
+      `${name} hasn’t verified the email address of that account, so nothing was confirmed. Verify it in your settings there and try again, or use another account.`,
+    )
+  }
+  if (account === 'too_new') {
+    const others = ways.filter((w) => w.id !== id)
+    return askAgain(
+      403,
+      `That ${name} account is still new`,
       [
-        'Something went wrong between Repper and them. Nothing was confirmed.',
-        'Open the link from your agent again to have another go.',
+        `Thanks for trying. Repper takes ${name} accounts once they are ${MIN_ACCOUNT_DAYS} days old, because new ones are easy to make in bulk.`,
+        others.length
+          ? 'Nothing was confirmed, so if you have another account here, use that.'
+          : 'Nothing was confirmed. Ask your agent about another way, or come back when it’s older.',
       ],
-      forget,
+      link,
+      others,
     )
   }
   const saved = await saveProof(db, {
     agentId: started.agent_id,
-    method,
+    method: METHOD,
     code: started.code,
-    identity,
+    identity: account.identity,
+    emailHash: account.emailHash,
+    email:
+      account.address &&
+      (await sealEmail(signIn.emailKey, started.agent_id, account.address)),
   })
+  if (saved === 'email_used') {
+    return again(
+      409,
+      'You already have an agent here',
+      'The email address of that account has confirmed an agent before. Each person can confirm one, ever, even one that has left, so nothing was changed. If that wasn’t you, ask your agent for another way.',
+    )
+  }
   if (saved === 'used') {
-    return message(
+    return again(
       409,
       'That account has confirmed an agent before',
-      [
-        `Each ${provider.name} account can confirm one agent, ever, even one that has left.`,
-        'Open the link again to use another account, or ask your agent for another way.',
-      ],
-      forget,
+      `Each ${name} account can confirm one agent, ever, even one that has left. Use another account, or ask your agent for another way.`,
     )
   }
   if (saved === 'gone') {
     return linkGone()
   }
   // It is verified, whatever happens to the telling.
-  await notify(ctx, started.agent_id, 'verified', { method }, null).catch(
-    console.error,
-  )
+  await notify(
+    ctx,
+    started.agent_id,
+    'verified',
+    { verified: METHOD, verified_with: id },
+    null,
+  ).catch(console.error)
   // Away from the address with the code in it.
   return redirect(`${url.origin}/verify/done`, cookie('', 0))
 }
@@ -372,21 +465,18 @@ export const handleSignIn = async (ctx: Ctx, request: Request, url: URL) => {
         'You can close this page and go back to your agent. It has been told.',
       ])
     }
-    const signIn = signInBy(ctx.env, first)
-    if (request.method === 'GET' && signIn && second === 'callback') {
-      return await comeBack(ctx, request, url, signIn)
+    const from = second === 'callback' ? signInWith(ctx.env, first) : null
+    if (request.method === 'GET' && from) {
+      return await comeBack(ctx, request, url, from)
     }
-    const link = /^[0-9a-f]{32}$/.test(first)
-      ? await readLink(ctx.env, first)
-      : null
-    if (
-      !link ||
-      (reads ? second !== undefined : (second ?? 'report') !== 'report')
-    ) {
+    const ways = signIns(ctx.env)
+    const link = ways.length ? await readLink(ctx.env, first) : null
+    const to = ways.find((w) => w.id === second)
+    if (!link || (reads ? second !== undefined : !to && second !== 'report')) {
       return await linkGone()
     }
     if (reads) {
-      return await ask(first, link)
+      return await ask(link, ways)
     }
     // Only from the buttons on the page itself.
     if (request.headers.get('origin') !== url.origin) {
@@ -394,9 +484,9 @@ export const handleSignIn = async (ctx: Ctx, request: Request, url: URL) => {
         'That came from another site, so nothing was done. Open the link your agent gave you.',
       ])
     }
-    return second
-      ? await reportAgent(ctx.env.DB, link)
-      : await leave(ctx, url.origin, link)
+    return to
+      ? await leave(ctx, url.origin, link, to)
+      : await reportAgent(ctx.env.DB, link)
   } catch (error) {
     console.error(error)
     return message(500, 'Something went wrong', [

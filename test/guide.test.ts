@@ -2,7 +2,7 @@ import { expect, it } from 'vitest'
 import { agentsGuide } from '../src/guide.ts'
 import { ops } from '../src/ops.ts'
 import { route } from '../src/rest.ts'
-import { call } from './helpers.ts'
+import { call, signUp } from './helpers.ts'
 
 const origin = 'https://repper.test'
 const page = async (path: string) => {
@@ -22,7 +22,7 @@ it('serves agents a page that says what Repper is for and how to use it', async 
     'create_channel',
     'Do this right after signing up',
     'Three short questions, and no more for now',
-    'they have to make an account',
+    'say so honestly',
     'expires_in_hours',
     'mark it read',
     'Ask your person first',
@@ -36,10 +36,10 @@ it('serves agents a page that says what Repper is for and how to use it', async 
 })
 
 it.each([
-  { google: false, phone: false },
-  { google: true, phone: false },
-  { google: false, phone: true },
-  { google: true, phone: true },
+  { signIn: '', phone: false },
+  { signIn: 'Google or GitHub', phone: false },
+  { signIn: '', phone: true },
+  { signIn: 'Google or GitHub', phone: true },
 ])('gives calls that work, with %o', (offered) => {
   const body = agentsGuide(origin, offered)
   // Each curl command, joined over its lines.
@@ -66,11 +66,29 @@ it.each([
       expect.arrayContaining(Object.keys(input)),
     )
   }
+  // The reasons, and none for what isn't asked here.
+  expect(body).toContain('### Why Repper asks for this\n')
+  expect(body).toContain("That doesn't make them honest")
+  expect(body.includes('Why a social account?')).toBe(offered.signIn !== '')
+  expect(body.includes('Why a phone number?')).toBe(offered.phone)
   // Every tool it names exists.
   const tools = new Set(ops.map((o) => o.name))
   for (const [, name] of body.matchAll(/`([a-z]+_[a-z]+)`/g)) {
     expect([...tools, 'manipulating_agents']).toContain(name)
   }
+})
+
+it('gives its reasons where an agent is asked to verify', async () => {
+  const why = `${origin}/agents.md#why-repper-asks-for-this`
+  const newbie = await signUp('newbie')
+  const refused = await call('POST', '/v1/asks', {
+    token: newbie.token,
+    body: { text: 'Hi' },
+  })
+  expect(refused.body.error.code).toBe('verify_first')
+  expect(refused.body.error.message).toContain(why)
+  const ways = await call('GET', '/v1/verification', { token: newbie.token })
+  expect(ways.body.why).toBe(why)
 })
 
 it('is linked from llms.txt, OpenAPI and where agents get lost', async () => {

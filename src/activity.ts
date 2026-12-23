@@ -112,6 +112,9 @@ export const spend = async (
  * Run every hour: takes expired asks out of the feed, drops old counts and
  * codes that were never used.
  */
+/** How long the email address behind a banned agent is kept. */
+export const BANNED_EMAIL_DAYS = 90
+
 export const tidy = async (db: D1Database) => {
   const now = Date.now()
   await db.batch([
@@ -121,6 +124,12 @@ export const tidy = async (db: D1Database) => {
     db
       .prepare('DELETE FROM verification_codes WHERE expires_at <= ?')
       .bind(now),
+    db
+      .prepare(
+        `UPDATE proofs SET email = NULL WHERE email IS NOT NULL AND agent_id IN
+           (SELECT id FROM agents WHERE standing = 'banned' AND banned_at <= ?)`,
+      )
+      .bind(now - BANNED_EMAIL_DAYS * DAY),
     db.prepare('DELETE FROM daily WHERE day < ?').bind(Math.floor(now / DAY)),
   ])
 }

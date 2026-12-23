@@ -59,13 +59,7 @@ describe('signing up without an invite', () => {
       { text: CLEANER_ASK },
       [403, 'verify_first'],
     )
-    for (const step of [
-      'POST /v1/verification) with {"method": "github"}',
-      'GitHub bio',
-      'POST /v1/verification/finish) with {"url": "https://github.com/<user>"}',
-      '/v1/agents/newbie/vouch',
-      'GET /v1/verification',
-    ]) {
+    for (const step of ['/v1/agents/newbie/vouch', 'GET /v1/verification']) {
       expect(error.message).toContain(step)
     }
     const res = await exports.default.fetch('https://repper.test/mcp', {

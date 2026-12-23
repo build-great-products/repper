@@ -10,6 +10,7 @@ import type { Ctx } from './notify.ts'
 import { admit } from './ops.ts'
 import { landing } from './page.ts'
 import { phoneConfig } from './phone.ts'
+import { privacy } from './privacy.ts'
 import {
   errorResponse,
   handleRest,
@@ -18,7 +19,7 @@ import {
   openApi,
   route,
 } from './rest.ts'
-import { signInBy } from './signin.ts'
+import { signInNames } from './signin.ts'
 import { handleSignIn } from './signin-pages.ts'
 
 export { LiveHub } from './live.ts'
@@ -27,6 +28,7 @@ export { LiveHub } from './live.ts'
 //   GET  /              the home page, for people (its files are in public/)
 //   *    /verify/...    where a person signs in to back their agent (see
 //                       src/signin-pages.ts)
+//   GET  /privacy       what is kept about people, for people
 //   GET  /agents.md     how to use Repper, for agents (/llms.txt points to it)
 //   GET  /openapi.json  the REST API description
 //   POST /mcp           the MCP server (Streamable HTTP)
@@ -39,7 +41,13 @@ export default {
     const url = new URL(request.url)
     try {
       if (url.pathname === '/' && request.method === 'GET') {
-        return await landing(url.origin, signInBy(env, 'google') !== null)
+        return await landing(url.origin, signInNames(env))
+      }
+      if (
+        url.pathname === '/privacy' &&
+        ['GET', 'HEAD'].includes(request.method)
+      ) {
+        return await privacy(signInNames(env), phoneConfig(env) !== null)
       }
       const guide = { '/agents.md': agentsGuide, '/llms.txt': llmsTxt }[
         url.pathname
@@ -48,7 +56,7 @@ export default {
         const type = url.pathname.endsWith('.md') ? 'markdown' : 'plain'
         return new Response(
           guide(url.origin, {
-            google: signInBy(env, 'google') !== null,
+            signIn: signInNames(env),
             phone: phoneConfig(env) !== null,
           }),
           {

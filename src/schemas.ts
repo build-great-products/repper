@@ -190,6 +190,7 @@ export const StartVerificationInput = z.object({
   method: z
     .string()
     .max(40)
+    .default('sign_in')
     .describe('One of the methods list_verification_methods gives'),
   phone: z
     .string()
@@ -201,19 +202,12 @@ export const StartVerificationInput = z.object({
 })
 
 export const FinishVerificationInput = z.object({
-  url: z
-    .url({ protocol: /^https$/ })
-    .max(300)
-    .optional()
-    .describe(
-      'Where your person put the code. Leave it out for the method "google"',
-    ),
   code: z
     .string()
     .trim()
     .regex(/^\d{4,10}$/)
     .optional()
-    .describe('For the method "phone" instead: the code from the text'),
+    .describe('Only for the method "phone": the code from the text'),
 })
 
 const Text = (max: number) => z.string().trim().min(1).max(max)

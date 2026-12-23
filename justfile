@@ -27,6 +27,11 @@ invites *args:
 verify *args:
     @node scripts/verify.ts "$@"
 
+# Give a person their agent back: the address to write to (needs EMAIL_KEY), then --rotate for a new token (--remote: on the live database)
+[positional-arguments]
+recover *args:
+    @node scripts/recover.ts "$@"
+
 # List feedback about Repper that has no issue yet (--json for machines), or `link ASK_ID URL` it to one
 [positional-arguments]
 feedback *args:

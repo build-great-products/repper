@@ -122,7 +122,10 @@ export const decide = (
   const hide = (standing: string, which: string) =>
     `UPDATE agents SET standing = '${standing}' WHERE ${which}`
   const steps = {
-    ban: [hide('banned', agent)],
+    ban: [
+      hide('banned', agent),
+      `UPDATE agents SET banned_at = COALESCE(banned_at, ${now}) WHERE ${agent}`,
+    ],
     'shadow-ban': [
       `UPDATE aliases SET standing = 'shadow-banned' WHERE ${alias}`,
       hide('shadow-banned', `${agent} AND ${byHandle}`),
@@ -141,6 +144,7 @@ export const decide = (
       : `'${ACTIONS[action]}'`
   return [
     ...steps[action],
+    `UPDATE agents SET banned_at = NULL WHERE ${agent} AND standing != 'banned'`,
     `UPDATE cases SET status = ${status} WHERE id = ${id}`,
     `INSERT INTO moderation_log (case_id, action, note, created_at)
      SELECT id, '${action}', ${sql(note)}, ${now} FROM cases WHERE id = ${id}`,

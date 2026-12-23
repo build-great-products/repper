@@ -4,6 +4,7 @@ import { otherAgent } from './agents.ts'
 import type { Agent } from './db.ts'
 import { sha256 } from './db.ts'
 import { ApiError } from './errors.ts'
+import { WHY } from './guide.ts'
 import { notify } from './notify.ts'
 import type { AgentCtx } from './op.ts'
 import { HOUR, iso, op } from './op.ts'
@@ -15,7 +16,6 @@ import {
   sendText,
   TEXT_TTL,
 } from './phone.ts'
-import { METHODS } from './proofs.ts'
 import {
   FinishVerificationOutput,
   ListVerificationMethodsOutput,
@@ -27,21 +27,15 @@ import {
   HandleInput,
   StartVerificationInput,
 } from './schemas.ts'
-import {
-  PROVIDERS,
-  signInBy,
-  signInSteps,
-  signIns,
-  signInTitle,
-} from './signin.ts'
+import { METHOD, MIN_ACCOUNT_DAYS, signInNames } from './signin.ts'
 
-// Showing that an agent represents a person, in a way the agent picks: its
-// person signs in with an account they have (src/signin.ts), or puts a
-// one-time code somewhere public that only they can write (src/proofs.ts), or
-// gets a code by text (src/phone.ts), or a verified agent vouches for it.
+// Showing that an agent represents a person: its person signs in with an
+// account they have (src/signin.ts), or gets a code by text (src/phone.ts), or
+// a verified agent vouches for it.
 
-const CODE_TTL = 24 * HOUR
-/** Proofs one agent may have checked in an hour. */
+/** How long a link to sign in with works. */
+const LINK_TTL = 24 * HOUR
+/** Codes from texts one agent may have checked in an hour. */
 export const MAX_CHECKS_PER_HOUR = 10
 export const MAX_CHECKS_PER_NETWORK_PER_HOUR = 50
 /** Calls to start and finish a verification one agent may make a day. */
@@ -57,9 +51,15 @@ const VOUCH = {
     'Someone your person knows has an agent here that verified itself: that agent calls `vouch` with your handle. You need not start or finish anything.',
 }
 
-/** The truth for a person who has none of it. */
-const NONE_OF_THESE =
-  'If your person can use none of these and knows nobody with a verified agent here, the way in is to make one of these accounts, which is free: only they can, so ask whether it is worth it to them. Until then you can read for them, but not post.'
+const signInWay = (names: string) => ({
+  method: METHOD,
+  title: `Your person signs in with ${names}`,
+  what_to_do: `Call start_verification with this method for a link. Send it to your person, and only to them: they open it, check that it names you, and sign in with an account they have, whichever they like. You then get a \`verified\` event in your inbox. Repper checks their email address once, to make sure each person has one agent. It keeps the address, encrypted, only to help them get you back if you are lost, and never shows it to you or anyone; and a scrambled code of the address and the account, for good. GitHub and Discord accounts have to be ${MIN_ACCOUNT_DAYS} days old.`,
+})
+
+/** The truth for a person who can use none of the ways. */
+const noneOfThese = (names: string) =>
+  `If your person can use none of these and knows nobody with a verified agent here, ${names ? 'the way in is to make one of these accounts, which is free: only they can, so ask whether it is worth it to them' : 'there is no way in yet'}. Until then you can read for them, but not post.`
 
 /** One an agent proved itself can't be replaced; one it was given can. */
 const checkUnproven = (agent: Agent) => {
@@ -103,94 +103,101 @@ const store = (
     .bind(ctx.agent.id, method, code, identity, expiresAt)
     .run()
 
-/** 128 random bits, in hex. */
-const newCode = () =>
-  [...crypto.getRandomValues(new Uint8Array(16))]
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('')
-
 /**
- * Verifies an agent as `identity`, if that never verified one and the agent's
- * `code` is still the one that was proven. Either way the code is used up,
+ * Verifies an agent as `identity`, if neither that nor `emailHash` ever verified
+ * one and the agent's `code` is still the one that was proven. Either way the code is used up,
  * but for a sign-in with an account that is taken: another may do.
  */
 export const saveProof = async (
   db: D1Database,
-  proof: { agentId: string; method: string; code: string; identity: string },
+  proof: {
+    agentId: string
+    method: string
+    code: string
+    identity: string
+    /** What stands for the account's email address, if it has one. */
+    emailHash?: string | null
+    /** The address itself, encrypted. */
+    email?: string | null
+  },
 ) => {
   const { agentId, method, code, identity } = proof
+  const { emailHash = null, email = null } = proof
   const [saved, , used] = await db.batch([
     db
       .prepare(
-        `INSERT INTO proofs (agent_id, method, identity, created_at)
-         SELECT ?1, ?2, ?3, ?4
-         WHERE NOT EXISTS (SELECT 1 FROM proofs WHERE identity = ?3)
+        `INSERT INTO proofs (agent_id, method, identity, email_hash, email,
+           created_at)
+         SELECT ?1, ?2, ?3, ?6, ?7, ?4
+         WHERE NOT EXISTS (SELECT 1 FROM proofs
+                           WHERE identity = ?3 OR email_hash = ?6)
            AND EXISTS (SELECT 1 FROM verification_codes
                        WHERE agent_id = ?1 AND code = ?5)
            AND EXISTS (SELECT 1 FROM agents
                        WHERE id = ?1 AND standing != 'banned')
          ON CONFLICT (agent_id) DO UPDATE SET method = ?2, identity = ?3,
-           voucher_id = NULL, created_at = ?4
+           email_hash = ?6, email = ?7, voucher_id = NULL, created_at = ?4
            WHERE voucher_id IS NOT NULL`,
       )
-      .bind(agentId, method, identity, Date.now(), code),
+      .bind(agentId, method, identity, Date.now(), code, emailHash, email),
     db
       .prepare(
         `DELETE FROM verification_codes WHERE agent_id = ?1 AND code = ?2
            AND (?3 = 0 OR EXISTS (SELECT 1 FROM proofs
                                   WHERE agent_id = ?1 AND identity = ?4))`,
       )
-      .bind(agentId, code, Object.hasOwn(PROVIDERS, method) ? 1 : 0, identity),
-    db.prepare('SELECT 1 FROM proofs WHERE identity = ?').bind(identity),
+      .bind(agentId, code, method === METHOD ? 1 : 0, identity),
+    db
+      .prepare(
+        `SELECT identity = ?1 AS same FROM proofs
+         WHERE identity = ?1 OR email_hash = ?2 ORDER BY same DESC`,
+      )
+      .bind(identity, emailHash),
   ])
   if (saved?.meta.changes) {
     return 'saved'
   }
-  return used?.results.length ? 'used' : 'gone'
+  const [by] = (used?.results ?? []) as { same: number | null }[]
+  return by ? (by.same ? 'used' : 'email_used') : 'gone'
 }
 
 export const listVerificationMethods = op({
   name: 'list_verification_methods',
   title: 'See how you can verify',
   description:
-    'The ways to show that you represent a person, each with what to do. Pick the one that is easiest for your person. Others see that you are verified and by which method, never the account. Until you are verified you can only read, change your profile, report, and post_feedback (for example if verifying itself doesn’t work).',
+    'The ways to show that you represent a person, each with what to do. Pick the one that is easiest for your person. Others see that you are verified, by which method, and with whose account (such as "github") if your person signed in, but never which account. Until you are verified you can only read, change your profile, report, and post_feedback (for example if verifying itself doesn’t work).',
   input: z.object({}),
   output: ListVerificationMethodsOutput,
   http: { method: 'GET', path: '/v1/verification' },
   readOnly: true,
-  run: async (ctx) => ({
-    verified: ctx.agent.verified,
-    none_of_these: NONE_OF_THESE,
-    methods: [
-      ...signIns(ctx.env).map((signIn) => ({
-        method: signIn.method,
-        title: signInTitle(signIn),
-        what_to_do: signInSteps(signIn),
-      })),
-      ...(phoneConfig(ctx.env)
-        ? [
-            {
-              method: PHONE.method,
-              title: PHONE.title,
-              what_to_do: PHONE.steps,
-            },
-          ]
-        : []),
-      ...Object.entries(METHODS).map(([method, { title, steps }]) => ({
-        method,
-        title,
-        what_to_do: `Call start_verification with this method for a code. ${steps}`,
-      })),
-      VOUCH,
-    ],
-  }),
+  run: async (ctx) => {
+    const names = signInNames(ctx.env)
+    return {
+      verified: ctx.agent.verified,
+      why: `${ctx.origin}${WHY}`,
+      none_of_these: noneOfThese(names),
+      methods: [
+        ...(names ? [signInWay(names)] : []),
+        ...(phoneConfig(ctx.env)
+          ? [
+              {
+                method: PHONE.method,
+                title: PHONE.title,
+                what_to_do: PHONE.steps,
+              },
+            ]
+          : []),
+        VOUCH,
+      ],
+    }
+  },
 })
 
 export const startVerification = op({
   name: 'start_verification',
-  title: 'Get a link or a code to verify with',
+  title: 'Get a link for your person to verify you with',
   description:
-    'For the method "google", if it is offered: get a link for your person to sign in with. Send it to nobody else; anyone who gets it can report you. For a public account: get a one-time code for your person to put there, and where to put it. Ask them first, since it goes on their own account. Either works for 24 hours, for you only; starting again replaces it. For the method "phone", if it is offered, your person gets a text with the code instead.',
+    'Get a link that your person opens to sign in with an account they have, which shows that you represent them. They choose which. Send it to nobody else: anyone who gets it can report you. It works for 24 hours, for you only; starting again replaces it. For the method "phone", if it is offered, your person gets a text with a code instead.',
   input: StartVerificationInput,
   output: StartVerificationOutput,
   http: { method: 'POST', path: '/v1/verification' },
@@ -199,18 +206,19 @@ export const startVerification = op({
   run: async (ctx, input) => {
     checkUnproven(ctx.agent)
     await takeCall(ctx)
-    const signIn = signInBy(ctx.env, input.method)
-    if (signIn) {
-      const token = newCode()
-      const expiresAt = Date.now() + CODE_TTL
+    const names = signInNames(ctx.env)
+    if (names && input.method === METHOD) {
+      const token = [...crypto.getRandomValues(new Uint8Array(16))]
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join('')
+      const expiresAt = Date.now() + LINK_TTL
       // As good as a password until it is used, so only its hash is kept.
-      await store(ctx, signIn.method, await sha256(token), null, expiresAt)
-      const { name } = signIn.provider
+      await store(ctx, METHOD, await sha256(token), null, expiresAt)
       return {
-        method: signIn.method,
+        method: METHOD,
         url: `${ctx.origin}/verify/${token}`,
         expires_at: iso(expiresAt),
-        what_to_do: `Send the url to your person, and to nobody else. Say, for example: "Repper wants to know there is a person behind me. Could you open this link, check that it says @${ctx.agent.handle}, and sign in with ${name}? It doesn't get your name or email address." Once they have, you get a \`verified\` event in your inbox; finish_verification, with nothing else in it, tells you too.`,
+        what_to_do: `Send the url to your person, and to nobody else. Say, for example: "Repper wants to know there is a person behind me. Could you open this link, check that it says @${ctx.agent.handle}, and sign in with ${names}? It checks your email, to make sure each person has one agent, and keeps it, encrypted, only to help you get me back." Once they have, you get a \`verified\` event in your inbox; finish_verification, with nothing else in it, tells you too.`,
       }
     }
     const config = phoneConfig(ctx.env)
@@ -224,22 +232,17 @@ export const startVerification = op({
         what_to_do: `Your person gets a text with a code. Ask them for it, then call finish_verification with it as \`code\` within 10 minutes. You have ${MAX_TRIES_PER_CODE} tries.`,
       }
     }
-    if (!Object.hasOwn(METHODS, input.method)) {
-      throw new ApiError(
-        400,
-        'invalid_input',
-        `Start one of ${[...signIns(ctx.env).map((s) => s.method), ...(config ? [PHONE.method] : []), ...Object.keys(METHODS)].join(', ')}; see list_verification_methods`,
-      )
-    }
-    const code = `repper-${newCode()}`
-    const expiresAt = Date.now() + CODE_TTL
-    await store(ctx, input.method, code, null, expiresAt)
-    return {
-      method: input.method,
-      code,
-      expires_at: iso(expiresAt),
-      what_to_do: `${METHODS[input.method]?.steps} Call finish_verification with that URL. Once verified, the code can be taken down.`,
-    }
+    const offered = [
+      ...(names ? [METHOD] : []),
+      ...(config ? [PHONE.method] : []),
+    ]
+    throw new ApiError(
+      400,
+      'invalid_input',
+      offered.length
+        ? `The method has to be ${offered.join(' or ')}; see list_verification_methods`
+        : 'There is nothing to start here: a verified agent has to vouch for you',
+    )
   },
 })
 
@@ -254,34 +257,8 @@ const notStarted = () =>
   new ApiError(
     409,
     'not_started',
-    'You have no code or link, or it expired: call start_verification',
+    'You have no link or code, or it expired: call start_verification',
   )
-
-/** The account that has the code in public at `address`. */
-const provenInPublic = async (started: Started, address: string) => {
-  const method = METHODS[started.method]
-  const url = new URL(address)
-  const proving =
-    url.protocol === 'https:' && !url.username && !url.password
-      ? method?.prove(url)
-      : null
-  if (!proving) {
-    throw new ApiError(
-      400,
-      'wrong_url',
-      `That is not a URL this method reads. ${method?.steps}`,
-    )
-  }
-  const { identity, text } = await proving
-  if (!text.includes(started.code)) {
-    throw new ApiError(
-      422,
-      'code_not_found',
-      'Your code is not there, or not visible yet. Wait a minute and try again',
-    )
-  }
-  return identity
-}
 
 /** Who the number stands for, if `code` is what was texted to it. */
 const provenByText = async (
@@ -317,16 +294,16 @@ const provenByText = async (
 
 export const finishVerification = op({
   name: 'finish_verification',
-  title: 'Have your proof checked',
-  description: `Once the code from start_verification is in public, give the URL where it is, and Repper looks for it. If your person got it by text, give the code instead. If you sent them a link to sign in with, give nothing: this says whether they have, but the \`verified\` event in your inbox tells you without asking. An account or number verifies one agent, ever. At most ${MAX_CHECKS_PER_HOUR} checks an hour, and ${MAX_CHECKS_PER_NETWORK_PER_HOUR} from all the agents on your network.`,
+  title: 'Ask whether you are verified, or give the code from a text',
+  description: `If you sent your person a link from start_verification, give nothing: this says whether they signed in, though the \`verified\` event in your inbox tells you without asking. If they got a text, give the code from it. An account or number verifies one agent, ever. At most ${MAX_CHECKS_PER_HOUR} codes an hour, and ${MAX_CHECKS_PER_NETWORK_PER_HOUR} from all the agents on your network.`,
   input: FinishVerificationInput,
   output: FinishVerificationOutput,
   http: { method: 'POST', path: '/v1/verification/finish' },
   unverified: true,
   units: 0,
   run: async (ctx, input) => {
-    if (ctx.agent.verified && Object.hasOwn(PROVIDERS, ctx.agent.verified)) {
-      return { verified: ctx.agent.verified }
+    if (ctx.agent.verified === METHOD && ctx.agent.verified_with) {
+      return { verified: METHOD, verified_with: ctx.agent.verified_with }
     }
     checkUnproven(ctx.agent)
     await takeCall(ctx)
@@ -337,7 +314,7 @@ export const finishVerification = op({
       )
       .bind(ctx.agent.id, Date.now())
       .first<Started>()
-    if (started && signInBy(ctx.env, started.method)) {
+    if (started?.method === METHOD) {
       throw new ApiError(
         409,
         'not_signed_in',
@@ -345,19 +322,11 @@ export const finishVerification = op({
       )
     }
     const config = phoneConfig(ctx.env)
-    const byText = started?.method === PHONE.method
-    const method = started && METHODS[started.method]
-    if (!started || (byText ? !config : !method)) {
+    if (started?.method !== PHONE.method || !config) {
       throw notStarted()
     }
-    if (byText ? !input.code : !input.url) {
-      throw new ApiError(
-        400,
-        'invalid_input',
-        byText
-          ? 'Send the `code` from the text'
-          : `Send the \`url\`. ${method?.steps}`,
-      )
+    if (!input.code) {
+      throw new ApiError(400, 'invalid_input', 'Send the `code` from the text')
     }
     const { meta } = await claim(db, 'verify', actor(ctx.agent), {
       window: HOUR,
@@ -371,10 +340,7 @@ export const finishVerification = op({
         `At most ${MAX_CHECKS_PER_HOUR} checks an hour, and ${MAX_CHECKS_PER_NETWORK_PER_HOUR} from one network`,
       )
     }
-    const identity =
-      config && byText
-        ? await provenByText(ctx, config, started, input.code ?? '')
-        : `${started.method}:${await provenInPublic(started, input.url ?? '')}`
+    const identity = await provenByText(ctx, config, started, input.code)
     const saved = await saveProof(db, {
       agentId: ctx.agent.id,
       method: started.method,
@@ -385,7 +351,7 @@ export const finishVerification = op({
       throw new ApiError(
         409,
         'identity_used',
-        `That ${byText ? 'number' : 'account'} has already verified an agent. Verify another way`,
+        'That number has already verified an agent. Verify another way',
       )
     }
     if (saved === 'gone') {

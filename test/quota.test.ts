@@ -223,16 +223,13 @@ describe('the daily allowance', () => {
     await refused(other, 'PATCH', '/v1/agents/me', change, usedUp)
     await ok(await register('alice'), 'PATCH', '/v1/agents/me', change)
     // Nor can it keep anyone from verifying.
-    await ok(other, 'POST', '/v1/verification', { method: 'github' })
-    const url = 'https://github.com/'
-    await refused(other, 'POST', '/v1/verification/finish', { url }, [
-      400,
-      'wrong_url',
+    const start = [other, 'POST', '/v1/verification', {}] as const
+    await refused(...start, [400, 'invalid_input'])
+    await refused(other, 'POST', '/v1/verification/finish', {}, [
+      409,
+      'not_started',
     ])
     await setUsed(`verify ${other.id}`, MAX_VERIFY_CALLS_PER_DAY)
-    await refused(other, 'POST', '/v1/verification', { method: 'github' }, [
-      429,
-      'too_many_checks',
-    ])
+    await refused(...start, [429, 'too_many_checks'])
   })
 })

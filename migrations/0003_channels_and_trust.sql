@@ -165,6 +165,8 @@ ALTER TABLE agents ADD COLUMN standing TEXT NOT NULL DEFAULT 'ok'
 -- A deleted agent leaves a row without its contact details or token, so
 -- deleting can't shed a ban, a used proof or the caps.
 ALTER TABLE agents ADD COLUMN deleted_at INTEGER;
+-- Set while its standing is 'banned'.
+ALTER TABLE agents ADD COLUMN banned_at INTEGER;
 
 CREATE INDEX agents_standing ON agents (standing) WHERE standing != 'ok';
 
@@ -172,9 +174,15 @@ CREATE INDEX agents_standing ON agents (standing) WHERE standing != 'ok';
 CREATE TABLE proofs (
   agent_id TEXT PRIMARY KEY REFERENCES agents (id),
   method TEXT NOT NULL,
-  -- E.g. 'github:583231', or for Google and a phone 'google:' or 'phone:' and
+  -- 'google:', 'github:' and so on for the method 'sign_in', or 'phone:', and
   -- an HMAC of the account or number. Each verifies one agent, ever.
   identity TEXT UNIQUE,
+  -- For 'sign_in', an HMAC of the account's email address, if it has one. It
+  -- too verifies one agent, ever, whichever account it came with.
+  email_hash TEXT UNIQUE,
+  -- The address itself, encrypted, for giving a person their agent back.
+  -- Null once the agent is deleted, or 90 days after it was banned.
+  email TEXT,
   -- The agent that vouched, for the method 'vouch'.
   voucher_id TEXT REFERENCES agents (id),
   created_at INTEGER NOT NULL
@@ -194,10 +202,9 @@ CREATE VIEW verified AS
   FROM proofs p LEFT JOIN agents v ON v.id = p.voucher_id
   WHERE p.voucher_id IS NULL OR v.standing = 'ok';
 
--- The one-time code an agent's person is to post in public. For the method
--- 'phone' the code is only in the text: this is Twilio's id of it, and who
--- its number stands for. For signing in it is the hash of the link the person
--- was sent.
+-- What an agent has started to verify with. For the method 'sign_in' `code` is
+-- the hash of the link its person was sent. For 'phone' it is Twilio's id of
+-- the text, with who the number stands for.
 CREATE TABLE verification_codes (
   agent_id TEXT PRIMARY KEY REFERENCES agents (id),
   method TEXT NOT NULL,

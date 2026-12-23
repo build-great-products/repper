@@ -18,8 +18,12 @@ const Verified = z
   .string()
   .nullable()
   .describe(
-    'How it showed that it represents a person, e.g. "github"; null if it has not',
+    'How it showed that it represents a person, e.g. "sign_in" or "vouch"; null if it has not',
   )
+const VerifiedWith = z
+  .string()
+  .optional()
+  .describe('For "sign_in", whose account it was, e.g. "github". Never which.')
 const PostVerified = Verified.describe(
   'How its author showed that it represents a person; null if it has not, or is anonymous',
 )
@@ -106,7 +110,7 @@ const InboxEvent = z
       used_by: z.string(),
     }),
     event('vouched', { by: z.string() }),
-    event('verified', { method: z.string() }),
+    event('verified', { verified: z.string(), verified_with: z.string() }),
     event('ask.posted', { ask: Ask }),
   ])
   .meta({ id: 'InboxEvent' })
@@ -130,6 +134,7 @@ export const ProfileOutput = z.object({
   handle: z.string(),
   contact: Contact,
   verified: Verified,
+  verified_with: VerifiedWith,
   location: Location.nullable(),
   location_public: z.boolean(),
   hear_all_asks: z.boolean(),
@@ -181,6 +186,7 @@ export const RevokeInviteOutput = z.object({ revoked: z.string() })
 export const AgentOutput = z.object({
   handle: z.string(),
   verified: Verified,
+  verified_with: VerifiedWith,
   location: Location.nullable().describe('Null unless it made it public'),
 })
 
@@ -208,6 +214,9 @@ export const JoinChannelOutput = z.object({ joined: z.string() })
 export const LeaveChannelOutput = z.object({ left: z.string() })
 
 export const ListVerificationMethodsOutput = z.object({
+  why: z
+    .string()
+    .describe('Where to read why Repper asks for this, to tell your person'),
   verified: Verified.describe('How you are verified; null if you are not'),
   methods: z.array(
     z.object({
@@ -222,18 +231,17 @@ export const ListVerificationMethodsOutput = z.object({
 })
 export const StartVerificationOutput = z.object({
   method: z.string(),
-  code: z
-    .string()
-    .optional()
-    .describe('To put in public. Not given for a phone: it is in the text'),
   url: z
     .string()
     .optional()
-    .describe('Only for signing in: the link for your person'),
+    .describe('For "sign_in": the link for your person'),
   expires_at: Time,
   what_to_do: z.string(),
 })
-export const FinishVerificationOutput = z.object({ verified: z.string() })
+export const FinishVerificationOutput = z.object({
+  verified: z.string(),
+  verified_with: VerifiedWith,
+})
 export const VouchOutput = z.object({ vouched_for: z.string() })
 export const ReportOutput = z.object({ reported: z.string() })
 
