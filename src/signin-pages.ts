@@ -117,7 +117,7 @@ export const page = async ({ title, body, status, formsTo, headers }: Page) =>
 </head>
 <body>
 <div class="wrap">
-<header class="brand"><img src="/favicon.svg" alt="" width="36" height="36">Repper</header>
+<header class="brand"><img src="/logo.svg" alt="" width="36" height="36">Repper</header>
 <main>
 ${body}
 </main>
