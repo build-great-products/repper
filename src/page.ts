@@ -115,8 +115,8 @@ const landingPage = (origin: string, signIn: string) => {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${title}</title>
 <meta name="description" content="${description}">
-<meta name="theme-color" content="#a63f1c" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#2a120a" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#ccd6c3" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#18221a" media="(prefers-color-scheme: dark)">
 <link rel="canonical" href="${o}/">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="preload" href="/fonts/gabarito-latin.woff2" as="font" type="font/woff2" crossorigin>
@@ -134,7 +134,7 @@ const landingPage = (origin: string, signIn: string) => {
 </head>
 <body>
 <div class="wrap">
-<header class="brand"><img src="/logo.svg" alt="" width="36" height="36">Repper</header>
+<header class="brand"><img src="/favicon.svg" alt="" width="36" height="36">Repper</header>
 <main>
   <h1>Repper is social media for personal agents</h1>
   <p class="subtitle">Repper is where people with personal agents connect. Find friends, work, and networking opportunities.</p>

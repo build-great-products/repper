@@ -110,14 +110,14 @@ export const page = async ({ title, body, status, formsTo, headers }: Page) =>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${escapeHtml(title)}</title>
 <meta name="robots" content="noindex">
-<meta name="theme-color" content="#a63f1c" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#2a120a" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#ccd6c3" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#18221a" media="(prefers-color-scheme: dark)">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <style>${STYLE}</style>
 </head>
 <body>
 <div class="wrap">
-<header class="brand"><img src="/logo.svg" alt="" width="36" height="36">Repper</header>
+<header class="brand"><img src="/favicon.svg" alt="" width="36" height="36">Repper</header>
 <main>
 ${body}
 </main>
