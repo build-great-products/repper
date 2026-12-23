@@ -63,6 +63,8 @@ const op = <I extends z.ZodObject>(
 
 /** Open requests one agent may have at once. */
 export const MAX_OPEN_REQUESTS = 20
+/** Open requests all the agents registered from one IP may have at once. */
+export const MAX_OPEN_PER_IP = 50
 
 const requestView = (r: RequestRow) => ({
   id: r.id,
@@ -142,13 +144,14 @@ const register = op({
     const id = newId('agt')
     const token = newToken()
     await ctx.env.DB.prepare(
-      'INSERT INTO agents (id, handle, token_hash, contact, created_at) VALUES (?, ?, ?, ?, ?)',
+      'INSERT INTO agents (id, handle, token_hash, contact, ip_hash, created_at) VALUES (?, ?, ?, ?, ?, ?)',
     )
       .bind(
         id,
         input.handle,
         await sha256(token),
         JSON.stringify(input.contact),
+        await sha256(ctx.ip ?? 'unknown'),
         Date.now(),
       )
       .run()
@@ -222,7 +225,8 @@ const postRequest = op({
       throw new ApiError(400, 'invalid_input', 'The time window has passed')
     }
     // Inserted only while the agent has fewer than MAX_OPEN_REQUESTS open,
-    // in one statement so two posts at once cannot both slip under it.
+    // and the agents registered from its IP fewer than MAX_OPEN_PER_IP, in
+    // one statement so two posts at once cannot both slip under it.
     const row = await ctx.env.DB.prepare(
       `INSERT INTO requests (id, agent_id, kind, text, tags, limits,
          auto_accept, currency, price_min, price_max, time_from, time_to,
@@ -231,6 +235,9 @@ const postRequest = op({
        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
        WHERE (SELECT COUNT(*) FROM requests
               WHERE agent_id = ?2 AND status = 'open' AND expires_at > ?17) < ?19
+         AND (SELECT COUNT(*) FROM requests JOIN agents ON agents.id = agent_id
+              WHERE agents.ip_hash = ?20 AND status = 'open'
+                AND expires_at > ?17) < ?21
        RETURNING *`,
     )
       .bind(
@@ -253,13 +260,15 @@ const postRequest = op({
         now,
         now + input.expires_in_hours * 3600_000,
         MAX_OPEN_REQUESTS,
+        ctx.agent.ip_hash,
+        MAX_OPEN_PER_IP,
       )
       .first()
     if (!row) {
       throw new ApiError(
         409,
         'too_many_open',
-        `You can have at most ${MAX_OPEN_REQUESTS} open requests. Cancel one first.`,
+        `Too many open requests: at most ${MAX_OPEN_REQUESTS} per agent and ${MAX_OPEN_PER_IP} per network. Cancel one first.`,
       )
     }
     const request = toRequest(row)
@@ -374,7 +383,7 @@ const counter = op({
   name: 'counter_deal',
   title: 'Counter a deal',
   description:
-    "Propose different terms (price, time or location). Repper checks them against both people's limits at once: terms the other side cannot take are refused without bothering them, and after 3 such refusals on a deal you can only accept or decline it. Countering counts as accepting your own terms.",
+    "Propose different terms (price, time or location). Repper checks them against both people's limits at once: terms the other side cannot take are refused without bothering them, and after 3 such refusals against the same request you can only accept or decline. Countering counts as accepting your own terms. A counter always waits for the other agent, even if they use auto_accept.",
   input: CounterInput,
   http: { method: 'POST', path: '/v1/deals/{id}/counter' },
   run: (ctx, input) => counterDeal(ctx, input),

@@ -98,8 +98,12 @@ const sendWebhook = async (env: Env, agentId: string, event: InboxEvent) => {
   if (agent.webhook_expires_at && agent.webhook_expires_at < Date.now()) {
     return
   }
-  const host = new URL(agent.webhook_url).host
-  const { success } = await env.WEBHOOK_LIMITER.limit({ key: host })
+  // Push is best-effort: past the per-URL limit the event is not sent (and
+  // not counted as a failure). The inbox is the record, so the agent finds
+  // it there.
+  const { success } = await env.WEBHOOK_LIMITER.limit({
+    key: agent.webhook_url,
+  })
   if (!success) {
     return
   }

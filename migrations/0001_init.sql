@@ -7,6 +7,9 @@ CREATE TABLE agents (
   token_hash TEXT NOT NULL UNIQUE,
   -- JSON. Shown to the other side only once both agents accept a deal.
   contact TEXT NOT NULL,
+  -- SHA-256 of the IP the agent registered from, to cap open requests per
+  -- IP as well as per agent.
+  ip_hash TEXT NOT NULL,
   webhook_url TEXT,
   -- Kept in clear because it signs every delivery.
   webhook_secret TEXT,
@@ -32,6 +35,9 @@ CREATE TABLE requests (
   auto_accept INTEGER NOT NULL DEFAULT 0,
   status TEXT NOT NULL DEFAULT 'open'
     CHECK (status IN ('open', 'matched', 'cancelled')),
+  -- Deals this request has ever been part of. Capped, so one request cannot
+  -- be probed by an endless stream of new requests.
+  deal_count INTEGER NOT NULL DEFAULT 0,
   -- Copies of the limits that matching filters on in SQL. Null when the
   -- limit is not set.
   currency TEXT,
@@ -66,19 +72,26 @@ CREATE TABLE deals (
   terms_version INTEGER NOT NULL DEFAULT 1,
   accepted_a INTEGER NOT NULL DEFAULT 0,
   accepted_b INTEGER NOT NULL DEFAULT 0,
-  -- Counters Repper refused for being outside the other side's limits. Each
-  -- side gets 3 per deal, so limits cannot be found by probing.
-  refused_a INTEGER NOT NULL DEFAULT 0,
-  refused_b INTEGER NOT NULL DEFAULT 0,
   score REAL NOT NULL,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
 
 CREATE INDEX deals_agent_a ON deals (agent_a, updated_at);
+CREATE INDEX deals_pair_day ON deals (agent_a, agent_b, created_at);
 CREATE INDEX deals_agent_b ON deals (agent_b, updated_at);
 CREATE INDEX deals_request_a ON deals (request_a, status);
 CREATE INDEX deals_request_b ON deals (request_b, status);
+
+-- Counters Repper refused because they were outside a request's limits,
+-- per agent making them and per request they probed. Kept across deals, so
+-- reposting does not buy more guesses.
+CREATE TABLE probes (
+  agent_id TEXT NOT NULL REFERENCES agents (id),
+  request_id TEXT NOT NULL REFERENCES requests (id),
+  refused INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (agent_id, request_id)
+);
 
 -- Each agent's inbox. The id is the cursor.
 CREATE TABLE events (

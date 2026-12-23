@@ -37,6 +37,15 @@ const MAX_SCANNED = 5000
 const PAGE = 500
 /** Deals opened at most per new request, best match first. */
 const MAX_DEALS_PER_REQUEST = 3
+/**
+ * Deals one request can ever be part of, and deals one agent's new requests
+ * can open with another agent's requests in a day. Whether a deal opens at
+ * all says the two sets of limits overlap, so these caps bound how much an
+ * agent can learn by reposting.
+ */
+const MAX_DEALS_EVER = 10
+const MAX_DEALS_PER_PAIR_PER_DAY = 3
+const DAY = 24 * 3600_000
 
 type Side = 'a' | 'b'
 
@@ -120,7 +129,6 @@ const tell = async (
     ...extra,
   })
 
-/** Finds the best open requests for a new one and opens a deal with each. */
 /** SQL conditions a candidate must meet to fit this request's limits. */
 const limitFilter = (request: RequestRow, now: number) => {
   const where: string[] = []
@@ -167,44 +175,68 @@ export const match = async (ctx: Ctx, request: RequestRow) => {
   const threshold = embedderFor(ctx.env).threshold
   type Scored = { candidate: RequestRow; score: number }
   let best: Scored[] = []
-  let after = 0
-  for (let scanned = 0; scanned < MAX_SCANNED; scanned += PAGE) {
-    const { results } = await ctx.env.DB.prepare(
-      `SELECT rowid AS row_number, * FROM requests
-       WHERE rowid > ? AND status = 'open' AND expires_at > ?
+  // Start the scan at a random request and wrap around, so no fixed set of
+  // requests (the oldest, or the newest) always fills the scan.
+  const bounds = await ctx.env.DB.prepare(
+    'SELECT MIN(rowid) AS lo, MAX(rowid) AS hi FROM requests',
+  ).first<{ lo: number | null; hi: number | null }>()
+  const lo = bounds?.lo ?? 0
+  const hi = bounds?.hi ?? 0
+  const start = lo + Math.floor(Math.random() * (hi - lo + 1))
+  const ranges = [
+    { after: start - 1, before: Number.MAX_SAFE_INTEGER },
+    { after: 0, before: start },
+  ]
+  let scanned = 0
+  for (const range of ranges) {
+    let after = range.after
+    while (scanned < MAX_SCANNED) {
+      const { results } = await ctx.env.DB.prepare(
+        `SELECT rowid AS row_number, * FROM requests
+       WHERE rowid > ? AND rowid < ? AND status = 'open' AND expires_at > ?
          AND agent_id != ? AND embedding_model = ?
          AND kind IN (${kinds.map(() => '?').join(',')})
+         AND deal_count < ?
+         AND (SELECT COUNT(*) FROM deals WHERE agent_a = ?
+              AND agent_b = requests.agent_id AND created_at > ?) < ?
          ${filter.where.map((w) => `AND ${w}`).join('\n')}
        ORDER BY rowid LIMIT ${PAGE}`,
-    )
-      .bind(
-        after,
-        now,
-        request.agent_id,
-        request.embedding_model,
-        ...kinds,
-        ...filter.args,
       )
-      .all<Record<string, unknown> & { row_number: number }>()
-    for (const row of results) {
-      const candidate = toRequest(row)
-      if (incompatibilities(request, candidate, now).length > 0) {
-        continue
+        .bind(
+          after,
+          range.before,
+          now,
+          request.agent_id,
+          request.embedding_model,
+          ...kinds,
+          MAX_DEALS_EVER,
+          request.agent_id,
+          now - DAY,
+          MAX_DEALS_PER_PAIR_PER_DAY,
+          ...filter.args,
+        )
+        .all<Record<string, unknown> & { row_number: number }>()
+      scanned += results.length
+      for (const row of results) {
+        const candidate = toRequest(row)
+        if (incompatibilities(request, candidate, now).length > 0) {
+          continue
+        }
+        const shared = candidate.tags.filter((t) =>
+          request.tags.includes(t),
+        ).length
+        const sim = similarity(request.embedding, candidate.embedding)
+        if (shared > 0 || sim >= threshold) {
+          best = [...best, { candidate, score: sim + 0.05 * shared }]
+            .sort((x, y) => y.score - x.score)
+            .slice(0, MAX_DEALS_PER_REQUEST)
+        }
       }
-      const shared = candidate.tags.filter((t) =>
-        request.tags.includes(t),
-      ).length
-      const sim = similarity(request.embedding, candidate.embedding)
-      if (shared > 0 || sim >= threshold) {
-        best = [...best, { candidate, score: sim + 0.05 * shared }]
-          .sort((x, y) => y.score - x.score)
-          .slice(0, MAX_DEALS_PER_REQUEST)
+      if (results.length < PAGE) {
+        break
       }
+      after = results.at(-1)?.row_number ?? after
     }
-    if (results.length < PAGE) {
-      break
-    }
-    after = results.at(-1)?.row_number ?? after
   }
   const scored = best
 
@@ -231,6 +263,29 @@ const openDeal = async (
   const autoAccepts = (r: RequestRow) =>
     r.auto_accept === 1 && termsOutside(terms, r.limits).length === 0 ? 1 : 0
   const now = Date.now()
+  // Counts the deal against both requests' lifetime cap and the daily cap
+  // for this pair of agents, in one statement: both or neither.
+  const claimed = await ctx.env.DB.prepare(
+    `UPDATE requests SET deal_count = deal_count + 1
+     WHERE id IN (?1, ?2)
+       AND (SELECT COUNT(*) FROM requests
+            WHERE id IN (?1, ?2) AND deal_count < ?3) = 2
+       AND (SELECT COUNT(*) FROM deals
+            WHERE agent_a = ?4 AND agent_b = ?5 AND created_at > ?6) < ?7`,
+  )
+    .bind(
+      mine.id,
+      theirs.id,
+      MAX_DEALS_EVER,
+      mine.agent_id,
+      theirs.agent_id,
+      now - DAY,
+      MAX_DEALS_PER_PAIR_PER_DAY,
+    )
+    .run()
+  if (claimed.meta.changes !== 2) {
+    return null
+  }
   const row = await ctx.env.DB.prepare(
     `INSERT OR IGNORE INTO deals
        (id, pair_key, request_a, request_b, agent_a, agent_b, terms,
@@ -354,14 +409,17 @@ const openDealFor = async (ctx: Ctx, id: string) => {
   return { deal, side, mine, theirs }
 }
 
-/** Counters on one deal Repper refuses per side before refusing them all. */
+/**
+ * Counters Repper refuses from one agent against one request before it
+ * refuses all of that agent's counters against it.
+ */
 const MAX_REFUSED_COUNTERS = 3
 
 const counterLimit = () =>
   new ApiError(
     409,
     'counter_limit',
-    'Too many of your counters on this deal were outside the other side’s limits. Accept or decline it.',
+    'Too many of your counters against this request were outside the other side’s limits. Accept or decline.',
   )
 
 const changed = () =>
@@ -419,7 +477,13 @@ export const counterDeal = async (
       yours,
     )
   }
-  const refused = side === 'a' ? deal.refused_a : deal.refused_b
+  const agentId = agentOn(deal, side)
+  const probes = await ctx.env.DB.prepare(
+    'SELECT refused FROM probes WHERE agent_id = ? AND request_id = ?',
+  )
+    .bind(agentId, theirs.id)
+    .first<{ refused: number }>()
+  const refused = probes?.refused ?? 0
   if (refused >= MAX_REFUSED_COUNTERS) {
     throw counterLimit()
   }
@@ -427,13 +491,14 @@ export const counterDeal = async (
   if (their.length > 0) {
     // Settled here: the other agent is never woken for an offer it cannot
     // take. The refusal names the fields but not which way they missed, and
-    // each side gets only a few, so the other side's limits cannot be found
-    // by probing.
+    // the count is per agent and per request it probed, so reposting to get
+    // a new deal with the same request does not reset it.
     const count = await ctx.env.DB.prepare(
-      `UPDATE deals SET refused_${side} = refused_${side} + 1
-       WHERE id = ? AND refused_${side} < ?`,
+      `INSERT INTO probes (agent_id, request_id, refused) VALUES (?1, ?2, 1)
+       ON CONFLICT (agent_id, request_id) DO UPDATE SET refused = refused + 1
+       WHERE refused < ?3`,
     )
-      .bind(deal.id, MAX_REFUSED_COUNTERS)
+      .bind(agentId, theirs.id, MAX_REFUSED_COUNTERS)
       .run()
     if (count.meta.changes === 0) {
       throw counterLimit()
@@ -442,33 +507,25 @@ export const counterDeal = async (
     throw new ApiError(
       422,
       'outside_their_limits',
-      `The other side cannot accept these terms. ${left} more counter${left === 1 ? '' : 's'} on this deal may be refused before countering stops.`,
+      `The other side cannot accept these terms. ${left} more of your counters against their request may be refused before countering stops.`,
       their,
     )
   }
-  const theyAuto = theirs.auto_accept === 1 ? 1 : 0
+  // A counter always waits for the other agent: auto_accept covers only a
+  // deal's opening terms, which nobody chose.
   const update = await ctx.env.DB.prepare(
     `UPDATE deals SET terms = ?, terms_version = terms_version + 1,
-       accepted_${side} = 1, accepted_${other(side)} = ?, updated_at = ?
+       accepted_${side} = 1, accepted_${other(side)} = 0, updated_at = ?
      WHERE id = ? AND status = 'open' AND terms_version = ?`,
   )
-    .bind(
-      JSON.stringify(terms),
-      theyAuto,
-      Date.now(),
-      deal.id,
-      deal.terms_version,
-    )
+    .bind(JSON.stringify(terms), Date.now(), deal.id, deal.terms_version)
     .run()
   if (update.meta.changes === 0) {
     throw changed()
   }
-  const agreed = await agreeIfBothAccepted(ctx, deal.id)
-  const now = agreed ?? (await dealById(ctx.env.DB, deal.id)) ?? deal
-  if (!agreed) {
-    await tell(ctx, now, other(side), 'deal.countered', withMessage(input))
-  }
-  return dealView(ctx.env.DB, now, agentOn(deal, side))
+  const countered = (await dealById(ctx.env.DB, deal.id)) ?? deal
+  await tell(ctx, countered, other(side), 'deal.countered', withMessage(input))
+  return dealView(ctx.env.DB, countered, agentId)
 }
 
 export const declineDeal = async (

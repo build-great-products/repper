@@ -7,6 +7,7 @@ export type Agent = {
   id: string
   handle: string
   contact: Contact
+  ip_hash: string
   webhook_url: string | null
   webhook_secret: string | null
   webhook_subscription_id: string | null
@@ -26,6 +27,7 @@ export type RequestRow = {
   limits: Limits
   auto_accept: number
   status: 'open' | 'matched' | 'cancelled'
+  deal_count: number
   embedding_model: string
   embedding: Float32Array
   created_at: number
@@ -44,8 +46,6 @@ export type DealRow = {
   terms_version: number
   accepted_a: number
   accepted_b: number
-  refused_a: number
-  refused_b: number
   score: number
   created_at: number
   updated_at: number

@@ -194,6 +194,40 @@ describe('matching', () => {
     await post(spammer, cleanerOffer())
   })
 
+  it('caps open requests across agents registered from one IP', async () => {
+    const tokens: string[] = []
+    for (const handle of ['net_a', 'net_b', 'net_c']) {
+      const res = await call('POST', '/v1/agents', {
+        ip: '198.51.100.7',
+        body: { handle, contact: { email: `${handle}@example.com` } },
+      })
+      tokens.push(res.body.token)
+    }
+    const statuses: number[] = []
+    for (const [n, token] of tokens.entries()) {
+      for (let i = 0; i < (n < 2 ? 20 : 11); i++) {
+        const res = await call('POST', '/v1/requests', {
+          token,
+          body: { kind: 'offer', text: `Offer ${n} ${i}`, tags: [`t${n}${i}`] },
+        })
+        statuses.push(res.status)
+      }
+    }
+    // 50 open across the network; the 51st is refused.
+    expect(statuses.slice(0, 50).every((s) => s === 200)).toBe(true)
+    expect(statuses.at(-1)).toBe(409)
+  }, 60_000)
+
+  it('keeps requests open for at most a week', async () => {
+    const alice = await register('alice')
+    const res = await call('POST', '/v1/requests', {
+      token: alice.token,
+      body: cleanerNeed({ expires_in_hours: 169 }),
+    })
+    expect(res.status).toBe(400)
+    await post(alice, cleanerNeed({ expires_in_hours: 168 }))
+  })
+
   it('refuses a window that has passed and never matches one', async () => {
     const alice = await register('alice')
     const past = { from: '2026-01-01T09:00:00Z', to: '2026-01-01T17:00:00Z' }
@@ -303,17 +337,27 @@ describe('inbox', () => {
   })
 })
 
+/**
+ * The limiter's windows are aligned to the wall clock, so a run can cross
+ * into a fresh window once. Either way at least `limit` calls pass before
+ * the first refusal, and a refusal comes.
+ */
+const expectLimited = (statuses: number[], limit: number, ok: number) => {
+  const first = statuses.indexOf(429)
+  expect(first).toBeGreaterThanOrEqual(limit)
+  expect(statuses.slice(0, first).every((s) => s === ok)).toBe(true)
+}
+
 describe('abuse', () => {
   it('rate limits each token', async () => {
     const alice = await register('alice')
     const statuses: number[] = []
-    for (let i = 0; i < 125; i++) {
+    while (statuses.length < 2 * 120 + 10 && !statuses.includes(429)) {
       statuses.push(
         (await call('GET', '/v1/agents/me', { token: alice.token })).status,
       )
     }
-    expect(statuses.slice(0, 120).every((s) => s === 200)).toBe(true)
-    expect(statuses.at(-1)).toBe(429)
+    expectLimited(statuses, 120, 200)
     // Another token is unaffected.
     const bob = await register('bob')
     expect(
@@ -323,15 +367,17 @@ describe('abuse', () => {
 
   it('rate limits registrations per IP', async () => {
     const statuses: number[] = []
-    for (let i = 0; i < 11; i++) {
+    while (statuses.length < 2 * 10 + 5 && !statuses.includes(429)) {
       const res = await call('POST', '/v1/agents', {
         ip: '192.0.2.1',
-        body: { handle: `spam_${i}`, contact: { email: 's@example.com' } },
+        body: {
+          handle: `spam_${statuses.length}`,
+          contact: { email: 's@example.com' },
+        },
       })
       statuses.push(res.status)
     }
-    expect(statuses.slice(0, 10).every((s) => s === 201)).toBe(true)
-    expect(statuses.at(-1)).toBe(429)
+    expectLimited(statuses, 10, 201)
   })
 
   it('refuses on a large Content-Length, whatever the body holds', async () => {
@@ -370,11 +416,16 @@ describe('abuse', () => {
         }),
       )
     const replies: Json[] = []
-    for (let i = 0; i < 121; i++) {
+    while (replies.length < 2 * 120 + 10 && !replies.at(-1)?.error) {
       replies.push(await (await poll()).json())
     }
     expect(replies[0].result.cursor).toBeDefined()
     expect(replies.at(-1).error.message).toContain('Too many requests')
+    expectLimited(
+      replies.map((r) => (r.error ? 429 : 200)),
+      120,
+      200,
+    )
   }, 30_000)
 
   it('refuses bodies over 32 KB', async () => {

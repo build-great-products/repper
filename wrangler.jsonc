@@ -29,7 +29,7 @@
   // Embeddings for matching (@cf/baai/bge-small-en-v1.5).
   "ai": { "binding": "AI" },
   // Per-token limit on API calls, per-IP limit on registrations, and
-  // per-host limit on webhook calls.
+  // per-URL limit on webhook calls.
   "ratelimits": [
     {
       "name": "API_LIMITER",

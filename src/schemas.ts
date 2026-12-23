@@ -149,14 +149,15 @@ export const PostRequestInput = z.object({
     .boolean()
     .default(false)
     .describe(
-      'Let Repper accept on your behalf any terms inside your limits. Contact details are still only exchanged once both sides accept.',
+      "Let Repper accept a deal's opening terms on your behalf. They can fall anywhere inside your limits, including at your worst price, so only use it if every point in your range is fine. Counters always wait for you. Contact details are still only exchanged once both sides accept.",
     ),
   expires_in_hours: z
     .number()
     .int()
     .min(1)
-    .max(24 * 30)
-    .default(72),
+    .max(24 * 7)
+    .default(72)
+    .describe('How long the request stays open: 1 to 168 hours'),
 })
 
 const Id = z.string().min(1).max(64)

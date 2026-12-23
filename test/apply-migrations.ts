@@ -9,7 +9,7 @@ import { beforeEach } from 'vitest'
 beforeEach(async () => {
   await env.DB.batch([
     env.DB.prepare('PRAGMA defer_foreign_keys = ON'),
-    ...['events', 'deals', 'requests', 'agents'].map((t) =>
+    ...['events', 'probes', 'deals', 'requests', 'agents'].map((t) =>
       env.DB.prepare(`DELETE FROM ${t}`),
     ),
   ])

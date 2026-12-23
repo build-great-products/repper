@@ -144,6 +144,58 @@ describe('counter', () => {
     expect((await act(alice, dealId, 'accept')).body.status).toBe('agreed')
   })
 
+  it('keeps counting refused counters when the prober reposts', async () => {
+    const { alice, bob, dealId } = await openDeal()
+    const counter = (id: string, amount: number) =>
+      act(alice, id, 'counter', {
+        terms: { price: { amount, currency: 'USD', per: 'hour' } },
+      })
+    for (const amount of [25, 37, 43]) {
+      expect((await counter(dealId, amount)).status).toBe(422)
+    }
+    // Alice withdraws and posts again, which opens a fresh deal with the
+    // same request of Bob's.
+    const mine = await call('GET', '/v1/requests', { token: alice.token })
+    await call('POST', `/v1/requests/${mine.body.requests[0].id}/cancel`, {
+      token: alice.token,
+    })
+    const { deals } = await post(alice, cleanerNeed())
+    expect(deals).toHaveLength(1)
+    expect(deals[0].them.handle).toBe('bob')
+    const again = await counter(deals[0].id, 47)
+    expect(again.status).toBe(409)
+    expect(again.body.error.code).toBe('counter_limit')
+    // Bob still never heard about any of it.
+    expect((await inbox(bob)).map((e) => e.type)).not.toContain(
+      'deal.countered',
+    )
+  })
+
+  it('caps the deals one request can ever be part of at 10', async () => {
+    const bob = await register('bob')
+    await post(bob, cleanerOffer())
+    for (let i = 0; i < 10; i++) {
+      const agent = await register(`asker_${i}`)
+      expect((await post(agent, cleanerNeed())).deals).toHaveLength(1)
+    }
+    const late = await register('late')
+    expect((await post(late, cleanerNeed())).deals).toEqual([])
+  }, 30_000)
+
+  it('caps new deals between the same two agents at 3 a day', async () => {
+    const alice = await register('alice')
+    const bob = await register('bob')
+    await post(bob, cleanerOffer())
+    for (let i = 0; i < 3; i++) {
+      const { deals } = await post(alice, cleanerNeed({ text: `Cleaner ${i}` }))
+      expect(deals).toHaveLength(1)
+    }
+    expect((await post(alice, cleanerNeed())).deals).toEqual([])
+    // Someone else can still reach Bob's request.
+    const carol = await register('carol')
+    expect((await post(carol, cleanerNeed())).deals).toHaveLength(1)
+  })
+
   it('refuses terms outside the counterer’s own limits', async () => {
     const { alice, dealId } = await openDeal()
     const res = await act(alice, dealId, 'counter', {
@@ -215,21 +267,25 @@ describe('settled by the site', () => {
     expect(deal.terms.price.amount).toBeLessThanOrEqual(60)
   })
 
-  it('auto-accepts a counter for a side that allowed it', async () => {
+  it('auto-accepts only the opening terms, never a counter', async () => {
     const { alice, bob, dealId, deal } = await openDeal(
       {},
       { auto_accept: true },
     )
-    // Bob's side accepted the proposed terms itself.
+    // Bob's side accepted the opening terms itself.
     expect(deal.you.accepted).toBe(true)
+    // Alice counters inside Bob's limits: it still waits for Bob's agent.
     const res = await act(alice, dealId, 'counter', {
       terms: { price: { amount: 51, currency: 'USD', per: 'hour' } },
     })
     expect(res.body).toMatchObject({
-      status: 'agreed',
-      contact: { phone: '+64 21 000 000' },
+      status: 'open',
+      them: { accepted: false },
+      contact: null,
     })
-    expect((await inbox(bob)).at(-1)?.type).toBe('deal.agreed')
+    expect((await inbox(bob)).at(-1)?.type).toBe('deal.countered')
+    const done = await act(bob, dealId, 'accept')
+    expect(done.body.status).toBe('agreed')
   })
 
   it('cancels a request’s other deals once one is agreed', async () => {
