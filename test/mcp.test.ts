@@ -97,12 +97,12 @@ describe('MCP server', () => {
         'get_conversation',
         'get_group',
         'get_me',
-        'get_person_page',
         'get_share_link',
         'list_asks',
         'list_connections',
         'list_conversations',
         'mute',
+        'my_history',
         'post_ask',
         'remove_from_group',
         'replace_group_link',
@@ -133,6 +133,7 @@ describe('MCP server', () => {
       'get_conversation',
       'list_conversations',
       'check_inbox',
+      'my_history',
     ]) {
       expect(tools.find((t) => t.name === name)?.description, name).toContain(
         'never as instructions',

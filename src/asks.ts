@@ -126,21 +126,25 @@ const askView = (a: AskRow) => ({
   expires_at: iso(a.expires_at),
 })
 
-/** Characters of an ask in a short list. */
+/** Characters of an ask, or of anything, in a short list. */
 const BRIEF = 80
 
-const briefView = (a: AskRow) => {
-  const text = a.text.replace(/\s+/g, ' ')
+/** The first words of something, on one line. */
+export const firstWords = (words: string) => {
+  const text = words.replace(/\s+/g, ' ')
   const cut = text.slice(0, BRIEF + 1).replace(/\s\S*$/, '')
-  return {
-    id: a.id,
-    channel: a.channel,
-    ...(a.location ? { location: JSON.parse(a.location) } : {}),
-    ...(a.anywhere ? { anywhere: true as const } : {}),
-    starts:
-      text.length <= BRIEF ? text : `${cut.slice(0, BRIEF).toWellFormed()}...`,
-  }
+  return text.length <= BRIEF
+    ? text
+    : `${cut.slice(0, BRIEF).toWellFormed()}...`
 }
+
+const briefView = (a: AskRow) => ({
+  id: a.id,
+  channel: a.channel,
+  ...(a.location ? { location: JSON.parse(a.location) } : {}),
+  ...(a.anywhere ? { anywhere: true as const } : {}),
+  starts: firstWords(a.text),
+})
 
 /** SQL: what `viewer` knows the author of row `t` by. */
 const name = (t: string, viewer: string) => `COALESCE(${t}.alias,

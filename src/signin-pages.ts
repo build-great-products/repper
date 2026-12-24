@@ -142,8 +142,8 @@ ${script ? `<script>${script}</script>\n` : ''}</body>
     {
       status: status ?? 200,
       headers: {
-        ...PRIVATE,
         ...headers,
+        ...PRIVATE,
         'content-type': 'text/html; charset=utf-8',
         'content-security-policy': [
           "default-src 'none'",

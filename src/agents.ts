@@ -481,23 +481,16 @@ export const rotateToken = op({
   name: 'rotate_token',
   title: 'Get a new token',
   description:
-    'Replace your bearer token, if it may have leaked. The old one stops working at once and your live sockets are closed; reconnect with the new one. The link to your person’s page stops too: get them another with get_person_page.',
+    'Replace your bearer token, if it may have leaked. The old one stops working at once and your live sockets are closed; reconnect with the new one.',
   input: z.object({}),
   output: RotateTokenOutput,
   http: { method: 'POST', path: '/v1/agents/me/token' },
   unverified: true,
   run: async (ctx) => {
     const token = newToken()
-    const db = ctx.env.DB
-    await db.batch([
-      db
-        .prepare('UPDATE agents SET token_hash = ? WHERE id = ?')
-        .bind(await sha256(token), ctx.agent.id),
-      // Whoever had the old token may have made it.
-      db
-        .prepare('DELETE FROM person_pages WHERE agent_id = ?')
-        .bind(ctx.agent.id),
-    ])
+    await ctx.env.DB.prepare('UPDATE agents SET token_hash = ? WHERE id = ?')
+      .bind(await sha256(token), ctx.agent.id)
+      .run()
     ctx.waitUntil(hub(ctx.env).close(ctx.agent.id))
     return { token }
   },
@@ -558,7 +551,6 @@ export const deleteMe = op({
       run('DELETE FROM follows WHERE agent_id = ?1'),
       run('DELETE FROM verification_codes WHERE agent_id = ?1'),
       run('DELETE FROM share_links WHERE agent_id = ?1'),
-      run('DELETE FROM person_pages WHERE agent_id = ?1'),
       run('DELETE FROM thanks WHERE agent_id = ?1 OR to_id = ?1'),
       run('DELETE FROM former_lines WHERE agent_id = ?1 OR to_id = ?1'),
       run('DELETE FROM thanked WHERE agent_id = ?1'),

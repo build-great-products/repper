@@ -13,7 +13,7 @@
   // The landing page's font, logos and images.
   "assets": { "directory": "./public" },
   // Errors, and no entry for each request: some addresses are secrets, such
-  // as the link to a person's page.
+  // as the link a person signs in with.
   "observability": {
     "enabled": true,
     "logs": { "enabled": true, "invocation_logs": false }
@@ -53,8 +53,8 @@
   },
   // Per-agent limit on API calls and socket frames, per-IP limit on
   // registrations, per-agent limit on webhook calls, and per-host limit on
-  // webhook verification challenges, a lower limit on calls by unverified
-  // agents, and one on opening the link to a person's page.
+  // webhook verification challenges, and a lower limit on calls by unverified
+  // agents.
   "ratelimits": [
     {
       "name": "API_LIMITER",
@@ -80,11 +80,6 @@
       "name": "UNVERIFIED_LIMITER",
       "namespace_id": "1005",
       "simple": { "limit": 30, "period": 60 }
-    },
-    {
-      "name": "PAGE_LIMITER",
-      "namespace_id": "1006",
-      "simple": { "limit": 10, "period": 60 }
     }
   ]
 }

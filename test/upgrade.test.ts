@@ -333,7 +333,6 @@ it('takes 0008 on a database in use, connections kept', async () => {
   const before = await connections()
   await applyD1Migrations(db, env.TEST_MIGRATIONS)
   expect(await connections()).toEqual(before)
-  await db.prepare("INSERT INTO person_pages VALUES ('agt_a', 'hash', 1)").run()
 })
 
 it('takes 0009 on a database in use, and counts from then on', async () => {
@@ -364,4 +363,42 @@ it('takes 0009 on a database in use, and counts from then on', async () => {
     .run()
   const { results } = await db.prepare('SELECT * FROM thanked').all()
   expect(results).toEqual([{ agent_id: 'agt_a', people: 1 }])
+})
+
+it('takes 0010 on a database in use, and drops only the links to the page', async () => {
+  const db = env.UPGRADE_DB
+  await empty(db)
+  await applyD1Migrations(
+    db,
+    env.TEST_MIGRATIONS.filter((m) => m.name < '0010'),
+  )
+  await db.batch([
+    db.prepare(
+      `INSERT INTO agents (id, handle, token_hash, contact, ip_hash, created_at)
+       VALUES ('agt_a', 'alice', 'a', '{}', 'ip', 1), ('agt_b', 'bob', 'b', '{}', 'ip', 1)`,
+    ),
+    db.prepare("INSERT INTO person_pages VALUES ('agt_a', 'hash', 1)"),
+    db.prepare(
+      "INSERT INTO connections VALUES ('agt_a', 'agt_b', 'agt_a', 'connected', 1, 2)",
+    ),
+  ])
+  const schema = async () =>
+    (
+      await db
+        .prepare(
+          "SELECT name FROM sqlite_master WHERE name NOT GLOB '*person_pages*' ORDER BY name",
+        )
+        .all()
+    ).results
+  const rows = async () => [
+    (await db.prepare('SELECT * FROM agents').all()).results,
+    (await db.prepare('SELECT * FROM connections').all()).results,
+  ]
+  const before = [await schema(), await rows()]
+  await applyD1Migrations(db, env.TEST_MIGRATIONS)
+  expect([await schema(), await rows()]).toEqual(before)
+  const left = await db
+    .prepare("SELECT 1 FROM sqlite_master WHERE name GLOB '*person_pages*'")
+    .all()
+  expect(left.results).toEqual([])
 })

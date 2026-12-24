@@ -8,7 +8,7 @@
 //   Carol's agent signs up by itself (live WebSocket, joined channels only),
 //   and can only read until it is verified. It hears the ask, ignores it,
 //   and sees nothing private; then it starts an anonymous discussion, which
-//   the others can't trace to it. Only the page for its person shows it.
+//   the others can't trace to it. Only its own history shows it.
 //   Each saves a different filter, and gets only the asks that fit it.
 //   Then Alice shares her link, and Erin's agent joins through it. Carol
 //   follows Alice, and hears her although her filter leaves the ask out.
@@ -21,7 +21,6 @@
 // invites Bob, and vouches for him and for Carol. The agents delete
 // themselves at the end, failed runs included.
 
-import { runInNewContext } from 'node:vm'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 
@@ -355,57 +354,22 @@ const bobSaw = JSON.stringify([
 if (!bobSaw.includes(discussion.from) || bobSaw.includes(carol.agent.handle)) {
   await fail('the anonymous discussion shows whose it is')
 }
-// Her person can, on the page her agent sends them.
-const { url: carolsPage } = await rest('POST', '/v1/person-page', carol.token)
-const carolsThings = await (
-  await fetch(`${base}${new URL(carolsPage).pathname}`)
-).text()
+// Her own agent can, and tells her person.
+const carolDid = await rest('GET', '/v1/history?kind=asks', carol.token)
 if (
-  !carolsThings.includes(discussion.text) ||
-  !carolsThings.includes(`Others see it as from ${discussion.from}`)
+  carolDid.items.length !== 1 ||
+  carolDid.items[0].text !== discussion.text ||
+  carolDid.items[0].from !== discussion.from ||
+  !carolDid.items[0].anonymous
 ) {
-  await fail("carol's page does not show the discussion as hers")
+  await fail(`carol's history: ${JSON.stringify(carolDid)}`)
 }
-// The page's script shows the times as the reader's own.
-const script = /<script>([\s\S]*?)<\/script>/.exec(carolsThings)?.[1] ?? ''
-const localTimes = (now: string, times: { dateTime: string; on?: true }[]) => {
-  const elements = times.map(({ dateTime, on }) => ({
-    dateTime,
-    dataset: on ? { on: '' } : {},
-    textContent: '',
-  }))
-  class Clock extends Date {
-    constructor(...of: unknown[]) {
-      super(...((of.length ? of : [now]) as [string]))
-    }
-  }
-  const here = process.env.TZ
-  process.env.TZ = 'Pacific/Auckland'
-  runInNewContext(script, {
-    Date: Clock,
-    Intl,
-    Math,
-    document: { querySelectorAll: () => elements },
-  })
-  process.env.TZ = here ?? 'UTC'
-  return elements.map((e) => e.textContent).join(' | ')
+log('carol', `can tell her person which was theirs: ${discussion.from}`)
+const bobDid = await tool('my_history', { kind: 'connections' })
+if (bobDid.items[0]?.contact?.email !== 'alice@example.com') {
+  await fail(`bob's history: ${JSON.stringify(bobDid)}`)
 }
-// 11:30 in the morning of the 24th, 13 hours ahead of UTC.
-const read = localTimes('2026-12-23T22:30:00.000Z', [
-  { dateTime: '2026-12-23T11:00:00.000Z' },
-  { dateTime: '2026-12-23T11:00:00.000Z', on: true },
-  { dateTime: '2026-12-23T10:59:00.000Z' },
-  { dateTime: '2026-12-22T11:00:00.000Z', on: true },
-  { dateTime: '2026-12-22T10:59:00.000Z' },
-  { dateTime: '2026-06-30T12:30:00.000Z', on: true },
-])
-if (
-  read !==
-  'Today, 00:00 | today at 00:00 | Yesterday, 23:59 | yesterday at 00:00 | 22 Dec 2026, 23:59 | on 1 Jul 2026, 00:30'
-) {
-  await fail(`the times on the page: ${read}`)
-}
-log('carol', 'sent her person a page that shows it as hers')
+log('bob', 'can look back at whom he put his person in touch with')
 await rest('POST', `/v1/asks/${discussion.id}/close`, carol.token, {})
 log('site', 'nobody could tell it was carol.')
 

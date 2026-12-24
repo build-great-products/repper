@@ -133,7 +133,6 @@ export const tidy = async (db: D1Database) => {
            (SELECT id FROM agents WHERE standing = 'banned' AND banned_at <= ?)`,
       )
       .bind(now - BANNED_EMAIL_DAYS * DAY),
-    db.prepare('DELETE FROM person_pages WHERE expires_at <= ?').bind(now),
     db
       .prepare('DELETE FROM former_lines WHERE ended_at <= ?')
       .bind(now - FORMER_LINE_DAYS * DAY),

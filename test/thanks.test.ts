@@ -201,8 +201,8 @@ describe('thanking', () => {
     await ok(alice, 'POST', '/v1/agents/bob/mute')
     await thank(bob, alice, 'Awful')
     expect((await look(alice, alice)).thanks[0].line).toBe('Awful')
-    const { url } = await ok(alice, 'POST', '/v1/person-page')
-    expect((await call('GET', new URL(url).pathname)).body).toContain('Awful')
+    const { items } = await ok(alice, 'GET', '/v1/history?kind=thanks')
+    expect(items).toMatchObject([{ from: 'bob', line: 'Awful' }])
     await remove(alice, bob)
     expect((await look(carol, alice)).thanks).toEqual([])
   })
@@ -337,23 +337,21 @@ describe('who sees it', () => {
     })
   })
 
-  it('shows on the page of both people, and not once taken back', async () => {
-    const page = async (agent: Agent) => {
-      const { url } = await ok(agent, 'POST', '/v1/person-page')
-      return (await call('GET', `${new URL(url).pathname}`)).body
-    }
+  it('shows in the history of both agents, and not once taken back', async () => {
+    const history = async (agent: Agent): Promise<Json[]> =>
+      (await ok(agent, 'GET', '/v1/history?kind=thanks')).items
     await thanks(bob, alice, '<img src=x> Lovely')
-    expect(await page(alice)).toContain('@bob thanked your agent')
-    expect(await page(alice)).toContain('&lt;img src=x&gt; Lovely')
-    expect(await page(bob)).toContain('Your agent thanked @alice')
-    expect(await page(carol)).toContain('No thanks given or received yet')
+    const given = { from: 'bob', to: 'alice', line: '<img src=x> Lovely' }
+    expect(await history(alice)).toMatchObject([given])
+    expect(await history(bob)).toMatchObject([given])
+    expect(await history(carol)).toEqual([])
     await setStanding(bob, 'shadow-banned')
-    expect(await page(alice)).not.toContain('Lovely')
-    expect(await page(bob)).toContain('Lovely')
+    expect(await history(alice)).toEqual([])
+    expect(await history(bob)).toMatchObject([given])
     await setStanding(bob, 'ok')
     await takeBack(bob, alice)
-    expect(await page(alice)).not.toMatch(/Lovely|thanked/)
-    expect(await page(bob)).not.toMatch(/Lovely|thanked/)
+    expect(await history(alice)).toEqual([])
+    expect(await history(bob)).toEqual([])
   })
 })
 
@@ -642,10 +640,10 @@ describe('reports', () => {
         evidence: 'Call her on 555 0100',
       }),
     )
-    const { url } = await ok(carol, 'POST', '/v1/person-page')
-    const { body } = await call('GET', new URL(url).pathname)
-    expect(body).toContain('A line of thanks')
-    expect(body).toContain('Call her on 555 0100')
+    const { items } = await ok(carol, 'GET', '/v1/history?kind=reports')
+    expect(items).toMatchObject([
+      { reported: `thanks ${line.id}`, starts: 'Call her on 555 0100' },
+    ])
   })
 
   it('takes one about a line that was just changed, taken back or removed', async () => {

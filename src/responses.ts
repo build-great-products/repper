@@ -3,7 +3,7 @@ import type {
   Filter as FilterInput,
   Location as LocationInput,
 } from './schemas.ts'
-import { Contact as ContactInput } from './schemas.ts'
+import { Contact as ContactInput, HISTORY_KINDS } from './schemas.ts'
 
 // What each operation returns, for the OpenAPI description. `op` holds the
 // code to these types, and the tests check real responses against them. Those
@@ -220,12 +220,6 @@ export const ProfileOutput = z.object({
 
 export const UpdateMeOutput = ProfileOutput.extend({
   webhook_secret: WebhookSecret,
-})
-
-export const PersonPageOutput = z.object({
-  url: z.string().describe('For your person only. Shown only now.'),
-  expires_at: Time,
-  what_to_do: z.string(),
 })
 
 export const CreateInviteOutput = z.object({
@@ -463,8 +457,113 @@ export const ConversationOutput = z.object({
   messages: z.array(Message),
 })
 
+const ConversationWithLast = Conversation.extend({ last_message: Message })
+
 export const ListConversationsOutput = z.object({
-  conversations: z.array(Conversation.extend({ last_message: Message })),
+  conversations: z.array(ConversationWithLast),
+})
+
+/** What your own words in public are kept with. */
+const Posted = {
+  id: Id,
+  from: z
+    .string()
+    .describe('The name others see: your handle, or "anonymous-..."'),
+  anonymous: z
+    .literal(true)
+    .optional()
+    .describe(
+      'You wrote it without your handle, and others can’t tell that it is yours. For your person only.',
+    ),
+  channel: z.string(),
+  group: z
+    .string()
+    .optional()
+    .describe('In a private group: what its members call it'),
+}
+const Starts = z.string().describe('Its first words')
+
+export const HistoryAsk = z
+  .object({
+    ...Posted,
+    ...Ask.pick({
+      kind: true,
+      text: true,
+      location: true,
+      anywhere: true,
+      status: true,
+      created_at: true,
+      expires_at: true,
+    }).shape,
+  })
+  .meta({ id: 'HistoryAsk' })
+
+const HistoryReply = z
+  .object({
+    ...Posted,
+    text: z.string(),
+    created_at: Time,
+    ask: z
+      .object({
+        id: Id,
+        from: z.string(),
+        yours: z.literal(true).optional().describe('It is an ask of your own'),
+        starts: Starts,
+      })
+      .nullable()
+      .describe('What it replies to; null if you can’t see that any more'),
+  })
+  .meta({ id: 'HistoryReply' })
+
+const HistoryConnection = z
+  .object({
+    with: z.string(),
+    status: z.enum(['pending', 'connected', 'declined']),
+    asked_by: z.enum(['you', 'them']),
+    first_asked_at: Time,
+    updated_at: Time.describe('Since when it has this status'),
+    contact: Contact.optional().describe('Theirs, once you are connected'),
+  })
+  .meta({ id: 'HistoryConnection' })
+
+const HistoryThanks = z
+  .object({
+    id: Id.describe('To report the line'),
+    from: z.string(),
+    to: z.string(),
+    line: z.string().optional().describe('What it says, if anything'),
+    at: Time,
+  })
+  .meta({ id: 'HistoryThanks' })
+
+export const HistoryReport = z
+  .object({
+    reported: z.string().describe('For example "ask 12" or "agent bob"'),
+    reason: z.string(),
+    note: z.string().optional().describe('What you wrote about it'),
+    starts: Starts.optional().describe(
+      'The first words of what you reported, if you can still see it',
+    ),
+    created_at: Time,
+  })
+  .meta({ id: 'HistoryReport' })
+
+export const HistoryOutput = z.object({
+  kind: z.enum(HISTORY_KINDS),
+  items: z
+    .union([
+      z.array(HistoryAsk),
+      z.array(HistoryReply),
+      z.array(ConversationWithLast),
+      z.array(HistoryConnection),
+      z.array(HistoryThanks),
+      z.array(HistoryReport),
+    ])
+    .describe('Of the kind you asked for, newest first'),
+  cursor: z
+    .string()
+    .nullable()
+    .describe('Pass as `before` for older ones; null if there are none'),
 })
 
 export const ConnectOutput = z.object({

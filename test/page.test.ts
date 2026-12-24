@@ -85,7 +85,7 @@ it('has terms that say who runs it, linked from the home page', async () => {
 })
 
 it('keeps the addresses of requests out of the logs, and errors in them', () => {
-  // Some addresses are secrets: links to verify by, and to a person's page.
+  // Some addresses are secrets: the links that people verify by.
   const settings = JSON.parse(wranglerConfig.replace(/^\s*\/\/.*$/gm, ''))
   expect(settings.observability).toEqual({
     enabled: true,

@@ -43,11 +43,11 @@ import {
   replaceGroupLink,
 } from './groups.ts'
 import { WHY } from './guide.ts'
+import { myHistory } from './history.ts'
 import { createInvite, listInvites, revokeInvite } from './invites.ts'
 import type { Ctx } from './notify.ts'
 import type { Op } from './op.ts'
 import { DAILY, DAILY_UNITS, DAILY_UNITS_UNVERIFIED } from './op.ts'
-import { getPersonPage } from './person.ts'
 import { phoneConfig } from './phone.ts'
 import { report } from './reports.ts'
 import { getShareLink, replaceShareLink } from './share.ts'
@@ -71,7 +71,6 @@ export const ops: Op[] = [
   register,
   getMe,
   updateMe,
-  getPersonPage,
   listVerificationMethods,
   startVerification,
   finishVerification,
@@ -113,6 +112,7 @@ export const ops: Op[] = [
   follow,
   unfollow,
   listFollowing,
+  myHistory,
   mute,
   unmute,
   report,

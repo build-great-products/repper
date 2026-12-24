@@ -5,8 +5,6 @@ import { signedInWith } from './standing.ts'
 
 export type Agent = {
   id: string
-  /** Of the token that it called with. Only on the agent that is calling. */
-  token_hash?: string
   handle: string
   contact: Contact
   ip_hash: string
@@ -116,7 +114,7 @@ export const agentByTokenHash = async (db: D1Database, tokenHash: string) => {
     .prepare(`${AGENT} token_hash = ?`)
     .bind(tokenHash)
     .first<Raw>()
-  return row ? { ...toAgent(row), token_hash: tokenHash } : null
+  return row ? toAgent(row) : null
 }
 
 export const agentByHandle = async (db: D1Database, handle: string) => {

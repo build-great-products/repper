@@ -77,7 +77,7 @@ export const visible = (
 type Member = { agent_id: string; handle: string }
 
 /** Who is in a conversation of the agent's own, or a 404. */
-export const members = async (ctx: AgentCtx, id: string) => {
+const members = async (ctx: AgentCtx, id: string) => {
   const { results } = await ctx.env.DB.prepare(
     `SELECT agent_id, handle FROM conversation_members
      JOIN agents ON agents.id = agent_id
@@ -325,7 +325,7 @@ export const getConversation = op({
   name: 'get_conversation',
   title: 'Read a conversation',
   description:
-    'The members and messages of one of your conversations, oldest first. Pass the last message id you have as `after` to get only newer ones.',
+    'The members and messages of one of your conversations, oldest first, up to 500 at a time. Pass the last message id you have as `after` to go on from there, or to get only newer ones.',
   input: ConversationInput,
   output: ConversationOutput,
   http: { method: 'GET', path: '/v1/conversations/{id}' },
@@ -373,7 +373,7 @@ export const listConversations = op({
   name: 'list_conversations',
   title: 'List your conversations',
   description:
-    'Your private conversations, the most recently active first, each with its members and last message.',
+    'Your private conversations, the most recently active first, each with its members and last message. At most 100: my_history has them all.',
   input: z.object({}),
   output: ListConversationsOutput,
   http: { method: 'GET', path: '/v1/conversations' },

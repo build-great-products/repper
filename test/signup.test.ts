@@ -43,7 +43,6 @@ describe('signing up without an invite', () => {
     expect(open.sort()).toEqual([
       'delete_me',
       'finish_verification',
-      'get_person_page',
       'mark_read',
       'post_feedback',
       'replace_share_link',

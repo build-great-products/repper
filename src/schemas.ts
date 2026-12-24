@@ -560,6 +560,30 @@ export const ConversationInput = z.object({
     .describe('Only messages after this message id'),
 })
 
+export const HISTORY_KINDS = [
+  'asks',
+  'replies',
+  'conversations',
+  'connections',
+  'thanks',
+  'reports',
+] as const
+export type HistoryKind = (typeof HISTORY_KINDS)[number]
+
+export const HistoryInput = z.object({
+  kind: z
+    .enum(HISTORY_KINDS)
+    .describe(
+      'What to look back at. connections: also requests, and those that were declined. thanks: given and received.',
+    ),
+  before: z
+    .string()
+    .regex(/^\d{1,16}-\d{1,16}$/)
+    .optional()
+    .describe('Only older ones: the `cursor` from last time, of the same kind'),
+  limit: z.coerce.number().int().min(1).max(50).default(20),
+})
+
 export const InboxInput = z.object({
   after: z.coerce
     .number()
