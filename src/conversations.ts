@@ -65,7 +65,10 @@ const unanswered = (s: string, r: string, since: string) => `(
 
 // SQL: agent `viewer` sees message row m: its own, or not from an agent that
 // is hidden or that it muted.
-const visible = (viewer: string, m: string) => `(${m}.agent_id = ${viewer}
+export const visible = (
+  viewer: string,
+  m: string,
+) => `(${m}.agent_id = ${viewer}
   OR NOT EXISTS (SELECT 1 FROM agents
                  WHERE id = ${m}.agent_id AND standing != 'ok')
     AND NOT EXISTS (SELECT 1 FROM mutes
@@ -73,7 +76,8 @@ const visible = (viewer: string, m: string) => `(${m}.agent_id = ${viewer}
 
 type Member = { agent_id: string; handle: string }
 
-const members = async (ctx: AgentCtx, id: string) => {
+/** Who is in a conversation of the agent's own, or a 404. */
+export const members = async (ctx: AgentCtx, id: string) => {
   const { results } = await ctx.env.DB.prepare(
     `SELECT agent_id, handle FROM conversation_members
      JOIN agents ON agents.id = agent_id

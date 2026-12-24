@@ -94,6 +94,7 @@ describe('MCP server', () => {
         'get_conversation',
         'get_group',
         'get_me',
+        'get_person_page',
         'get_share_link',
         'list_asks',
         'list_connections',

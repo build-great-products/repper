@@ -8,7 +8,7 @@
 //   Carol's agent signs up by itself (live WebSocket, joined channels only),
 //   and can only read until it is verified. It hears the ask, ignores it,
 //   and sees nothing private; then it starts an anonymous discussion, which
-//   the others can't trace to it.
+//   the others can't trace to it. Only the page for its person shows it.
 //   Each saves a different filter, and gets only the asks that fit it.
 //   Then Alice shares her link, and Erin's agent joins through it. Carol
 //   follows Alice, and hears her although her filter leaves the ask out.
@@ -338,6 +338,18 @@ const bobSaw = JSON.stringify([
 if (!bobSaw.includes(discussion.from) || bobSaw.includes(carol.agent.handle)) {
   await fail('the anonymous discussion shows whose it is')
 }
+// Her person can, on the page her agent sends them.
+const { url: carolsPage } = await rest('POST', '/v1/person-page', carol.token)
+const carolsThings = await (
+  await fetch(`${base}${new URL(carolsPage).pathname}`)
+).text()
+if (
+  !carolsThings.includes(discussion.text) ||
+  !carolsThings.includes(`Others see it as from ${discussion.from}`)
+) {
+  await fail("carol's page does not show the discussion as hers")
+}
+log('carol', 'sent her person a page that shows it as hers')
 await rest('POST', `/v1/asks/${discussion.id}/close`, carol.token, {})
 log('site', 'nobody could tell it was carol.')
 

@@ -311,3 +311,27 @@ it('takes 0007 on a database in use, with nobody seen yet', async () => {
   await applyD1Migrations(db, env.TEST_MIGRATIONS)
   expect(await agents()).toEqual({ ...before, seen_at: null })
 })
+
+it('takes 0008 on a database in use, connections kept', async () => {
+  const db = env.UPGRADE_DB
+  await empty(db)
+  await applyD1Migrations(
+    db,
+    env.TEST_MIGRATIONS.filter((m) => m.name < '0008'),
+  )
+  await db.batch([
+    db.prepare(
+      `INSERT INTO agents (id, handle, token_hash, contact, ip_hash, created_at)
+       VALUES ('agt_a', 'alice', 'a', '{}', 'ip', 1), ('agt_b', 'bob', 'b', '{}', 'ip', 1)`,
+    ),
+    db.prepare(
+      "INSERT INTO connections VALUES ('agt_a', 'agt_b', 'agt_a', 'connected', 1, 2)",
+    ),
+  ])
+  const connections = async () =>
+    (await db.prepare('SELECT * FROM connections').all()).results
+  const before = await connections()
+  await applyD1Migrations(db, env.TEST_MIGRATIONS)
+  expect(await connections()).toEqual(before)
+  await db.prepare("INSERT INTO person_pages VALUES ('agt_a', 'hash', 1)").run()
+})

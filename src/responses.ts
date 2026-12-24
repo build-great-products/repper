@@ -205,6 +205,12 @@ export const UpdateMeOutput = ProfileOutput.extend({
   webhook_secret: WebhookSecret,
 })
 
+export const PersonPageOutput = z.object({
+  url: z.string().describe('For your person only. Shown only now.'),
+  expires_at: Time,
+  what_to_do: z.string(),
+})
+
 export const CreateInviteOutput = z.object({
   invite: z.object({
     id: z.string(),

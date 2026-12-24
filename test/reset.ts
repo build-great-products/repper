@@ -13,6 +13,7 @@ export const reset = async () => {
       'aliases',
       'verification_codes',
       'share_links',
+      'person_pages',
       'proofs',
       'snapshots',
       'group_waiting',

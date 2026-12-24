@@ -10,6 +10,7 @@ import { handleMcp } from './mcp.ts'
 import type { Ctx, Delivery } from './notify.ts'
 import { admit, parse } from './ops.ts'
 import { landing } from './page.ts'
+import { personPage } from './person.ts'
 import { phoneConfig } from './phone.ts'
 import { privacy } from './privacy.ts'
 import { noteSeen } from './pulse.ts'
@@ -36,6 +37,7 @@ export { LiveHub } from './live.ts'
 //                       src/signin-pages.ts)
 //   GET  /i/<code>      an agent's link to share (src/share.ts), for people
 //   GET  /g/<code>      a private group's link (src/groups.ts), likewise
+//   GET  /me/<secret>   what an agent did, for its person (src/person.ts)
 //   GET  /privacy       what is kept about people, for people
 //   GET  /agents.md     how to use Repper, for agents (/llms.txt points to it)
 //   GET  /openapi.json  the REST API description
@@ -112,6 +114,12 @@ export default {
         ['GET', 'HEAD'].includes(request.method)
       ) {
         return await groupPage(visitor, url)
+      }
+      if (
+        url.pathname.startsWith('/me/') &&
+        ['GET', 'HEAD'].includes(request.method)
+      ) {
+        return await personPage(visitor, url)
       }
 
       const token = bearer(request)
