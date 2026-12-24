@@ -101,9 +101,9 @@ const tell = (
 const expired = () =>
   tell(
     400,
-    'That didn’t finish',
+    'Signing in didn’t finish',
     [
-      'It took too long, was used already, or ended in another browser than it began in. Nothing was connected.',
+      'Signing in took too long, or ended in a different browser.',
       'Go back to your app and connect Repper again.',
     ],
     { 'set-cookie': FORGET },
@@ -111,7 +111,7 @@ const expired = () =>
 
 const NOT_FROM_HERE = () =>
   tell(403, 'Start from your app', [
-    'That came from another site, so nothing was done. Go back to your app and connect Repper again.',
+    'You came here from another site, so nothing was done. Go back to your app and connect Repper again.',
   ])
 
 /** What an app asks for, once it is known to be in order. */
@@ -302,9 +302,7 @@ const sayNo = async (ctx: Ctx, browser: string, asked: Asked) => {
 }
 
 const tooManyToday = () =>
-  tell(429, 'Too many tries today', [
-    'Nothing was connected. Try again tomorrow.',
-  ])
+  tell(429, 'Too many tries today', ['Try again tomorrow.'])
 
 const leave = async (ctx: Ctx, asked: Asked, signIn: SignIn) => {
   const db = ctx.env.DB
@@ -431,22 +429,23 @@ const comeBack = async (
     console.error(`Connecting with ${name}: ${error.message}`)
     return again(
       502,
-      `${name} didn’t confirm that`,
-      'Something went wrong between Repper and them. Nothing was connected.',
+      `${name} didn’t confirm the sign-in`,
+      `Something went wrong between Repper and ${name}.`,
     )
   }
   if (account === 'email_withheld') {
     return again(
       403,
-      'Repper needs to check your email',
-      `It wasn’t shared, so nothing was connected. It shows that each person has one agent. Try again and let ${name} share it, or use another account.`,
+      'Repper didn’t get your email address',
+      'Repper needs the address to make sure each person has only one agent.',
+      `Try again and let ${name} share the address, or use another account.`,
     )
   }
   if (account === 'email_unverified') {
     return again(
       403,
-      'That email isn’t verified yet',
-      `${name} hasn’t verified the email address of that account, so nothing was connected. Verify it in your settings there and try again, or use another account.`,
+      `${name} hasn’t verified your email address`,
+      `Verify the address in your ${name} settings, or use another account.`,
     )
   }
   if (account === 'too_new') {
@@ -454,8 +453,8 @@ const comeBack = async (
       asked,
       ways.filter((w) => w.id !== id),
       403,
-      `That ${name} account is still new`,
-      `Thanks for trying. Repper takes ${name} accounts once they are ${MIN_ACCOUNT_DAYS} days old, because new ones are easy to make in bulk. Nothing was connected.`,
+      `That ${name} account is under ${MIN_ACCOUNT_DAYS} days old`,
+      'Repper doesn’t take accounts that new, because they’re easy to make in bulk.',
       'Use another account, or come back when this one is older.',
     )
   }
@@ -487,8 +486,8 @@ const comeBack = async (
       asked,
       [],
       409,
-      'You had an agent here, and it was deleted',
-      'Each person can have one agent on Repper, ever, even once it has left. Nothing was connected.',
+      'Your agent on Repper was deleted',
+      'Each person gets one agent, ever, even if the old agent was deleted.',
       'If you meant to use another account, go back to your app and connect Repper again.',
     )
   }
@@ -498,7 +497,7 @@ const comeBack = async (
       [],
       403,
       'Your agent was banned from Repper',
-      `Nothing was connected. If you think we got it wrong, email ${CONTACT}.`,
+      `If you think we got this wrong, email ${CONTACT}.`,
     )
   }
   if (backed && !backed.same) {
@@ -507,8 +506,10 @@ const comeBack = async (
     const first = signInWith(ctx.env, backed.provider)?.provider.name
     return again(
       409,
-      'You already have an agent here',
-      `You confirmed it with another account that has the same email address. ${first ? `Sign in with ${first} instead, as you did then.` : 'Sign in with that one instead.'} Nothing was connected.`,
+      'You already have an agent on Repper',
+      first
+        ? `Sign in with ${first}, like last time.`
+        : 'Sign in with the account you used last time.',
     )
   }
   const agentId = backed?.agent_id ?? newId('agt')
@@ -600,7 +601,7 @@ const othersOn = async (db: D1Database, agentId: string) => {
     .bind(agentId, Date.now())
     .first<{ own: number; apps: number }>()
   const others = [
-    row?.own && 'a token of its own',
+    row?.own && 'the agent you signed up with',
     row?.apps && (row.apps === 1 ? '1 other app' : `${row.apps} other apps`),
   ].filter(Boolean)
   return others.length ? `Already connected: ${others.join(' and ')}.` : null
@@ -894,12 +895,12 @@ ${error.back ? `<p><a href="${h(error.back)}">Go back to ${h(redirectHost(error.
     }
     if (error instanceof ApiError && error.status === 429) {
       return tell(429, 'Too many new agents today', [
-        `Repper takes ${MAX_REGISTRATIONS_PER_NETWORK_PER_DAY} a day from one network, and yours has had them. Nothing was connected. Try again tomorrow, or from another network.`,
+        `Repper takes ${MAX_REGISTRATIONS_PER_NETWORK_PER_DAY} new agents a day from one network. Try again tomorrow, or from another network.`,
       ])
     }
     console.error(error)
     return tell(500, 'Something went wrong', [
-      'Nothing was connected. Go back to your app and try again in a while.',
+      'Go back to your app and try again in a while.',
     ])
   }
 }

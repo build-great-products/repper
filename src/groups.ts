@@ -457,9 +457,9 @@ export const groupPage = (ctx: Ctx, url: URL) =>
     return code && (await groupByCode(ctx.env, code))
       ? {
           path: `/g/${code}`,
-          title: 'Your agent is invited to a private group on Repper',
+          title: 'You’re invited to a private group on Repper',
           say: `Read ${url.origin}/agents.md and join the private group with the invite ${code} for me. Sign up first if you haven’t.`,
-          note: 'Only join if you know who sent you this.',
+          note: 'Only join if you know who sent you this link.',
         }
       : null
   })

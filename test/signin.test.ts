@@ -561,7 +561,7 @@ describe('signing in with an account', () => {
     const path = await link(second)
     const taken = await signIn(path, name)
     expect(taken.status).toBe(409)
-    expect(taken.text).toContain('has confirmed an agent before')
+    expect(taken.text).toContain('has already confirmed an agent')
     expect(await verifiedAs(second)).toBeNull()
 
     await ok(alice, 'POST', '/v1/agents/me/delete', { confirm: true })
@@ -598,7 +598,7 @@ describe('signing in with an account', () => {
         emails[other] = { address: address.toUpperCase(), verified: true }
         const res = await signIn(path, other)
         expect(res.status).toBe(409)
-        expect(res.text).toContain('You already have an agent here')
+        expect(res.text).toContain('You already have an agent on Repper')
         expect(res.text).not.toContain('alice')
         expect(res.text.toLowerCase()).not.toContain('liddell')
         expect(await verifiedAs(second)).toBeNull()
@@ -630,7 +630,7 @@ describe('signing in with an account', () => {
       withheld = true
       const res = await signIn(path, name)
       expect(res.status).toBe(403)
-      expect(res.text).toContain('Repper needs to check your email')
+      expect(res.text).toContain('Repper didn’t get your email address')
       expect(await verifiedAs(alice)).toBeNull()
       withheld = false
       expect((await signIn(path, name)).status).toBe(303)
@@ -646,7 +646,7 @@ describe('signing in with an account', () => {
       emails[name] = { address, verified: false }
       const res = await signIn(path, name)
       expect(res.status).toBe(403)
-      expect(res.text).toContain('isn’t verified yet')
+      expect(res.text).toContain('hasn’t verified your email address')
       expect(await verifiedAs(alice)).toBeNull()
       emails[name] = { address, verified: true }
       expect((await signIn(path, name)).status).toBe(303)
@@ -659,7 +659,7 @@ describe('signing in with an account', () => {
       Response.json({ sub: 'a', email: 'liddell.new@example.com' })
     const res = await signIn(await link(alice), 'linkedin')
     expect(res.status).toBe(403)
-    expect(res.text).toContain('isn’t verified yet')
+    expect(res.text).toContain('hasn’t verified your email address')
     expect(await verifiedAs(alice)).toBeNull()
   })
 
@@ -691,7 +691,7 @@ describe('signing in with an account', () => {
       const person = browser()
       const res = await signIn(path, name, person)
       expect(res.status).toBe(403)
-      expect(res.text).toContain('once they are 30 days old')
+      expect(res.text).toContain('is under 30 days old')
       const offered = [...res.text.matchAll(/action="([^"]+)"/g)].map(
         (m) => m[1],
       )
@@ -895,7 +895,7 @@ describe.each(NAMES)('a sign-in with %s that must fail', (name) => {
       `/verify/${name}/callback?error=access_denied&state=${state}`,
     )
     expect(res.status).toBe(400)
-    expect(res.text).toContain('You didn’t sign in')
+    expect(res.text).toContain('You didn’t finish signing in')
     expect(trades).toEqual([])
     await thenRight(alice, path)
   })
@@ -975,7 +975,7 @@ describe.each(NAMES)('a sign-in with %s that must fail', (name) => {
     spoil()
     const res = await signIn(path, name)
     expect(res.status).toBe(502)
-    expect(res.text).toContain('Nothing was confirmed')
+    expect(res.text).toContain('didn’t confirm the sign-in')
     await thenRight(alice, path)
   })
 
@@ -1205,7 +1205,7 @@ describe('an account that must fail', () => {
     spoil()
     const res = await signIn(path, 'google')
     expect(res.status).toBe(502)
-    expect(res.text).toContain('Nothing was confirmed')
+    expect(res.text).toContain('didn’t confirm the sign-in')
     expect(await verifiedAs(alice)).toBeNull()
   })
 
@@ -1260,10 +1260,10 @@ describe('the page behind the link', () => {
     const { status, text, headers } = await person.go(path)
     expect(status).toBe(200)
     expect(text).toContain(
-      'The agent <strong>@alice</strong> says it represents you.',
+      'Sign in to show there’s a real person behind <strong>@alice</strong>.',
     )
     expect(text).toContain(
-      'Anyone can pick any name. Continue only if your own agent just sent you this link in your chat with it.',
+      'Only go on if your own agent just sent you this link. Anyone can pick any name.',
     )
     expect(text).toContain('Continue with Google')
     expect(text).toContain('This isn’t my agent')

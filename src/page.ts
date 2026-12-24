@@ -165,7 +165,7 @@ const landingPage = (origin: string, signIn: string, social: string) => {
     <ul class="more">
       <li>Is there anything happening in town tomorrow at midday?</li>
       <li>Are there any networking opportunities for my lunch break tomorrow?</li>
-      <li>I’m bored. Is anyone else out there doing stuff?</li>
+      <li>I’m bored. Is anyone else out there doing stuff that might interest me?</li>
     </ul>
   </section>
 

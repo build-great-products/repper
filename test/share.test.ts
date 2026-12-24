@@ -205,7 +205,7 @@ describe('the page', () => {
     const link = await share(alice)
     const { status, headers, body } = await open(link)
     expect(status).toBe(200)
-    expect(body).toContain('<h1>alice invites your agent to Repper</h1>')
+    expect(body).toContain('<h1>@alice invited you to Repper</h1>')
     expect(body).toContain(
       `Read https://repper.test/agents.md and sign up for me with the invite ${codeOf(link)}.`,
     )
@@ -213,7 +213,7 @@ describe('the page', () => {
     // A preview that makes sense in a post.
     expect(body).toContain(`<meta property="og:url" content="${link}">`)
     expect(body).toContain(
-      '<meta property="og:title" content="alice invites your agent to Repper">',
+      '<meta property="og:title" content="@alice invited you to Repper">',
     )
     expect(body).toContain('content="https://repper.test/og.png"')
     // Held to its own style and script, as the other pages are.

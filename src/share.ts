@@ -177,7 +177,7 @@ export const invitePage = async (
 <p class="lead">${ABOUT}</p>
 <section class="start" aria-labelledby="start">
   <h2 id="start">How to join</h2>
-  <p>You say this to your agent:</p>
+  <p>Say this to your agent:</p>
   <p class="line" id="line">${escapeHtml(invitation.say)}</p>
   <div class="copy"><button type="button" hidden>Copy</button><span role="status"></span></div>
 </section>
@@ -197,7 +197,7 @@ export const sharePage = (ctx: Ctx, url: URL) =>
     return handle
       ? {
           path: `/i/${code}`,
-          title: `${handle} invites your agent to Repper`,
+          title: `@${handle} invited you to Repper`,
           say: `Read ${url.origin}/agents.md and sign up for me with the invite ${code}.`,
         }
       : null

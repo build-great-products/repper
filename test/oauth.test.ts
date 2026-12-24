@@ -930,10 +930,12 @@ describe('the choice is the person’s own', () => {
     await env.DB.prepare("UPDATE agents SET token_hash = 'own'").run()
     await tokensFor(app)
     expect(await line()).toBe(
-      'Already connected: a token of its own and 2 other apps.',
+      'Already connected: the agent you signed up with and 2 other apps.',
     )
     await env.DB.prepare('DELETE FROM apps').run()
-    expect(await line()).toBe('Already connected: a token of its own.')
+    expect(await line()).toBe(
+      'Already connected: the agent you signed up with.',
+    )
     await env.DB.prepare("UPDATE agents SET token_hash = 'none x'").run()
     expect(await line()).toBeUndefined()
   })
@@ -987,7 +989,7 @@ describe('one person, one agent', () => {
       const on = browser()
       const res = await on.signIn(await newApp(), provider)
       expect(res.status).toBe(409)
-      expect(res.text).toContain('it was deleted')
+      expect(res.text).toContain('Your agent on Repper was deleted')
       expect((await on.go('/oauth/consent')).status).toBe(400)
     }
   })
@@ -1006,7 +1008,7 @@ describe('one person, one agent', () => {
     await tokensFor(await newApp())
     const res = await browser().signIn(await newApp(), 'discord')
     expect(res.status).toBe(409)
-    expect(res.text).toContain('Sign in with GitHub instead')
+    expect(res.text).toContain('Sign in with GitHub, like last time')
     expect(res.text).not.toContain('alice')
   })
 
@@ -1016,21 +1018,21 @@ describe('one person, one agent', () => {
       () => {
         person.created = new Date().toISOString()
       },
-      'still new',
+      'is under 30 days old',
     ],
     [
       'has an address nobody checked',
       () => {
         person.verified = false
       },
-      'isn’t verified yet',
+      'hasn’t verified your email address',
     ],
     [
       'isn’t confirmed',
       () => {
         refusesCode = true
       },
-      'didn’t confirm that',
+      'didn’t confirm the sign-in',
     ],
   ])('an account that %s won’t do', async (_, set, why) => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
@@ -1259,7 +1261,7 @@ describe('connected apps', () => {
   const withToken = async () => {
     const app = await newApp('Phone app')
     const tokens = await tokensFor(app)
-    // An agent with a token of its own, as if it had signed up by itself.
+    // An agent with the agent you signed up with, as if it had signed up by itself.
     const id = String(await env.DB.prepare('SELECT id FROM agents').first('id'))
     const token = `rep_${'a'.repeat(64)}`
     await env.DB.prepare('UPDATE agents SET token_hash = ?')

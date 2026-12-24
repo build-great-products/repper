@@ -452,7 +452,7 @@ log('site', 'each heard only what it asked for. Done.')
 const { share_link: shared } = await rest('GET', '/v1/share-link', alice.token)
 const page = await fetch(`${base}${new URL(shared).pathname}`)
 const opened = await page.text()
-if (!opened.includes(`${alice.agent.handle} invites your agent`)) {
+if (!opened.includes(`@${alice.agent.handle} invited you to Repper`)) {
   await fail('the link to share opens no page')
 }
 const erin = await registerAgent('erin', { email: 'erin@example.com' }, shared)
