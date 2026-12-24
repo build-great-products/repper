@@ -129,7 +129,8 @@ export const PROVIDERS: Record<string, Provider> = {
         // Its own marks are escaped, so these tags are X's.
         text: html.replace(/<[^>]*>/g, ' '),
         // X gives neither the account's number nor its age here. The name is
-        // weaker: whoever changes theirs counts as someone new.
+        // weaker: whoever changes theirs counts as someone new. So an agent
+        // verified on X can't vouch for others (src/verify.ts).
         account: async () => ({ id: author.toLowerCase(), createdAt: null }),
       }
     },
@@ -163,6 +164,8 @@ export const PROVIDERS: Record<string, Provider> = {
       if (
         post?.uri !== uri ||
         post.author?.did !== did ||
+        // A bot that repeats what it is told could be made to reply with it.
+        post.record?.reply ||
         typeof post.record?.text !== 'string'
       ) {
         return null
@@ -182,12 +185,16 @@ export const PROVIDERS: Record<string, Provider> = {
           }
           const host =
             entries.at(-1)?.operation?.services?.atproto_pds?.endpoint
-          // Anyone can make any number of accounts on a server of their own.
-          if (
-            !/^https:\/\/(?:bsky\.social|[a-z\d.-]+\.host\.bsky\.network)$/.test(
-              String(host),
-            )
-          ) {
+          // Anyone can make any number of accounts on a server of their own,
+          // and write what they like in the register, so the server is asked.
+          const status = /^https:\/\/[a-z\d.-]+\.host\.bsky\.network$/.test(
+            String(host),
+          )
+            ? await askJson(
+                `${host}/xrpc/com.atproto.sync.getRepoStatus?did=${did}`,
+              )
+            : null
+          if (status?.did !== did || status.active !== true) {
             throw new ApiError(
               403,
               'account_refused',

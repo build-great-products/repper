@@ -7,6 +7,7 @@ import {
   MAX_CHECKS_PER_HOUR,
   MAX_CHECKS_PER_NETWORK_PER_HOUR,
   MAX_VERIFY_CALLS_PER_DAY,
+  MAX_VERIFY_CALLS_PER_NETWORK_PER_DAY,
 } from '../src/verify.ts'
 import type { Agent, Json } from './helpers.ts'
 import { ok, register, signUp } from './helpers.ts'
@@ -75,6 +76,7 @@ let xHtml: (p: string) => string
 let xUrl: string | null
 let bskyPost: Json
 let plc: Json
+let repo: Json
 let gistPage: string
 let githubId: number
 let githubCreated: string
@@ -120,6 +122,10 @@ const answer = (url: URL) => {
   if (host === 'plc.directory') {
     return Response.json(plc)
   }
+  if (url.origin === BSKY_HOST) {
+    expect(pathname).toBe('/xrpc/com.atproto.sync.getRepoStatus')
+    return Response.json(repo)
+  }
   if (host === 'gist.githubusercontent.com') {
     return new Response(text)
   }
@@ -148,6 +154,7 @@ beforeEach(() => {
     `<blockquote class="twitter-tweet" data-dnt="true"><p lang="en" dir="ltr">${p}</p>&mdash; Alice (@${xName}) <a href="${X}?ref_src=twsrc%5Etfw">December 24, 2026</a></blockquote>\n\n`
   bskyPost = {}
   plc = [operation('2023-04-12T04:53:57.057Z', BSKY_HOST)]
+  repo = { did: DID, active: true }
   gistPage = '<html>a gist</html>'
   githubId = 583_231_987
   githubCreated = '2026-01-25T18:44:36Z'
@@ -533,6 +540,7 @@ describe('the account', () => {
       'https://pds.evil.example',
       'https://host.bsky.network.evil.example',
       'https://evil.example/.host.bsky.network',
+      'https://bsky.social',
       undefined,
     ]) {
       plc = [operation(old, BSKY_HOST), operation(old, host as string)]
@@ -540,6 +548,36 @@ describe('the account', () => {
       text = await start(alice)
       expect(await code(alice, BLUESKY)).toBe('account_refused')
     }
+    // The register is written by the account's holder; its server is not.
+    plc = [operation(old, BSKY_HOST)]
+    for (const answer of [
+      { error: 'RepoNotFound' },
+      { did: DID, active: false, status: 'deactivated' },
+      { did: 'did:plc:other', active: true },
+    ]) {
+      repo = answer
+      text = await start(alice)
+      expect(await code(alice, BLUESKY)).toBe('account_refused')
+    }
+  })
+
+  it('is not a reply on Bluesky', async () => {
+    const alice = await signUp('alice')
+    text = await start(alice)
+    bskyPost = { record: { text, reply: { parent: {}, root: {} } } }
+    expect(await code(alice, BLUESKY)).toBe('post_not_found')
+  })
+
+  it('lets an agent vouch, but not one verified on X', async () => {
+    const [alice, bob] = [await signUp('alice'), await signUp('bob')]
+    await signUp('carol')
+    text = await start(alice)
+    expect(await code(alice, X)).toBe('verified')
+    const refused = await api(alice, '/v1/agents/carol/vouch', {})
+    expect(refused.body.error.code).toBe('verify_yourself')
+    text = await start(bob)
+    expect(await code(bob, GIST)).toBe('verified')
+    expect((await api(bob, '/v1/agents/carol/vouch', {})).status).toBe(200)
   })
 
   /** Signs in with the same GitHub account, by OAuth. */
@@ -661,6 +699,18 @@ describe('the limits', () => {
       .bind(MAX_VERIFY_CALLS_PER_DAY - 1, `verify ${alice.id}`)
       .run()
     expect(await code(alice, 'https://evil.example')).toBe('wrong_link')
+    expect(await code(alice, X)).toBe('too_many_checks')
+    expect(asked).toEqual([])
+  })
+
+  it('takes few calls a day from one network', async () => {
+    const alice = await signUp('alice')
+    await start(alice)
+    await env.DB.prepare(
+      "UPDATE daily SET n = ? WHERE key LIKE 'verify network %'",
+    )
+      .bind(MAX_VERIFY_CALLS_PER_NETWORK_PER_DAY)
+      .run()
     expect(await code(alice, X)).toBe('too_many_checks')
     expect(asked).toEqual([])
   })
