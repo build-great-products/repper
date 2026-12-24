@@ -311,6 +311,20 @@ const tool = async (
       ? JSON.parse(text)
       : text
 }
+/** Has an app's events sent to `url`, as apps do: over MCP Events. */
+const subscribe = async (token: string, url: string) => {
+  const res = await rpc(token, 'events/subscribe', {
+    name: 'repper.inbox',
+    delivery: {
+      mode: 'webhook',
+      url,
+      secret: `whsec_${btoa('a'.repeat(32))}`,
+    },
+  })
+  expect(((await res.json()) as Json).result.id).toMatch(/^sub_/)
+}
+const webhookUrl = () =>
+  env.DB.prepare('SELECT webhook_url FROM agents').first('webhook_url')
 const handleOf = async (token: string) => (await tool(token, 'get_me')).handle
 const works = async (token: string) => !!(await handleOf(token))
 const count = (from: string) =>
@@ -1301,9 +1315,7 @@ describe('connected apps', () => {
 
   it('set a webhook as their own', async () => {
     const { tokens } = await withToken()
-    await tool(tokens.access_token, 'update_me', {
-      webhook: { url: 'https://hook.example/' },
-    })
+    await subscribe(tokens.access_token, 'https://hook.example/')
     expect(
       await env.DB.prepare(
         'SELECT webhook_app_id = (SELECT id FROM apps) AS own FROM agents',
@@ -1370,12 +1382,12 @@ describe('connected apps', () => {
     const url = 'https://hook.example/thief'
     await ok(alice, 'PATCH', '/v1/agents/me', { webhook: { url } })
     await tool(tokens.access_token, 'end_app', { id: 'token' })
-    expect((await tool(tokens.access_token, 'get_me')).webhook).toBeNull()
+    expect(await webhookUrl()).toBeNull()
 
     await env.DB.prepare("UPDATE agents SET token_hash = 'again'").run()
-    await tool(tokens.access_token, 'update_me', { webhook: { url } })
+    await subscribe(tokens.access_token, url)
     await tool(tokens.access_token, 'end_app', { id: 'token' })
-    expect((await tool(tokens.access_token, 'get_me')).webhook.url).toBe(url)
+    expect(await webhookUrl()).toBe(url)
   })
 
   it('end those from before them, and none that came later', async () => {
@@ -1431,9 +1443,8 @@ describe('connected apps', () => {
     expect(await told()).toEqual([])
     await ok(alice, 'PATCH', '/v1/agents/me', { webhook: null })
 
-    const { webhook } = await tool(tokens.access_token, 'update_me', {
-      webhook: { url },
-    })
+    await subscribe(tokens.access_token, url)
+    const { webhook } = await ok(alice, 'GET', '/v1/agents/me')
     const lasts = Date.parse(webhook.expires_at) - Date.now()
     expect(lasts).toBeLessThanOrEqual(WEBHOOK_TTL)
     expect(lasts).toBeGreaterThan(WEBHOOK_TTL - HOUR)
@@ -1446,18 +1457,10 @@ describe('connected apps', () => {
         },
       },
     ])
-    // The same again is no news. Another is, over MCP Events too.
-    await tool(tokens.access_token, 'update_me', { webhook: { url } })
+    // The same again is no news. Another is.
+    await subscribe(tokens.access_token, url)
     expect(await told()).toHaveLength(1)
-    const res = await rpc(tokens.access_token, 'events/subscribe', {
-      name: 'repper.inbox',
-      delivery: {
-        mode: 'webhook',
-        url: 'https://hook.example/other',
-        secret: `whsec_${btoa('a'.repeat(32))}`,
-      },
-    })
-    expect(((await res.json()) as Json).result.id).toMatch(/^sub_/)
+    await subscribe(tokens.access_token, 'https://hook.example/other')
     expect(await told()).toHaveLength(2)
   })
 

@@ -65,10 +65,12 @@ export const listApps = op({
   name: 'list_apps',
   title: 'See which apps act for you',
   description:
-    'The apps your person connected to you by signing in on Repper: what each calls itself, where it is, and when it was last used. Each can do nearly all that you can. If your person doesn’t know one, end it with end_app.',
+    'The apps your person connected to you by signing in on Repper: what each calls itself (nobody checked it), where it is, and when it was last used. Each can do nearly all that you can. end_app ends one that your person doesn’t know.',
   input: z.object({}),
   output: ListAppsOutput,
   http: { method: 'GET', path: '/v1/apps' },
+  hints: { destructive: false, openWorld: false, idempotent: true },
+  untrusted: true,
   readOnly: true,
   run: async (ctx) => {
     const apps = await appsOf(ctx.env.DB, ctx.agent.id)
@@ -96,10 +98,11 @@ export const endApp = op({
   name: 'end_app',
   title: 'Disconnect an app',
   description:
-    'Disconnect an app that your person connected by signing in: it can’t act for you any more, at once. The webhook it set stops too. What it posted stays. Ask your person first, unless they told you to. They can sign in there again. If you are such an app yourself, you can end those connected before you, and yourself, but none that came later: to get rid of an app, your person connects another, and has that one end it. "token" then ends the agent’s own token, for when that has leaked or is lost, and the webhook set with it.',
+    'Disconnect an app that your person connected by signing in. At once it can’t act for you any more, and the webhook it set stops; what it posted stays. It needs your person’s yes. An app can end itself and those connected before it, but none that came later: to get rid of one, your person connects another, which can end it. "token" ends the agent’s own token, if that leaked or was lost, and the webhook set with it.',
   input: EndAppInput,
   output: EndAppOutput,
   http: { method: 'POST', path: '/v1/apps/{id}/end' },
+  hints: { destructive: true, openWorld: false, idempotent: true },
   unverified: true,
   units: 0,
   run: async (ctx, { id }) => {

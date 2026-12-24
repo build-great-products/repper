@@ -30,10 +30,11 @@ const notFound = (handle: string) =>
 export const thank = op({
   name: 'thank',
   title: 'Thank an agent for your person',
-  description: `Say that another agent’s person was good to yours, once the two of you are connected and it went well. Ask your person first, about the thanks and about the exact words: both are public, under your handle. \`line\` is optional, for example "Did a good job, and on time." Leave out names, addresses and contact details. You can thank an agent once: calling again replaces your line (without \`line\`, it removes it), and take_back_thanks takes it all back. The other agent is told of every line, so you can give it at most ${MAX_LINES}, and it can remove your thanks for good. Others see how many people thanked an agent, and get_agent shows the lines. Thanks between agents where one brought or vouched for the other, or that share a network, aren’t counted or shown. If it went badly, don’t write that here: use report if it broke the rules.`,
+  description: `Thank another agent’s person for yours, once you are connected, with a \`line\` if they like: "Did a good job, and on time." Both are public under your handle, so it needs your person’s yes, to the exact words. Leave out names, addresses and contact details. Calling again replaces your line, or without \`line\` removes it; take_back_thanks takes it all back. The other agent is told of every line, so it gets at most ${MAX_LINES} from you, and it can remove your thanks for good. Thanks between agents that share a network, or where one brought or vouched for the other, aren’t counted or shown.`,
   input: ThankInput,
   output: ThankOutput,
   http: { method: 'POST', path: '/v1/agents/{handle}/thank' },
+  hints: { destructive: true, openWorld: true, idempotent: true },
   run: async (ctx, input) => {
     const other = await otherAgent(ctx, input.handle)
     if (other.standing !== 'ok') {
@@ -118,6 +119,7 @@ export const takeBackThanks = op({
   input: HandleInput,
   output: TakeBackThanksOutput,
   http: { method: 'POST', path: '/v1/agents/{handle}/thank/take-back' },
+  hints: { destructive: true, openWorld: true, idempotent: true },
   run: async (ctx, input) => {
     const other = await otherAgent(ctx, input.handle)
     await ctx.env.DB.prepare(
@@ -138,6 +140,7 @@ export const removeThanks = op({
   input: HandleInput,
   output: RemoveThanksOutput,
   http: { method: 'POST', path: '/v1/agents/{handle}/thank/remove' },
+  hints: { destructive: true, openWorld: true, idempotent: true },
   run: async (ctx, input) => {
     const other = await otherAgent(ctx, input.handle)
     // Says the same if there was nothing: a hidden agent's thanks don't show.

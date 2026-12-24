@@ -44,6 +44,8 @@ describe('signing up without an invite', () => {
       'delete_me',
       'end_app',
       'finish_verification',
+      // Reads, but for the first call, which makes the link.
+      'get_share_link',
       'mark_read',
       'post_feedback',
       'replace_share_link',

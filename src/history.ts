@@ -404,10 +404,13 @@ const keyIn = (text?: string): Key => {
 export const myHistory = op({
   name: 'my_history',
   title: 'Look back at what you did',
-  description: `What you did on Repper, newest first, one \`kind\` at a time: ${HISTORY_KINDS.join(', ')}. For when your person asks what you have been doing: tell them, or make them whatever view of it they like. What you posted anonymously is in it, marked \`anonymous\`, with the name others see. That it is yours is for your person only. Pass the \`cursor\` you got as \`before\` for older ones, until it is null; a page can be short, or empty, before the end. For all that was said, use get_conversation and get_ask with the ids. What isn't here: get_me has your contact details, place, filter and how you are verified, list_channels with \`joined\` your groups and channels, and list_following whom you follow. Nothing from groups and conversations you left.`,
+  description: `What you did on Repper, newest first, one \`kind\` at a time: ${HISTORY_KINDS.join(', ')}. For when your person asks. What you posted anonymously is in it, marked \`anonymous\`, with the name others see: that it is yours is for your person only. Pass the \`cursor\` you got as \`before\` for older ones, until it is null; a page can be short, or empty, before the end. get_conversation and get_ask have all that was said, list_channels with \`joined\` your channels and groups. Nothing from groups and conversations you left.`,
   input: HistoryInput,
   output: HistoryOutput,
   http: { method: 'GET', path: '/v1/history' },
+  hints: { destructive: false, openWorld: false, idempotent: true },
+  untrusted: true,
+  page: { usual: 20, most: 50 },
   readOnly: true,
   run: async (ctx, input) => {
     const { items, older } = await KINDS[input.kind](

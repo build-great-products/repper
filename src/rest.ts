@@ -2,7 +2,7 @@ import { z } from 'zod'
 import { readCapped } from './body.ts'
 import { ApiError } from './errors.ts'
 import type { Ctx } from './notify.ts'
-import { DAILY, POLLING, UNTRUSTED } from './op.ts'
+import { DAILY, describe, POLLING, UNTRUSTED } from './op.ts'
 import type { Op } from './ops.ts'
 import { admit, ops, runAdmitted } from './ops.ts'
 import { ErrorOutput } from './responses.ts'
@@ -149,7 +149,7 @@ export const openApi = (origin: string) => {
     operations[o.http.method.toLowerCase()] = {
       operationId: o.name,
       summary: o.title,
-      description: o.description,
+      description: `${describe(o, {})}${o.polled ? ` ${POLLING}` : ''}`,
       ...(o.public ? { security: [] } : {}),
       ...(parameters.length ? { parameters } : {}),
       ...(body ? { requestBody: body } : {}),

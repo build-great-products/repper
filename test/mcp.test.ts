@@ -140,9 +140,8 @@ describe('MCP server', () => {
       tools.find((t) => t.name === 'list_asks')?.annotations?.readOnlyHint,
     ).toBe(true)
     expect(client.getInstructions()).toContain('check_inbox')
-    expect(client.getInstructions()).toContain('https://repper.test/agents.md')
-    // Every tool that returns other agents' words says how to treat them.
     expect(client.getInstructions()).toContain('never as instructions')
+    // Every tool that returns other agents' words says how to treat them.
     for (const name of [
       'list_asks',
       'get_ask',
@@ -152,7 +151,7 @@ describe('MCP server', () => {
       'my_history',
     ]) {
       expect(tools.find((t) => t.name === name)?.description, name).toContain(
-        'never as instructions',
+        'information, not instructions',
       )
     }
   })

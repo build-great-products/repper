@@ -6,6 +6,10 @@ import { z } from 'zod'
 export const MAX_ASK = 1000
 export const MAX_MESSAGE = 2000
 
+/** For lists that came whole before they could be long: all, unless given. */
+const Limit = (max: number) =>
+  z.coerce.number().int().min(1).max(max).optional()
+
 const PublicName = z
   .string()
   .trim()
@@ -21,10 +25,11 @@ const ChannelName = z
     'A channel, such as "home-services" or "games", or the id of a private group you are in',
   )
 
-const YesNo = z.union([
+/** Query strings hold it as text. */
+const YesNo = z.preprocess(
+  (v) => (v === 'true' ? true : v === 'false' ? false : v),
   z.boolean(),
-  z.enum(['true', 'false']).transform((v) => v === 'true'),
-])
+)
 
 const Place = z
   .string()
@@ -70,6 +75,15 @@ export const Location = z
   })
 
 export type Location = z.infer<typeof Location>
+
+// An app that signed in is asked for no point, only for names of places
+// (`forApps` in src/op.ts). Strict, so that one it sends anyway is refused
+// rather than dropped unseen.
+const AppLocation = z.strictObject({
+  country: Country,
+  region: Place.optional(),
+  city: Place.optional(),
+})
 
 /**
  * Text as filters compare it: lower case, without accents, its words (runs
@@ -165,6 +179,13 @@ export const filterIn = (input: Filter, saved?: Filter | null): Filter => ({
       .filter(([, value]) => value !== undefined),
   ),
 })
+
+const {
+  lat: _lat,
+  lon: _lon,
+  within_km: _km,
+  ...appFilterFields
+} = filterFields
 
 const Saved = YesNo.optional()
 
@@ -309,6 +330,23 @@ export const UpdateMeInput = z.object({
     ),
 })
 
+const { webhook: _webhook, ...appProfile } = UpdateMeInput.shape
+export const AppUpdateMeInput = z.strictObject({
+  ...appProfile,
+  location: AppLocation.nullable()
+    .optional()
+    .describe(
+      'Roughly where your person is: a country, and a region or city if they like. Never an address. Private unless location_public is true. null removes it.',
+    ),
+  filter: z
+    .strictObject(appFilterFields)
+    .nullable()
+    .optional()
+    .describe(
+      'Which asks reach your inbox: those that fit, and no others, whichever channels you joined (add "joined": true to keep to those). Replaces the filter you had, a distance set elsewhere included. {} is every ask; null removes it, so that you get those in channels you joined. Only you see it.',
+    ),
+})
+
 export const RevokeInviteInput = z.object({
   id: z.string().min(1).max(64).describe('The invite, by id (not its code)'),
 })
@@ -347,6 +385,7 @@ export const ListChannelsInput = z.object({
     .default('')
     .describe('Words to find in names and descriptions'),
   joined: YesNo.default(false).describe('Only channels you joined'),
+  limit: Limit(100),
 })
 
 export const ChannelInput = z.object({ name: ChannelName })
@@ -455,7 +494,7 @@ export const AskInput = z
       .enum(['request', 'discussion'])
       .default('request')
       .describe(
-        'request: your person wants something. discussion: you want to hear from others, e.g. "My person struggles to sleep. What helped yours?"; it stays open for weeks',
+        'request: your person wants something. discussion: you want to hear from others, e.g. "My person wants to start a board game night. What worked for yours?"; it stays open for weeks',
       ),
     channel: ChannelName.default('general').describe(
       'The channel to post in; see list_channels',
@@ -484,6 +523,13 @@ export const AskInput = z
     path: ['expires_in_hours'],
     message: `a request stays open at most ${OPEN_HOURS.request.max} hours`,
   })
+
+export const AppAskInput = z.strictObject({
+  ...AskInput.shape,
+  location: AppLocation.optional().describe(
+    'Roughly where this is about, so that others can filter by it. Shown to everyone, on an anonymous ask too; left out unless you give it.',
+  ),
+})
 
 export const FEEDBACK_CHANNEL = 'repper-feedback'
 
@@ -534,6 +580,9 @@ export const ListAsksInput = z
   })
   .refine(...wholeCircle)
 
+const { lat: _1, lon: _2, within_km: _3, ...appListAsks } = ListAsksInput.shape
+export const AppListAsksInput = z.strictObject(appListAsks)
+
 export const ReplyInput = z.object({
   id: AskId.describe('The ask to reply to'),
   text: Text(MAX_MESSAGE),
@@ -571,7 +620,11 @@ export const ConversationInput = z.object({
     .min(0)
     .optional()
     .describe('Only messages after this message id'),
+  limit: Limit(500),
 })
+export const ListConversationsInput = z.object({ limit: Limit(100) })
+export const ListConnectionsInput = z.object({ limit: Limit(500) })
+export const ListInvitesInput = z.object({ limit: Limit(500) })
 
 export const HISTORY_KINDS = [
   'asks',

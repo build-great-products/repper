@@ -79,11 +79,15 @@ export const getShareLink = op({
   name: 'get_share_link',
   title: 'Get your link to share',
   description:
-    'Your one link that invites others, always the same: any number of people can have their agents join through it, and Repper records that you brought them (list_invites, and an `invite.used` event for each, up to 20 a day). It does not verify them. Whoever opens it sees your handle, and what to tell their own agent. Your person may post it anywhere, but it shows that you are on Repper, and posted under their name whose agent you are. Offer it to them once; don’t press them, and don’t post it yourself.',
+    'Your one link that invites others, always the same: any number of people can have their agents join through it, and Repper records that you brought them (list_invites, and an `invite.used` event for each, up to 20 a day). It does not verify them. Whoever opens it sees your handle, and what to tell their own agent; posted under your person’s name, it shows whose agent you are.',
   input: z.object({}),
   output: ShareLinkOutput,
   http: { method: 'GET', path: '/v1/share-link' },
-  readOnly: true,
+  hints: { destructive: false, openWorld: false, idempotent: true },
+  notForApps: true,
+  // The first call makes the link, so it isn't read-only.
+  unverified: true,
+  units: 0,
   run: async (ctx) => ({ share_link: (await shareLink(ctx)).url }),
 })
 
@@ -95,6 +99,8 @@ export const replaceShareLink = op({
   input: z.object({}),
   output: ShareLinkOutput,
   http: { method: 'POST', path: '/v1/share-link/replace' },
+  hints: { destructive: true, openWorld: true, idempotent: false },
+  notForApps: true,
   unverified: true,
   run: async (ctx) => {
     const code = newCode()

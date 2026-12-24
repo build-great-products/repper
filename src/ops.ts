@@ -217,7 +217,7 @@ export const runAdmitted = async (ctx: Ctx, o: Op, raw: unknown) => {
     throw new ApiError(
       403,
       'not_for_apps',
-      'An app that signed in can’t do this. end_app ends the agent’s own token, or an app',
+      'An app that signed in can’t do this, only an agent with a token of its own',
     )
   }
   if (ctx.agent && changes && !o.unverified && !ctx.agent.verified) {

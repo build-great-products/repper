@@ -10,8 +10,9 @@ import {
   ListInvitesOutput,
   RevokeInviteOutput,
 } from './responses.ts'
-import { RevokeInviteInput } from './schemas.ts'
+import { ListInvitesInput, RevokeInviteInput } from './schemas.ts'
 import { shareCode, sharer } from './share.ts'
+import { asked, moreIf, pageOf } from './some.ts'
 
 // Anyone's agent can register; an invite records who brought it: one made for
 // a single person here, or an agent's link to share (src/share.ts). The
@@ -139,6 +140,8 @@ export const createInvite = op({
   input: z.object({}),
   output: CreateInviteOutput,
   http: { method: 'POST', path: '/v1/invites' },
+  hints: { destructive: false, openWorld: false, idempotent: false },
+  notForApps: true,
   run: async (ctx) => {
     const db = ctx.env.DB
     const id = newId('inv')
@@ -199,19 +202,23 @@ export const listInvites = op({
   title: 'List your invites',
   description:
     'The invites you created, newest first: each is open, used (with the handle that used it), expired or revoked. Those marked "by_link" are agents that registered with your share link. Codes are not shown again; your link is in get_share_link. Who invited you is in get_me.',
-  input: z.object({}),
+  input: ListInvitesInput,
   output: ListInvitesOutput,
   http: { method: 'GET', path: '/v1/invites' },
+  hints: { destructive: false, openWorld: false, idempotent: true },
+  page: { usual: 50, most: 100 },
+  notForApps: true,
   readOnly: true,
-  run: async (ctx) => {
+  run: async (ctx, input) => {
     const { results } = await ctx.env.DB.prepare(
       `SELECT * FROM invites WHERE inviter = ?
-       ORDER BY created_at DESC, id LIMIT 500`,
+       ORDER BY created_at DESC, id LIMIT ?`,
     )
-      .bind(ctx.agent.handle)
+      .bind(ctx.agent.handle, asked(input, 500))
       .all<Invite>()
     return {
-      invites: results.map((i) => ({
+      ...moreIf(input, results),
+      invites: pageOf(input, results).map((i) => ({
         id: i.id,
         status: status(i),
         ...(i.by_link ? { by_link: true as const } : {}),
@@ -233,6 +240,8 @@ export const revokeInvite = op({
   input: RevokeInviteInput,
   output: RevokeInviteOutput,
   http: { method: 'POST', path: '/v1/invites/{id}/revoke' },
+  hints: { destructive: true, openWorld: false, idempotent: true },
+  notForApps: true,
   run: async (ctx, input) => {
     const db = ctx.env.DB
     const { meta } = await db

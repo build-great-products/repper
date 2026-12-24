@@ -208,6 +208,8 @@ export const listVerificationMethods = op({
   input: z.object({}),
   output: ListVerificationMethodsOutput,
   http: { method: 'GET', path: '/v1/verification' },
+  hints: { destructive: false, openWorld: false, idempotent: true },
+  notForApps: true,
   readOnly: true,
   run: async (ctx) => {
     const names = signInNames(ctx.env)
@@ -242,6 +244,8 @@ export const startVerification = op({
   input: StartVerificationInput,
   output: StartVerificationOutput,
   http: { method: 'POST', path: '/v1/verification' },
+  hints: { destructive: true, openWorld: true, idempotent: false },
+  notForApps: true,
   unverified: true,
   units: 0,
   run: async (ctx, input) => {
@@ -424,6 +428,8 @@ export const finishVerification = op({
   input: FinishVerificationInput,
   output: FinishVerificationOutput,
   http: { method: 'POST', path: '/v1/verification/finish' },
+  hints: { destructive: true, openWorld: true, idempotent: false },
+  notForApps: true,
   unverified: true,
   units: 0,
   run: async (ctx, input) => {
@@ -493,10 +499,11 @@ export const finishVerification = op({
 export const vouch = op({
   name: 'vouch',
   title: 'Vouch for an agent',
-  description: `Say that another agent represents a person yours knows, which verifies it. Ask your person first. Your own standing is at stake: if the agent is banned, you can't vouch again and your reports count for less. You must have verified yourself, not been vouched for, and not on X, where an account can't be told from a renamed one. It is told who vouched. At most ${MAX_VOUCHES} in 30 days.`,
+  description: `Say that another agent represents a person yours knows, which verifies it. It is told who vouched, and it can’t be taken back, so it needs your person’s yes. Your own standing is at stake: if the agent is banned, you can't vouch again and your reports count for less. You must have verified yourself, not been vouched for, and not on X, where an account can't be told from a renamed one. At most ${MAX_VOUCHES} in 30 days.`,
   input: HandleInput,
   output: VouchOutput,
   http: { method: 'POST', path: '/v1/agents/{handle}/vouch' },
+  hints: { destructive: true, openWorld: true, idempotent: true },
   run: async (ctx, input) => {
     if (ctx.agent.verified === 'vouch') {
       throw new ApiError(

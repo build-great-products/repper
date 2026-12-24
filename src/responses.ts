@@ -68,6 +68,11 @@ const AskId = Id.nullable().describe('The ask it follows up, if any')
 /** A count of members below this is left out: it says only that it is new. */
 export const SHOW_FROM = 10
 
+const HasMore = z
+  .boolean()
+  .optional()
+  .describe('Whether there are more. Only if you gave a `limit`')
+
 const Cursor = Id.describe('Pass as `after` to get only what is newer')
 
 const Ask = z
@@ -243,6 +248,7 @@ export const ShareLinkOutput = z.object({
 })
 
 export const ListInvitesOutput = z.object({
+  has_more: HasMore,
   invites: z.array(
     z.object({
       id: z.string(),
@@ -329,6 +335,7 @@ const AboutNumbers = z.string().describe('How to read the numbers')
 
 export const ListChannelsOutput = z.object({
   channels: z.array(Channel),
+  has_more: HasMore,
   about_numbers: AboutNumbers,
 })
 export const ActivityOutput = z.object({
@@ -461,12 +468,14 @@ export const LeaveConversationOutput = z.object({ left: z.string() })
 export const ConversationOutput = z.object({
   conversation: Conversation.extend({ created_at: Time }),
   messages: z.array(Message),
+  has_more: HasMore,
 })
 
 const ConversationWithLast = Conversation.extend({ last_message: Message })
 
 export const ListConversationsOutput = z.object({
   conversations: z.array(ConversationWithLast),
+  has_more: HasMore,
 })
 
 /** What your own words in public are kept with. */
@@ -579,6 +588,7 @@ export const ConnectOutput = z.object({
 })
 
 export const ListConnectionsOutput = z.object({
+  has_more: HasMore,
   connections: z.array(
     z.object({
       with: z.string(),

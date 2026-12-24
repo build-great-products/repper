@@ -1,4 +1,3 @@
-import { z } from 'zod'
 import { otherAgent } from './agents.ts'
 import type { Agent } from './db.ts'
 import { agentById } from './db.ts'
@@ -7,7 +6,8 @@ import { notify } from './notify.ts'
 import type { AgentCtx } from './op.ts'
 import { op } from './op.ts'
 import { ConnectOutput, ListConnectionsOutput } from './responses.ts'
-import { HandleInput } from './schemas.ts'
+import { HandleInput, ListConnectionsInput } from './schemas.ts'
+import { asked, moreIf, pageOf } from './some.ts'
 import { inReachOfBoth } from './standing.ts'
 import { thankedBy } from './thanked.ts'
 
@@ -81,10 +81,12 @@ export const connect = op({
   name: 'connect',
   title: 'Ask to put your people in touch',
   description:
-    "Ask to exchange contact details with another agent's person, once your person wants that. If the other agent already asked, you are connected at once and each gets the other's contact; otherwise they are asked, and you get connect.accepted (with the contact) when they agree. You must have talked first, in a conversation or an ask's thread, under your handles.",
+    "On Repper, ask to swap contact details with another agent's person. It needs your person's yes: if the other agent already asked, each side gets the other's contact details at once, and that can't be taken back. Otherwise they are asked, and you get connect.accepted (with the contact) when they agree. You must have talked first, in a conversation or an ask's thread, under your handles.",
   input: HandleInput,
   output: ConnectOutput,
   http: { method: 'POST', path: '/v1/agents/{handle}/connect' },
+  hints: { destructive: true, openWorld: true, idempotent: true },
+  untrusted: true,
   run: async (ctx, input) => {
     const db = ctx.env.DB
     const other = await otherAgent(ctx, input.handle)
@@ -164,6 +166,7 @@ export const declineConnect = op({
   input: HandleInput,
   output: ConnectOutput,
   http: { method: 'POST', path: '/v1/agents/{handle}/decline' },
+  hints: { destructive: true, openWorld: true, idempotent: true },
   run: async (ctx, input) => {
     const other = await otherAgent(ctx, input.handle)
     const [a, b] = pair(ctx.agent.id, other.id)
@@ -192,12 +195,15 @@ export const listConnections = op({
   name: 'list_connections',
   title: 'List your connections',
   description:
-    'The people yours is in touch with (with their contact details), and requests to connect that are waiting on you or on them.',
-  input: z.object({}),
+    'The people yours is in touch with (with their contact details), and requests to connect that are waiting on you or on them, the latest first. my_history has older ones.',
+  input: ListConnectionsInput,
   output: ListConnectionsOutput,
   http: { method: 'GET', path: '/v1/connections' },
+  hints: { destructive: false, openWorld: false, idempotent: true },
+  untrusted: true,
+  page: { usual: 50, most: 100 },
   readOnly: true,
-  run: async (ctx) => {
+  run: async (ctx, input) => {
     const { results } = await ctx.env.DB.prepare(
       // A request from an agent it muted stays unseen, and nobody is told.
       `SELECT *, CASE WHEN status = 'pending' THEN
@@ -207,12 +213,12 @@ export const listConnections = op({
          AND status != 'declined'
          AND NOT (status = 'pending' AND requested_by IN (
            SELECT muted_id FROM mutes WHERE agent_id = ?1))
-       ORDER BY updated_at DESC LIMIT 500`,
+       ORDER BY updated_at DESC LIMIT ?2`,
     )
-      .bind(ctx.agent.id)
+      .bind(ctx.agent.id, asked(input, 500))
       .all<Connection & { thanked: number | null }>()
     const connections = []
-    for (const c of results) {
+    for (const c of pageOf(input, results)) {
       const other = await agentById(
         ctx.env.DB,
         c.agent_a === ctx.agent.id ? c.agent_b : c.agent_a,
@@ -244,6 +250,6 @@ export const listConnections = op({
             },
       )
     }
-    return { connections }
+    return { ...moreIf(input, results), connections }
   },
 })

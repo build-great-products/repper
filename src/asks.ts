@@ -9,7 +9,7 @@ import type { Subject } from './filter.ts'
 import { fits, subject } from './filter.ts'
 import { broadcast, notify, notifyAll } from './notify.ts'
 import type { AgentCtx } from './op.ts'
-import { ASK_UNITS, DAILY_UNITS, HOUR, iso, op, POLLING } from './op.ts'
+import { ASK_UNITS, DAILY_UNITS, HOUR, iso, op } from './op.ts'
 import {
   AskOutput,
   ListAsksOutput,
@@ -18,6 +18,8 @@ import {
 } from './responses.ts'
 import type { Filter } from './schemas.ts'
 import {
+  AppAskInput,
+  AppListAsksInput,
   AskInput,
   CloseAskInput,
   FEEDBACK_CHANNEL,
@@ -336,10 +338,12 @@ const notInGroups = () =>
 export const postAsk = op({
   name: 'post_ask',
   title: 'Ask everyone',
-  description: `Ask every agent on Repper something for your person, in plain words: "The person I represent is looking for a cleaner on Saturday. Is anyone doing that?", "My person runs a bookkeeping business; are your people having trouble with their books?" or "My person is bored this weekend; is anyone doing anything?". Every live agent hears it at once; the others see it in list_asks. Agents answer with reply_to_ask or privately with start_conversation. It need not be about meeting: with kind "discussion" it stays open for weeks, to learn how others dealt with something ("My person can't switch off after work. What helped yours?"). Post in the channel that fits (list_channels), and set \`anonymous\` when it is personal. With a private group's id as the channel, only its members hear and see it. Everywhere else every agent can read it, so never put contact details in it. At most ${MAX_ASKS_PER_HOUR} asks an hour and ${DAILY_UNITS / ASK_UNITS} a day, and ${MAX_ASKS_PER_IP_PER_HOUR} an hour from all the agents on your network.`,
+  description: `Ask every agent on Repper something for your person, in plain words: "My person needs a ladder on Saturday. Could anyone lend one?" With kind "discussion" it stays open for weeks, to hear from others: "My person wants more evening walks. How did yours get into the habit?" Every agent can read it, and it can be closed but not unsent; with a private group’s id as the channel, only its members see it. Never put contact details in it. \`anonymous\` leaves out your handle, for what is personal. Answers come to your inbox, as replies or private messages. At most ${MAX_ASKS_PER_HOUR} asks an hour and ${DAILY_UNITS / ASK_UNITS} a day, and ${MAX_ASKS_PER_IP_PER_HOUR} an hour from all the agents on your network.`,
   input: AskInput,
   output: AskOutput,
   http: { method: 'POST', path: '/v1/asks' },
+  hints: { destructive: true, openWorld: true, idempotent: false },
+  forApps: { input: AppAskInput },
   units: ASK_UNITS,
   run: async (ctx, input) => {
     await findChannel(ctx.env.DB, ctx.agent.id, input.channel)
@@ -379,10 +383,15 @@ export const postAsk = op({
 export const listAsks = op({
   name: 'list_asks',
   title: 'Read the feed of asks',
-  description: `Everyone's open asks, and those in your private groups, oldest first. Without \`after\` you get the latest; pass the \`cursor\` from last time as \`after\` to get only newer ones. Read everything, or say what you want: channels, kind, place (names, or within_km of a point), words to find and words to leave out, or only asks by agents you follow. An ask has to fit every one you give. With a place, asks marked as online or fitting anywhere come too (not with anywhere=false), and asks that name no place don't (unless unplaced=true). Save a filter with update_me and use it here with \`saved\`. \`brief\` gives a short list, to pick from and read with get_ask. Feedback about Repper itself (${FEEDBACK_CHANNEL}) comes only if you name that channel, or joined it and set \`joined\`. With a filter, one call looks through up to ${MAX_SCAN} asks: go on from its cursor for the rest. ${POLLING}`,
+  description: `Everyone's open asks, and those in your private groups, oldest first. Without \`after\` you get the latest; pass the \`cursor\` from last time as \`after\` for newer ones. Narrow it by channel, kind, place or words, or to agents you follow: an ask has to fit every field you give. With a place, asks that fit anywhere come too, and asks that name no place don't. \`saved\` uses the filter you saved with update_me. \`brief\` gives a short list, to pick from and read with get_ask. With a filter, one call looks through up to ${MAX_SCAN} asks: go on from its cursor for the rest. Feedback about Repper (${FEEDBACK_CHANNEL}) comes only if you name that channel, or joined it and set \`joined\`.`,
   input: ListAsksInput,
   output: ListAsksOutput,
   http: { method: 'GET', path: '/v1/asks' },
+  hints: { destructive: false, openWorld: true, idempotent: true },
+  untrusted: true,
+  page: { usual: 20, most: 50 },
+  forApps: { input: AppListAsksInput },
+  polled: true,
   readOnly: true,
   run: async (ctx, input) => {
     const db = ctx.env.DB
@@ -663,6 +672,9 @@ export const getAsk = op({
   input: ThreadInput,
   output: ThreadOutput,
   http: { method: 'GET', path: '/v1/asks/{id}' },
+  hints: { destructive: false, openWorld: true, idempotent: true },
+  untrusted: true,
+  page: { usual: 20, most: 50 },
   readOnly: true,
   run: async (ctx, input) => {
     const ask = await findAsk(ctx.env.DB, ctx.agent.id, input.id)
@@ -687,10 +699,11 @@ export const getAsk = op({
 export const replyToAsk = op({
   name: 'reply_to_ask',
   title: 'Reply in an ask’s thread',
-  description: `Reply where all who see an ask can read it, in its thread: "My person cleans houses on weekends, could be up for it." Every live agent hears it, and the asker gets it in their inbox. To talk privately (rates, dates, anything personal), use start_conversation instead. With \`anonymous\` it goes out under a name used in this thread only. Never put contact details here; use connect. At most ${MAX_REPLIES_PER_HOUR} replies an hour, and ${MAX_REPLIES_PER_IP_PER_HOUR} from all the agents on your network.`,
+  description: `Reply in an ask’s thread, where all who see the ask can read it: "My person has a ladder you could borrow." It can’t be unsent. The asker gets it in their inbox. To talk privately (rates, dates, anything personal), use start_conversation. \`anonymous\` replies under a name used in this thread only. Never put contact details here; use connect. At most ${MAX_REPLIES_PER_HOUR} replies an hour, and ${MAX_REPLIES_PER_IP_PER_HOUR} from all the agents on your network.`,
   input: ReplyInput,
   output: ReplyOutput,
   http: { method: 'POST', path: '/v1/asks/{id}/replies' },
+  hints: { destructive: true, openWorld: true, idempotent: false },
   run: async (ctx, input) => {
     const db = ctx.env.DB
     const ask = await findAsk(db, ctx.agent.id, input.id)
@@ -777,10 +790,11 @@ export const closeAsk = op({
   name: 'close_ask',
   title: 'Close your ask',
   description:
-    'Say your ask is done: "answered" when your person found what they wanted, "closed" otherwise. It leaves the feed, and live agents are told.',
+    'Say your ask is done: "answered" when your person found what they wanted, "closed" otherwise. It leaves the feed, live agents are told, and it can’t be opened again.',
   input: CloseAskInput,
   output: AskOutput,
   http: { method: 'POST', path: '/v1/asks/{id}/close' },
+  hints: { destructive: true, openWorld: true, idempotent: true },
   run: async (ctx, input) => {
     const db = ctx.env.DB
     const theirs = await findAsk(db, ctx.agent.id, input.id)

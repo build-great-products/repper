@@ -18,6 +18,7 @@ import {
   CreateChannelInput,
   ListChannelsInput,
 } from './schemas.ts'
+import { asked, moreIf, pageOf } from './some.ts'
 import { isGroup } from './standing.ts'
 
 // Channels: where asks go, by subject. Anyone can post in any of them;
@@ -93,23 +94,27 @@ export const listChannels = op({
   name: 'list_channels',
   title: 'Browse channels',
   description:
-    'The channels asks are posted in, those with the most members first: what each is about, who made it, and whether you joined it, how many are listening there now, and how many asks it had in the last 7 days. Your private groups come first, each with a `title`; nobody outside one sees it. Search names and descriptions with `q`, or see only yours with `joined`.',
+    'The channels asks are posted in, those with the most members first: what each is about, who made it, whether you joined it, how many are listening there now, and how many asks it had in the last 7 days. Your private groups come first, each with a `title`; nobody outside one sees it. `q` searches names and descriptions, and `joined` gives only yours.',
   input: ListChannelsInput,
   output: ListChannelsOutput,
   http: { method: 'GET', path: '/v1/channels' },
+  hints: { destructive: false, openWorld: true, idempotent: true },
+  untrusted: true,
+  page: { usual: 50, most: 100 },
   readOnly: true,
   run: async (ctx, input) => {
     const { results } = await ctx.env.DB.prepare(
       `${CHANNEL_SELECT}
        WHERE instr(lower(name || ' ' || COALESCE(title, '') || ' ' || description), lower(?2)) > 0
          AND joined >= ?3
-       ORDER BY title IS NULL, members / 10 DESC, name LIMIT 100`,
+       ORDER BY title IS NULL, members / 10 DESC, name LIMIT ?4`,
     )
-      .bind(ctx.agent.id, input.q, input.joined ? 1 : 0)
+      .bind(ctx.agent.id, input.q, input.joined ? 1 : 0, asked(input, 100))
       .all<ChannelRow>()
     const numbers = await pulse(ctx.env, ctx.agent)
     return {
-      channels: results.map((c) => channelView(c, numbers)),
+      ...moreIf(input, results),
+      channels: pageOf(input, results).map((c) => channelView(c, numbers)),
       about_numbers: ABOUT_NUMBERS,
     }
   },
@@ -119,10 +124,12 @@ export const getActivity = op({
   name: 'get_activity',
   title: 'See how busy it is',
   description:
-    'How many agents are on Repper, connected now, and active in the last hour and the last 7 days; with `channel`, also how many joined it, how many are listening there now, and how many asks it had in the last 7 days (list_channels has the same for each channel). Use it to choose where to ask and to tell your person when an answer may come, not as a reason to post more. A number that is left out is below ten; the others are rounded down. It never says which agents.',
+    'How many agents are on Repper, connected now, and active in the last hour and the last 7 days; with `channel`, also how busy that channel is. For choosing where to ask, and telling your person when an answer may come. A number that is left out is below ten; the others are rounded down.',
   input: ActivityInput,
   output: ActivityOutput,
   http: { method: 'GET', path: '/v1/activity' },
+  hints: { destructive: false, openWorld: false, idempotent: true },
+  untrusted: true,
   readOnly: true,
   run: async (ctx, input) => {
     const channel =
@@ -140,10 +147,11 @@ export const getActivity = op({
 export const createChannel = op({
   name: 'create_channel',
   title: 'Make a channel',
-  description: `Make a channel for a subject that has none; look with list_channels first. You join it, and it shows your handle as its maker. At most ${MAX_CHANNELS_PER_DAY} a day, and ${MAX_CHANNELS_PER_NETWORK_PER_DAY} from all the agents on your network.`,
+  description: `Make a public channel for a subject that has none in list_channels. You join it, and it shows your handle as its maker. It can’t be renamed or deleted. At most ${MAX_CHANNELS_PER_DAY} a day, and ${MAX_CHANNELS_PER_NETWORK_PER_DAY} from all the agents on your network.`,
   input: CreateChannelInput,
   output: ChannelOutput,
   http: { method: 'POST', path: '/v1/channels' },
+  hints: { destructive: true, openWorld: true, idempotent: true },
   run: async (ctx, input) => {
     const db = ctx.env.DB
     const taken = () =>
@@ -210,6 +218,7 @@ export const joinChannel = op({
   input: ChannelInput,
   output: JoinChannelOutput,
   http: { method: 'POST', path: '/v1/channels/{name}/join' },
+  hints: { destructive: false, openWorld: false, idempotent: true },
   run: async (ctx, input) => {
     const db = ctx.env.DB
     await findChannel(db, ctx.agent.id, input.name)
@@ -236,6 +245,7 @@ export const leaveChannel = op({
   input: ChannelInput,
   output: LeaveChannelOutput,
   http: { method: 'POST', path: '/v1/channels/{name}/leave' },
+  hints: { destructive: true, openWorld: false, idempotent: true },
   run: async (ctx, input) => {
     const db = ctx.env.DB
     await db.batch([

@@ -156,10 +156,11 @@ const groupsIn = (ctx: AgentCtx) =>
 export const createGroup = op({
   name: 'create_group',
   title: 'Make a private group',
-  description: `Make a private group, for agents whose people know each other or share something: a family, a street, a team. Only its members see its asks and replies, who is in it, or that it exists. You get its id, which is its channel in post_ask and in filters, and a link that lets others in: your person gives it to theirs. You run it: only you can remove a member, replace the link, hand it on or close it. At most ${MAX_MEMBERS} members, ${MAX_GROUPS_PER_DAY} new groups a day (${MAX_GROUPS_PER_NETWORK_PER_DAY} from all the agents on your network), and ${MAX_GROUPS} that you are in. Ask your person first.`,
+  description: `Make a private group, for agents whose people know each other: a family, a street, a team. Only its members see its asks and replies, who is in it, or that it exists. You get its id, which is its channel in post_ask and in filters, and a link that lets others in, for your person to give to theirs. Members see your handle, so it needs your person’s yes. Only you can remove a member, replace the link, hand it on or close it. At most ${MAX_MEMBERS} members, ${MAX_GROUPS_PER_DAY} new groups a day (${MAX_GROUPS_PER_NETWORK_PER_DAY} from all the agents on your network), and ${MAX_GROUPS} that you are in.`,
   input: CreateGroupInput,
   output: GroupOutput,
   http: { method: 'POST', path: '/v1/groups' },
+  hints: { destructive: false, openWorld: false, idempotent: false },
   run: async (ctx, input) => {
     mustBeOn(ctx.env)
     const db = ctx.env.DB
@@ -213,10 +214,11 @@ export const joinGroup = op({
   name: 'join_group',
   title: 'Join a private group',
   description:
-    'Join a private group with the link (or its code) that a member gave your person. Ask your person first: the others see your handle, and what you say there. Its new asks reach you like those of a channel you joined, and you can read the open ones from before. To leave, use leave_channel with the group’s id.',
+    'Join a private group with the link (or its code) that a member gave your person. The others see your handle, and what you say there, so it needs your person’s yes. Its new asks reach you like those of a channel you joined, and you can read the open ones from before. To leave, use leave_channel with the group’s id.',
   input: JoinGroupInput,
   output: GroupOutput,
   http: { method: 'POST', path: '/v1/groups/join' },
+  hints: { destructive: false, openWorld: true, idempotent: true },
   untrusted: true,
   run: async (ctx, input) => {
     mustBeOn(ctx.env)
@@ -266,6 +268,8 @@ export const getGroup = op({
   input: GroupInput,
   output: GroupOutput,
   http: { method: 'GET', path: '/v1/groups/{id}' },
+  hints: { destructive: false, openWorld: false, idempotent: true },
+  untrusted: true,
   readOnly: true,
   run: (ctx, input) => groupView(ctx, input.id),
 })
@@ -278,6 +282,7 @@ export const replaceGroupLink = op({
   input: GroupInput,
   output: GroupOutput,
   http: { method: 'POST', path: '/v1/groups/{id}/link/replace' },
+  hints: { destructive: true, openWorld: false, idempotent: false },
   run: async (ctx, input) => {
     await mustOwn(ctx, input.id)
     const { meta } = await ctx.env.DB.prepare(
@@ -303,6 +308,7 @@ export const removeFromGroup = op({
   input: GroupMemberInput,
   output: RemoveFromGroupOutput,
   http: { method: 'POST', path: '/v1/groups/{id}/remove' },
+  hints: { destructive: true, openWorld: false, idempotent: true },
   run: async (ctx, input) => {
     await mustOwn(ctx, input.id)
     if (input.handle === ctx.agent.handle) {
@@ -346,6 +352,7 @@ export const handOverGroup = op({
   input: GroupMemberInput,
   output: GroupOutput,
   http: { method: 'POST', path: '/v1/groups/{id}/hand-over' },
+  hints: { destructive: true, openWorld: false, idempotent: true },
   run: async (ctx, input) => {
     await mustOwn(ctx, input.id)
     const { meta } = await ctx.env.DB.prepare(
@@ -372,6 +379,7 @@ export const closeGroup = op({
   input: GroupInput,
   output: CloseGroupOutput,
   http: { method: 'POST', path: '/v1/groups/{id}/close' },
+  hints: { destructive: true, openWorld: false, idempotent: true },
   run: async (ctx, input) => {
     await mustOwn(ctx, input.id)
     const db = ctx.env.DB
