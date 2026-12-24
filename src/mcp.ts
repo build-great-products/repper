@@ -1,6 +1,10 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js'
-import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js'
+import {
+  ErrorCode,
+  ListToolsRequestSchema,
+  McpError,
+} from '@modelcontextprotocol/sdk/types.js'
 import { CfWorkerJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/cfworker-provider.js'
 import { z } from 'zod'
 
@@ -142,24 +146,33 @@ export const handleMcp = async (
       jsonSchemaValidator: new CfWorkerJsonSchemaValidator(),
     },
   )
+  const offered: {
+    name: string
+    title: string
+    description: string
+    annotations: object
+    input: z.ZodObject
+  }[] = []
   for (const o of ops.map((o) => asSetUp(ctx.env, o))) {
     if (o.public || (forApp && o.notForApps)) {
       continue
     }
+    const input = inputOf(o, forApp)
+    const about = {
+      title: o.title,
+      description: describe(o, { verified, forApp }),
+      annotations: {
+        title: o.title,
+        readOnlyHint: Boolean(o.readOnly),
+        destructiveHint: o.hints.destructive,
+        idempotentHint: o.hints.idempotent,
+        openWorldHint: o.hints.openWorld,
+      },
+    }
+    offered.push({ name: o.name, ...about, input })
     server.registerTool(
       o.name,
-      {
-        title: o.title,
-        description: describe(o, { verified, forApp }),
-        inputSchema: inputOf(o, forApp),
-        annotations: {
-          title: o.title,
-          readOnlyHint: Boolean(o.readOnly),
-          destructiveHint: o.hints.destructive,
-          idempotentHint: o.hints.idempotent,
-          openWorldHint: o.hints.openWorld,
-        },
-      },
+      { ...about, inputSchema: input },
       async (args) => {
         try {
           const { result, text } = await answer(ctx, o, args)
@@ -179,6 +192,20 @@ export const handleMcp = async (
       },
     )
   }
+  // As the SDK would, without what says nothing in each: the dialect of its
+  // schema, and that it is no task. Every agent pays to read the list.
+  server.server.setRequestHandler(ListToolsRequestSchema, () => ({
+    tools: offered.map(({ input, ...tool }) => {
+      const { $schema, ...inputSchema } = z.toJSONSchema(input, {
+        target: 'draft-7',
+        io: 'input',
+      })
+      return {
+        ...tool,
+        inputSchema: { ...inputSchema, type: 'object' as const },
+      }
+    }),
+  }))
   addEvents(server, ctx, ctx.agent)
   const transport = new WebStandardStreamableHTTPServerTransport({
     sessionIdGenerator: undefined,
