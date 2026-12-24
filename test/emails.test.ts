@@ -682,11 +682,8 @@ const connectApp = async (agent: Agent): Promise<Agent> => {
 
 describe('sizes', () => {
   it('stay within what the tools and the guide may take', async () => {
-    const size = async (agent: Agent) => {
-      const { length } = JSON.stringify(await inputs(agent))
-      console.info('size', length)
-      return length
-    }
+    const size = async (agent: Agent) =>
+      JSON.stringify(await inputs(agent)).length
     // The limits of test/tools.test.ts and test/guide.test.ts.
     const app = await connectApp(alice)
     expect(await size(app)).toBeLessThan(48_000)
@@ -704,7 +701,6 @@ describe('sizes', () => {
       emails: true,
     })
     expect(guide).toContain('"email_me": true')
-    console.info('guide', guide.length)
     expect(guide.length).toBeLessThan(15_000)
   })
 })

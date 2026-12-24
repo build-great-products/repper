@@ -3,8 +3,9 @@ import { LiveHub as Hub } from '../src/live.ts'
 import type { Queued } from '../src/notify.ts'
 
 // The Worker with a pretend GitHub, for trying out signing in without an
-// account or a network, and a pretend mail service that only logs the emails: `just dev-pretend`. It runs only from here. Nothing in
-// src/ knows of it, and it is in no deploy.
+// account or a network, and a pretend mail service that only logs the emails:
+// `just dev-pretend`. It runs only from here. Nothing in src/ knows of it, and
+// it is in no deploy.
 //
 // "Continue with GitHub" leads to a page here that asks who to be. Whoever
 // is picked has a number, from which everything about them follows.
