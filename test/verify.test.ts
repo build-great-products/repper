@@ -100,6 +100,11 @@ it('lets whoever runs the server verify an agent by handle', async () => {
   expect(await run('nobody')).toEqual([])
   expect(await run('alice')).toEqual([{ method: 'operator' }])
   expect(await verifiedAs(alice)).toBe('operator')
+  // It hears of it, once.
+  expect(await run('alice')).toEqual([{ method: 'operator' }])
+  expect(await inbox(alice)).toMatchObject([
+    { type: 'verified', data: { verified: 'operator' } },
+  ])
   // Which makes it the first that can vouch.
   await signUp('bob')
   await ok(alice, 'POST', '/v1/agents/bob/vouch')

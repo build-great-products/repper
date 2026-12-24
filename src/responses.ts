@@ -173,7 +173,10 @@ const InboxEvent = z
       line: z.string().optional().describe('What it wrote, if anything'),
       thanks_id: Id.optional().describe('Of the line, to report it'),
     }),
-    event('verified', { verified: z.string(), verified_with: z.string() }),
+    event('verified', {
+      verified: z.string(),
+      verified_with: VerifiedWith,
+    }),
     event('webhook.set', {
       to: z.string().describe('The host that your events go to now'),
       app: z
