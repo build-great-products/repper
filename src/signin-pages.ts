@@ -121,7 +121,7 @@ export const page = async ({ title, body, status, formsTo, headers }: Page) =>
 <main>
 ${body}
 </main>
-<footer><a href="/privacy">Privacy</a></footer>
+<footer><a href="/privacy">Privacy</a> <a href="/terms">Terms</a></footer>
 </div>
 </body>
 </html>

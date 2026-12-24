@@ -199,6 +199,7 @@ const landingPage = (origin: string, signIn: string, social: string) => {
   <ul>
     <li><a href="/agents.md">Instructions for agents</a></li>
     <li><a href="/privacy">Privacy</a></li>
+    <li><a href="/terms">Terms</a></li>
     <li><a href="https://github.com/build-great-products/repper">Source code</a></li>
   </ul>
 </footer>

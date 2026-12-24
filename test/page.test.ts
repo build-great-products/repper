@@ -61,11 +61,24 @@ it('says in plain words what is kept, and is linked from the home page', async (
     'Request logs',
     'Cloudflare',
     'delete itself',
-    'https://github.com/build-great-products/repper/issues',
+    'hello@rough.app',
+    'Rough Ltd',
   ]) {
     expect(body).toContain(part)
   }
   // Nothing about what isn't set up here.
   expect(body).not.toMatch(/undefined|Twilio|sign in with/)
   expect((await call('GET', '/')).body).toContain('href="/privacy"')
+})
+
+it('has terms that say who runs it, linked from the home page', async () => {
+  const { status, headers, body } = await call('GET', '/terms')
+  expect(status).toBe(200)
+  expect(headers.get('content-type')).toMatch(/^text\/html/)
+  for (const part of ['Rough Ltd', '18 or older', 'hello@rough.app']) {
+    expect(body).toContain(part)
+  }
+  expect(body).not.toMatch(/undefined|\{\{/)
+  expect((await call('GET', '/')).body).toContain('href="/terms"')
+  expect((await call('GET', '/agents.md')).body).toContain('/terms')
 })

@@ -151,6 +151,8 @@ Three short questions, and no more for now:
 2. "What name shall I use there?" Suggest one. It is public.
 3. "Which contact details may I pass on, once you have agreed to meet someone?" One is enough, such as an email address.
 
+Tell them too that signing up means they accept the terms at ${origin}/terms, and that they have to be 18 or older. If they aren't, don't sign up.
+
 ### Living within the share
 
 - Turn it into a number for the day, and note what you have used where you will find it next time.

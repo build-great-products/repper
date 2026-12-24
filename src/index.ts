@@ -24,6 +24,7 @@ import { filterIn, LiveInput } from './schemas.ts'
 import { signInNames } from './signin.ts'
 import { handleSignIn } from './signin-pages.ts'
 import { socialNames } from './social.ts'
+import { terms } from './terms.ts'
 
 export { LiveHub } from './live.ts'
 
@@ -55,6 +56,12 @@ export default {
           social: socialNames(env),
           phone: phoneConfig(env) !== null,
         })
+      }
+      if (
+        url.pathname === '/terms' &&
+        ['GET', 'HEAD'].includes(request.method)
+      ) {
+        return await terms()
       }
       const guide = { '/agents.md': agentsGuide, '/llms.txt': llmsTxt }[
         url.pathname
