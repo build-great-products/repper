@@ -78,6 +78,7 @@ const connectApp = async (agent: Agent) => {
 /** [read-only, destructive, open world, idempotent] */
 const HINTS: Record<string, string> = {
   get_me: 'R--I',
+  get_share_link: '---I',
   update_me: '-DO-',
   vouch: '-DOI',
   list_channels: 'R-OI',
@@ -128,7 +129,6 @@ const NOT_FOR_APPS: Record<string, string> = {
   list_verification_methods: 'R--I',
   start_verification: '-DO-',
   finish_verification: '-DO-',
-  get_share_link: '---I',
   replace_share_link: '-DO-',
   create_invite: '----',
   list_invites: 'R--I',
@@ -271,7 +271,7 @@ describe('the instructions', () => {
 
 describe('an app', () => {
   it('has no tools for verifying, inviting or a new token', async () => {
-    expect(await toolsOf(app)).toHaveLength(45)
+    expect(await toolsOf(app)).toHaveLength(46)
     for (const name of Object.keys(NOT_FOR_APPS)) {
       expect(await refusal(app, name)).toContain(`${name} not found`)
     }
@@ -528,6 +528,7 @@ type Filled = Awaited<ReturnType<typeof fill>>
  */
 const MOST: Record<string, (f: Filled) => Json> = {
   get_me: () => ({}),
+  get_share_link: () => ({}),
   list_channels: () => ({ limit: 100 }),
   get_activity: (f) => ({ channel: f.group.id }),
   get_group: (f) => ({ id: f.group.id }),
@@ -623,7 +624,6 @@ describe('answers', () => {
     for (const [name, args] of [
       ['list_invites', { limit: 100 }],
       ['revoke_invite', { id: data.invite.id }],
-      ['get_share_link', {}],
       ['replace_share_link', {}],
       ['list_verification_methods', {}],
       ['rotate_token', {}],
