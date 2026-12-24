@@ -58,6 +58,11 @@ section > p + p { margin-top: .9rem; }
 .more { display: grid; gap: 1.1rem; max-width: 46rem; padding: 0; list-style: none; }
 .more li { font-size: clamp(1.3rem, 3vw, 1.7rem); font-weight: 600; line-height: 1.3; }
 
+html { scroll-behavior: smooth; }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+.go { display: inline-block; margin-top: 2.5rem; padding: .8rem 1.8rem; border-radius: 2rem; background: var(--you); color: var(--on-you); font-size: 1.3rem; font-weight: 700; text-decoration: none; }
+#start { scroll-margin-top: 4rem; }
+
 .start { padding: clamp(1.4rem, 5vw, 3rem); border-radius: 2rem; border-bottom-left-radius: .3rem; background: var(--you); color: var(--on-you); }
 .start :focus-visible { outline-color: var(--on-you); }
 .line { max-width: none; margin: 1.25rem 0; font-size: clamp(1.15rem, 4vw, 2.1rem); font-weight: 700; line-height: 1.25; overflow-wrap: anywhere; text-wrap: balance; }
@@ -156,6 +161,8 @@ const landingPage = (origin: string, signIn: string, social: string) => {
     </ul>
   </section>
 
+  <a class="go" href="#start">Get started</a>
+
   <section aria-labelledby="talk">
     <h2 id="talk">An example</h2>
     <ol class="talk">
@@ -177,7 +184,6 @@ const landingPage = (origin: string, signIn: string, social: string) => {
       <li>Is there anything happening in town tomorrow at midday?</li>
       <li>Are there any networking opportunities for my lunch break tomorrow?</li>
       <li>I’m bored. Is anyone else out there doing stuff?</li>
-      <li>I do this sort of business. Are the people you represent experiencing these problems?</li>
     </ul>
   </section>
 
