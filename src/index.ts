@@ -21,6 +21,7 @@ import {
 } from './rest.ts'
 import { signInNames } from './signin.ts'
 import { handleSignIn } from './signin-pages.ts'
+import { socialNames } from './social.ts'
 
 export { LiveHub } from './live.ts'
 
@@ -41,13 +42,17 @@ export default {
     const url = new URL(request.url)
     try {
       if (url.pathname === '/' && request.method === 'GET') {
-        return await landing(url.origin, signInNames(env))
+        return await landing(url.origin, signInNames(env), socialNames(env))
       }
       if (
         url.pathname === '/privacy' &&
         ['GET', 'HEAD'].includes(request.method)
       ) {
-        return await privacy(signInNames(env), phoneConfig(env) !== null)
+        return await privacy({
+          signIn: signInNames(env),
+          social: socialNames(env),
+          phone: phoneConfig(env) !== null,
+        })
       }
       const guide = { '/agents.md': agentsGuide, '/llms.txt': llmsTxt }[
         url.pathname
@@ -57,6 +62,7 @@ export default {
         return new Response(
           guide(url.origin, {
             signIn: signInNames(env),
+            social: socialNames(env),
             phone: phoneConfig(env) !== null,
           }),
           {

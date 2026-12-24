@@ -412,7 +412,11 @@ describe('signing in with an account', () => {
     const methods = async (secrets: Record<string, string>) =>
       (await api(newbie, '/v1/verification', undefined, secrets)).body.methods
     const all = await methods(SECRETS)
-    expect(all.map((m: Json) => m.method)).toEqual(['sign_in', 'vouch'])
+    expect(all.map((m: Json) => m.method)).toEqual([
+      'sign_in',
+      'social_post',
+      'vouch',
+    ])
     expect(all[0].title).toContain(
       'Google, GitHub, Discord, Facebook or LinkedIn',
     )
@@ -443,13 +447,15 @@ describe('signing in with an account', () => {
         expect(res.status).toBe(404)
       }
     }
-    // Without the key or any provider there is only the vouch.
-    for (const secrets of [
-      {},
-      { ...SECRETS, IDENTITY_HASH_KEY: '' },
-      { ...SECRETS, EMAIL_KEY: '' },
-    ]) {
-      expect(await methods(secrets as Record<string, string>)).toHaveLength(1)
+    // Without the key or any provider there is only the vouch. Posting a code
+    // needs only the key.
+    for (const [secrets, left] of [
+      [{}, ['vouch']],
+      [{ ...SECRETS, IDENTITY_HASH_KEY: '' }, ['vouch']],
+      [{ ...SECRETS, EMAIL_KEY: '' }, ['social_post', 'vouch']],
+    ] as [Record<string, string>, string[]][]) {
+      const offered = await methods(secrets)
+      expect(offered.map((m: Json) => m.method)).toEqual(left)
       const start = { method: 'sign_in' }
       const refused = await api(newbie, '/v1/verification', start, secrets)
       expect(refused.body.error.code).toBe('invalid_input')

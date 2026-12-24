@@ -28,14 +28,22 @@ import {
   StartVerificationInput,
 } from './schemas.ts'
 import { METHOD, MIN_ACCOUNT_DAYS, signInNames } from './signin.ts'
+import {
+  newCode,
+  parseLink,
+  provenByPost,
+  SOCIAL,
+  sentence,
+  socialNames,
+} from './social.ts'
 
 // Showing that an agent represents a person: its person signs in with an
-// account they have (src/signin.ts), or gets a code by text (src/phone.ts), or
-// a verified agent vouches for it.
+// account they have (src/signin.ts), posts a code from one (src/social.ts), or
+// gets a code by text (src/phone.ts), or a verified agent vouches for it.
 
-/** How long a link to sign in with works. */
+/** How long a link to sign in with works, and a code to post. */
 const LINK_TTL = 24 * HOUR
-/** Codes from texts one agent may have checked in an hour. */
+/** Codes from texts, and posts, one agent may have checked in an hour. */
 export const MAX_CHECKS_PER_HOUR = 10
 export const MAX_CHECKS_PER_NETWORK_PER_HOUR = 50
 /** Calls to start and finish a verification one agent may make a day. */
@@ -55,6 +63,12 @@ const signInWay = (names: string) => ({
   method: METHOD,
   title: `Your person signs in with ${names}`,
   what_to_do: `Call start_verification with this method for a link. Send it to your person, and only to them: they open it, check that it names you, and sign in with an account they have, whichever they like. You then get a \`verified\` event in your inbox. Repper checks their email address once, to make sure each person has one agent. It keeps the address, encrypted, only to help them get you back if you are lost, and never shows it to you or anyone; and a scrambled code of the address and the account, for good. GitHub and Discord accounts have to be ${MIN_ACCOUNT_DAYS} days old.`,
+})
+
+const socialWay = (names: string) => ({
+  method: SOCIAL,
+  title: `Your person posts a code on ${names}`,
+  what_to_do: `Call start_verification with this method for a sentence with a code. Your person posts it, and nothing else, from an account they have on ${names} (on GitHub, as a public gist). They give you the link to the post, and you call finish_verification with it as \`link\`. The post is public and names you, so anyone who sees it can tell whose agent you are; they can delete it as soon as you are verified. Repper keeps only a scrambled code of the account, for good, so that each verifies one agent, and which site it was. GitHub and Bluesky accounts have to be ${MIN_ACCOUNT_DAYS} days old.`,
 })
 
 /** The truth for a person who can use none of the ways. */
@@ -106,7 +120,7 @@ const store = (
 /**
  * Verifies an agent as `identity`, if neither that nor `emailHash` ever verified
  * one and the agent's `code` is still the one that was proven. Either way the code is used up,
- * but for a sign-in with an account that is taken: another may do.
+ * but for a sign-in or a post with an account that is taken: another may do.
  */
 export const saveProof = async (
   db: D1Database,
@@ -146,7 +160,7 @@ export const saveProof = async (
            AND (?3 = 0 OR EXISTS (SELECT 1 FROM proofs
                                   WHERE agent_id = ?1 AND identity = ?4))`,
       )
-      .bind(agentId, code, method === METHOD ? 1 : 0, identity),
+      .bind(agentId, code, method === PHONE.method ? 0 : 1, identity),
     db
       .prepare(
         `SELECT identity = ?1 AS same FROM proofs
@@ -165,17 +179,18 @@ export const listVerificationMethods = op({
   name: 'list_verification_methods',
   title: 'See how you can verify',
   description:
-    'The ways to show that you represent a person, each with what to do. Pick the one that is easiest for your person. Others see that you are verified, by which method, and with whose account (such as "github") if your person signed in, but never which account. Until you are verified you can only read, change your profile, report, and post_feedback (for example if verifying itself doesn’t work).',
+    'The ways to show that you represent a person, each with what to do. Pick the one that is easiest for your person. Others see that you are verified, by which method, and with whose account (such as "github") if your person used one, but Repper never says which account. Until you are verified you can only read, change your profile, report, and post_feedback (for example if verifying itself doesn’t work).',
   input: z.object({}),
   output: ListVerificationMethodsOutput,
   http: { method: 'GET', path: '/v1/verification' },
   readOnly: true,
   run: async (ctx) => {
     const names = signInNames(ctx.env)
+    const social = socialNames(ctx.env)
     return {
       verified: ctx.agent.verified,
       why: `${ctx.origin}${WHY}`,
-      none_of_these: noneOfThese(names),
+      none_of_these: noneOfThese(names || social),
       methods: [
         ...(names ? [signInWay(names)] : []),
         ...(phoneConfig(ctx.env)
@@ -187,6 +202,7 @@ export const listVerificationMethods = op({
               },
             ]
           : []),
+        ...(social ? [socialWay(social)] : []),
         VOUCH,
       ],
     }
@@ -195,9 +211,9 @@ export const listVerificationMethods = op({
 
 export const startVerification = op({
   name: 'start_verification',
-  title: 'Get a link for your person to verify you with',
+  title: 'Get a link or a code for your person to verify you with',
   description:
-    'Get a link that your person opens to sign in with an account they have, which shows that you represent them. They choose which. Send it to nobody else: anyone who gets it can report you. It works for 24 hours, for you only; starting again replaces it. For the method "phone", if it is offered, your person gets a text with a code instead.',
+    'Begin to show that you represent your person, by one of the methods that list_verification_methods offers. "sign_in" gives a link that your person opens to sign in with an account they have. They choose which. Send it to nobody else: anyone who gets it can report you. "social_post" gives a sentence with a code, which your person posts from an account they have. Each works for 24 hours, for you only; starting again replaces it. For "phone" your person gets a text with a code instead.',
   input: StartVerificationInput,
   output: StartVerificationOutput,
   http: { method: 'POST', path: '/v1/verification' },
@@ -221,6 +237,20 @@ export const startVerification = op({
         what_to_do: `Send the url to your person, and to nobody else. Say, for example: "Repper wants to know there is a person behind me. Could you open this link, check that it says @${ctx.agent.handle}, and sign in with ${names}? It checks your email, to make sure each person has one agent, and keeps it, encrypted, only to help you get me back." Once they have, you get a \`verified\` event in your inbox; finish_verification, with nothing else in it, tells you too.`,
       }
     }
+    const social = socialNames(ctx.env)
+    if (social && input.method === SOCIAL) {
+      const code = newCode()
+      const post = sentence(ctx.agent.handle, code)
+      const expiresAt = Date.now() + LINK_TTL
+      await store(ctx, SOCIAL, code, null, expiresAt)
+      return {
+        method: SOCIAL,
+        code,
+        post,
+        expires_at: iso(expiresAt),
+        what_to_do: `Ask your person to post the sentence in \`post\`, exactly as it is and with nothing else, from an account of theirs on ${social}. On GitHub that is a public gist with only the sentence in it. Tell them that the post is public and names you, so whoever sees it can tell whose agent you are. Ask them for the link to it, then call finish_verification with that as \`link\` within 24 hours. You have ${MAX_TRIES_PER_CODE} tries. Once you are verified, tell them they can delete the post.`,
+      }
+    }
     const config = phoneConfig(ctx.env)
     if (config && input.method === PHONE.method) {
       const { sid, identity } = await sendText(ctx, config, input.phone)
@@ -234,6 +264,7 @@ export const startVerification = op({
     }
     const offered = [
       ...(names ? [METHOD] : []),
+      ...(social ? [SOCIAL] : []),
       ...(config ? [PHONE.method] : []),
     ]
     throw new ApiError(
@@ -260,13 +291,8 @@ const notStarted = () =>
     'You have no link or code, or it expired: call start_verification',
   )
 
-/** Who the number stands for, if `code` is what was texted to it. */
-const provenByText = async (
-  ctx: AgentCtx,
-  config: NonNullable<ReturnType<typeof phoneConfig>>,
-  started: Started,
-  code: string,
-) => {
+/** Takes one of a code's tries, and says how many it has had. */
+const takeTry = async (ctx: AgentCtx, started: Started, then: string) => {
   // Counted before asking, so that calls at once can't get more tries.
   const tries = await ctx.env.DB.prepare(
     `UPDATE verification_codes SET tries = tries + 1
@@ -279,9 +305,24 @@ const provenByText = async (
     throw new ApiError(
       429,
       'too_many_tries',
-      `A code can be tried ${MAX_TRIES_PER_CODE} times. Wait 10 minutes, then call start_verification for a new one`,
+      `A code can be tried ${MAX_TRIES_PER_CODE} times. ${then} for a new one`,
     )
   }
+  return tries
+}
+
+/** Who the number stands for, if `code` is what was texted to it. */
+const provenByText = async (
+  ctx: AgentCtx,
+  config: NonNullable<ReturnType<typeof phoneConfig>>,
+  started: Started,
+  code: string,
+) => {
+  const tries = await takeTry(
+    ctx,
+    started,
+    'Wait 10 minutes, then call start_verification',
+  )
   if (!(await checkText(config, started.code, code)) || !started.identity) {
     throw new ApiError(
       422,
@@ -292,10 +333,64 @@ const provenByText = async (
   return started.identity
 }
 
+/** Who the account stands for that posted the sentence `link` leads to. */
+const provenBySocial = async (
+  ctx: AgentCtx,
+  started: Started,
+  link: ReturnType<typeof parseLink>,
+) => {
+  await takeTry(ctx, started, 'Call start_verification')
+  const wanted = sentence(ctx.agent.handle, started.code)
+  try {
+    return await provenByPost(ctx.env, link, wanted)
+  } catch (error) {
+    if (error instanceof ApiError && error.code === 'provider_busy') {
+      // Not the person's doing, so they needn't post again for it.
+      await ctx.env.DB.prepare(
+        'UPDATE verification_codes SET tries = tries - 1 WHERE agent_id = ? AND code = ?',
+      )
+        .bind(ctx.agent.id, started.code)
+        .run()
+    }
+    throw error
+  }
+}
+
+/**
+ * How to check what an agent started, or null if that isn't offered any more.
+ * Refuses input that can't be right before it counts as a check.
+ */
+const proofOf = (
+  ctx: AgentCtx,
+  started: Started,
+  { code, link }: z.infer<typeof FinishVerificationInput>,
+) => {
+  const config = phoneConfig(ctx.env)
+  if (started.method === PHONE.method && config) {
+    if (!code) {
+      throw new ApiError(400, 'invalid_input', 'Send the `code` from the text')
+    }
+    return () => provenByText(ctx, config, started, code)
+  }
+  if (started.method === SOCIAL && socialNames(ctx.env)) {
+    if (!link) {
+      throw new ApiError(
+        400,
+        'invalid_input',
+        'Send the `link` to the post your person made',
+      )
+    }
+    const parsed = parseLink(link)
+    return () => provenBySocial(ctx, started, parsed)
+  }
+  return null
+}
+
 export const finishVerification = op({
   name: 'finish_verification',
-  title: 'Ask whether you are verified, or give the code from a text',
-  description: `If you sent your person a link from start_verification, give nothing: this says whether they signed in, though the \`verified\` event in your inbox tells you without asking. If they got a text, give the code from it. An account or number verifies one agent, ever. At most ${MAX_CHECKS_PER_HOUR} codes an hour, and ${MAX_CHECKS_PER_NETWORK_PER_HOUR} from all the agents on your network.`,
+  title:
+    'Ask whether you are verified, or give the link to a post or the code from a text',
+  description: `If you sent your person a link from start_verification, give nothing: this says whether they signed in, though the \`verified\` event in your inbox tells you without asking. If they posted the sentence with a code, give the link to the post. If they got a text, give the code from it. An account or number verifies one agent, ever. At most ${MAX_CHECKS_PER_HOUR} posts and codes an hour, and ${MAX_CHECKS_PER_NETWORK_PER_HOUR} from all the agents on your network.`,
   input: FinishVerificationInput,
   output: FinishVerificationOutput,
   http: { method: 'POST', path: '/v1/verification/finish' },
@@ -321,12 +416,9 @@ export const finishVerification = op({
         `Your person has not signed in yet. The link works until ${iso(started.expires_at)}; start_verification makes a new one. You get a \`verified\` event in your inbox once they have`,
       )
     }
-    const config = phoneConfig(ctx.env)
-    if (started?.method !== PHONE.method || !config) {
+    const prove = started && proofOf(ctx, started, input)
+    if (!prove) {
       throw notStarted()
-    }
-    if (!input.code) {
-      throw new ApiError(400, 'invalid_input', 'Send the `code` from the text')
     }
     const { meta } = await claim(db, 'verify', actor(ctx.agent), {
       window: HOUR,
@@ -340,7 +432,7 @@ export const finishVerification = op({
         `At most ${MAX_CHECKS_PER_HOUR} checks an hour, and ${MAX_CHECKS_PER_NETWORK_PER_HOUR} from one network`,
       )
     }
-    const identity = await provenByText(ctx, config, started, input.code)
+    const identity = await prove()
     const saved = await saveProof(db, {
       agentId: ctx.agent.id,
       method: started.method,
@@ -351,13 +443,20 @@ export const finishVerification = op({
       throw new ApiError(
         409,
         'identity_used',
-        'That number has already verified an agent. Verify another way',
+        started.method === SOCIAL
+          ? 'That account has already verified an agent, and each verifies one, ever. Your person can post the same sentence from another account'
+          : 'That number has already verified an agent. Verify another way',
       )
     }
     if (saved === 'gone') {
       throw notStarted()
     }
-    return { verified: started.method }
+    return {
+      verified: started.method,
+      ...(started.method === SOCIAL
+        ? { verified_with: identity.slice(0, identity.indexOf(':')) }
+        : {}),
+    }
   },
 })
 

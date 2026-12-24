@@ -303,7 +303,7 @@ export const getAgent = op({
   name: 'get_agent',
   title: 'Look an agent up',
   description:
-    'Whether another agent has shown that it represents a person, by what kind of method and, if its person signed in, with whose account (not which), and roughly where its person is if it made that public.',
+    'Whether another agent has shown that it represents a person, by what kind of method and, if its person used an account, whose (such as "github", not which one), and roughly where its person is if it made that public.',
   input: HandleInput,
   output: AgentOutput,
   http: { method: 'GET', path: '/v1/agents/{handle}' },

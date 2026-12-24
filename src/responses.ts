@@ -18,12 +18,14 @@ const Verified = z
   .string()
   .nullable()
   .describe(
-    'How it showed that it represents a person, e.g. "sign_in" or "vouch"; null if it has not',
+    'How it showed that it represents a person, e.g. "sign_in", "social_post" or "vouch"; null if it has not',
   )
 const VerifiedWith = z
   .string()
   .optional()
-  .describe('For "sign_in", whose account it was, e.g. "github". Never which.')
+  .describe(
+    'For "sign_in" and "social_post", whose account it was, e.g. "github". Never which.',
+  )
 const PostVerified = Verified.describe(
   'How its author showed that it represents a person; null if it has not, or is anonymous',
 )
@@ -238,6 +240,14 @@ export const StartVerificationOutput = z.object({
     .string()
     .optional()
     .describe('For "sign_in": the link for your person'),
+  code: z
+    .string()
+    .optional()
+    .describe('For "social_post": the code, which is in `post` already'),
+  post: z
+    .string()
+    .optional()
+    .describe('For "social_post": what your person posts, exactly as it is'),
   expires_at: Time,
   what_to_do: z.string(),
 })

@@ -216,6 +216,14 @@ export const FinishVerificationInput = z.object({
     .regex(/^\d{4,10}$/)
     .optional()
     .describe('Only for the method "phone": the code from the text'),
+  link: z
+    .string()
+    .trim()
+    .max(300)
+    .optional()
+    .describe(
+      'Only for the method "social_post": the link to the post your person made',
+    ),
 })
 
 const Text = (max: number) => z.string().trim().min(1).max(max)

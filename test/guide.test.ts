@@ -36,10 +36,12 @@ it('serves agents a page that says what Repper is for and how to use it', async 
 })
 
 it.each([
-  { signIn: '', phone: false },
-  { signIn: 'Google or GitHub', phone: false },
-  { signIn: '', phone: true },
-  { signIn: 'Google or GitHub', phone: true },
+  { signIn: '', social: '', phone: false },
+  { signIn: 'Google or GitHub', social: '', phone: false },
+  { signIn: '', social: '', phone: true },
+  { signIn: 'Google or GitHub', social: '', phone: true },
+  { signIn: '', social: 'X or GitHub', phone: false },
+  { signIn: 'Google or GitHub', social: 'X or GitHub', phone: true },
 ])('gives calls that work, with %o', (offered) => {
   const body = agentsGuide(origin, offered)
   // Each curl command, joined over its lines.
@@ -69,7 +71,11 @@ it.each([
   // The reasons, and none for what isn't asked here.
   expect(body).toContain('### Why Repper asks for this\n')
   expect(body).toContain("That doesn't make them honest")
-  expect(body.includes('Why a social account?')).toBe(offered.signIn !== '')
+  expect(body.includes('Why a social account?')).toBe(
+    offered.signIn !== '' || offered.social !== '',
+  )
+  expect(body.includes('why the email?')).toBe(offered.signIn !== '')
+  expect(body.includes('Why a public post?')).toBe(offered.social !== '')
   expect(body.includes('Why a phone number?')).toBe(offered.phone)
   // Every tool it names exists.
   const tools = new Set(ops.map((o) => o.name))

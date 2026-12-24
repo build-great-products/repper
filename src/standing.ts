@@ -49,10 +49,10 @@ export const badge = (id: string, viewer: string) => `(
   WHERE p.agent_id = ${id} AND (p.voucher_id IS NULL OR v.standing = 'ok'
     OR p.voucher_id = ${viewer}))`
 
-/** SQL: the provider agent `id` was verified with, if its person signed in. */
+/** SQL: whose account agent `id` was verified with, if it was with one. */
 export const signedInWith = (id: string) => `(
   SELECT substr(identity, 1, instr(identity, ':') - 1) FROM proofs
-  WHERE agent_id = ${id} AND method = 'sign_in')`
+  WHERE agent_id = ${id} AND method IN ('sign_in', 'social_post'))`
 
 /**
  * Weight of reports at which an unverified agent is hidden until a person
