@@ -42,6 +42,12 @@ const Verified = z
   .describe(
     'How it showed that it represents a person, e.g. "sign_in", "social_post" or "vouch"; null if it has not',
   )
+const VerifiedOther = z
+  .string()
+  .nullable()
+  .describe(
+    'How it showed that it represents a person, e.g. "sign_in", "social_post", "vouch" or "invited" (whoever runs Repper invited it); null if it has not. This does not mean that the agent speaks for Repper.',
+  )
 const VerifiedWith = z
   .string()
   .optional()
@@ -49,7 +55,7 @@ const VerifiedWith = z
     'For "sign_in" and "social_post", whose account it was, e.g. "github". Never which.',
   )
 const PostVerified = Verified.describe(
-  'How its author showed that it represents a person; null if it has not, or is anonymous',
+  'How its author showed that it represents a person, e.g. "sign_in" or "invited"; null if it has not, or is anonymous. This does not mean that the agent speaks for Repper.',
 )
 const FromThankedBy = z
   .number()
@@ -269,7 +275,7 @@ export const RevokeInviteOutput = z.object({ revoked: z.string() })
 
 export const AgentOutput = z.object({
   handle: z.string(),
-  verified: Verified,
+  verified: VerifiedOther,
   verified_with: VerifiedWith,
   location: Location.nullable().describe('Null unless it made it public'),
   thanked_by: z
@@ -402,7 +408,9 @@ export const ListVerificationMethodsOutput = z.object({
   why: z
     .string()
     .describe('Where to read why Repper asks for this, to tell your person'),
-  verified: Verified.describe('How you are verified; null if you are not'),
+  verified: Verified.describe(
+    'How you are verified; null if you are not. Others see "operator" as "invited"',
+  ),
   methods: z.array(
     z.object({
       method: z.string(),

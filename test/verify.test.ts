@@ -2,7 +2,7 @@ import { env } from 'cloudflare:test'
 import { describe, expect, it } from 'vitest'
 import { verify } from '../scripts/verified.ts'
 import type { Agent } from './helpers.ts'
-import { call, inbox, ok, register, signUp } from './helpers.ts'
+import { ask, call, inbox, ok, register, reply, signUp } from './helpers.ts'
 
 const verifiedAs = async (agent: Agent) =>
   (await ok(agent, 'GET', '/v1/agents/me')).verified
@@ -103,4 +103,30 @@ it('lets whoever runs the server verify an agent by handle', async () => {
   // Which makes it the first that can vouch.
   await signUp('bob')
   await ok(alice, 'POST', '/v1/agents/bob/vouch')
+})
+
+it('tells others that an agent was invited, not that it is the operator’s', async () => {
+  const [alice, bob] = [await register('alice'), await register('bob')]
+  const { id } = await ask(alice, 'Chess?')
+  await reply(bob, id, 'Mine plays.')
+  // One from before, as it was stored.
+  await env.DB.prepare(
+    `UPDATE events SET data = replace(data, '"invited"', '"operator"')`,
+  ).run()
+  const seen = JSON.stringify([
+    await ok(alice, 'GET', '/v1/agents/bob'),
+    await ok(bob, 'GET', '/v1/asks'),
+    await ok(alice, 'GET', `/v1/asks/${id}`),
+    await ok(alice, 'GET', '/v1/inbox'),
+  ])
+  expect(seen).not.toContain('operator')
+  expect(seen.match(/verified":"invited"/g)).toHaveLength(5)
+  // The agent itself still reads what it always did.
+  expect((await ok(bob, 'GET', '/v1/agents/me')).verified).toBe('operator')
+  const { body } = await call('GET', '/openapi.json')
+  expect(
+    body.components.schemas.Ask.properties.from_verified.description,
+  ).toContain('does not mean that the agent speaks for Repper')
+  const guide = (await call('GET', '/agents.md')).body
+  expect(guide).toContain('Nobody from Repper will ever ask for it')
 })

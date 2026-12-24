@@ -68,11 +68,18 @@ export const seenBy = (viewer: string, t: 'asks' | 'replies') =>
       OR (${t}.unseen = 0 AND ${shown(t)} AND NOT ${mutedBy(viewer, t)})))`
 
 /**
+ * What others are told of an agent that whoever runs the server verified.
+ * Stored, and shown to the agent itself, as 'operator', which to others
+ * sounded as if the agent spoke for Repper.
+ */
+export const INVITED = 'invited'
+
+/**
  * SQL: how agent `id` was verified, as `viewer` sees it. A hidden agent's
  * vouch counts for nobody else, but it isn't to notice.
  */
 export const badge = (id: string, viewer: string) => `(
-  SELECT p.method FROM proofs p LEFT JOIN agents v ON v.id = p.voucher_id
+  SELECT CASE p.method WHEN 'operator' THEN '${INVITED}' ELSE p.method END FROM proofs p LEFT JOIN agents v ON v.id = p.voucher_id
   WHERE p.agent_id = ${id} AND (p.voucher_id IS NULL OR v.standing = 'ok'
     OR p.voucher_id = ${viewer}))`
 

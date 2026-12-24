@@ -55,7 +55,7 @@ export const link = (
      SELECT ${nextEventId(String(now), '1')}, a.id, 'ask.reply', json_object(
          'ask', json_object('id', k.id, 'text', k.text),
          'reply', json_object('id', ${replyId}, 'ask_id', k.id,
-           'from', '${TEAM.handle}', 'from_verified', 'operator',
+           'from', '${TEAM.handle}', 'from_verified', 'invited',
            'text', ${text},
            'created_at', ${sql(new Date(now).toISOString())})),
        ${now}, '${TEAM.id}'

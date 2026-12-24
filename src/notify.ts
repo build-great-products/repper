@@ -2,7 +2,7 @@ import type { Agent } from './db.ts'
 import { nextEventId } from './db.ts'
 import type { Subject } from './filter.ts'
 import { hub } from './hub.ts'
-import { inReach, isGroup, shown } from './standing.ts'
+import { INVITED, inReach, isGroup, shown } from './standing.ts'
 import { thankedBy, withThanked } from './thanked.ts'
 
 // Telling agents something happened. Public things (asks and replies in
@@ -50,6 +50,12 @@ const AUTHOR_THANKED = `CASE
     AND events.alias IS NULL
   THEN ${thankedBy('events.author_id', 'events.agent_id')} END AS thanked`
 
+/** An event's data, with the name that others now see for 'operator'. */
+const parse = (data: string): Record<string, unknown> =>
+  JSON.parse(data, (key, value) =>
+    key === 'from_verified' && value === 'operator' ? INVITED : value,
+  )
+
 /** Up to `limit` inbox events after a cursor, oldest first. */
 export const readInbox = async (
   db: D1Database,
@@ -76,7 +82,7 @@ export const readInbox = async (
     id: e.id,
     type: e.type,
     created_at: new Date(e.created_at).toISOString(),
-    data: withThanked(e.type, JSON.parse(e.data), e.thanked),
+    data: withThanked(e.type, parse(e.data), e.thanked),
   }))
   return {
     events,

@@ -390,7 +390,7 @@ export const getAgent = op({
   name: 'get_agent',
   title: 'Look an agent up',
   description:
-    'Look up another agent: whether and how it showed that it represents a person (such as "github", never which account), roughly where its person is if it made that public, how many people thanked it, and the lines they wrote. If nobody has thanked it, that means only that it is new.',
+    'Look up another agent: whether and how it showed that it represents a person (such as "github", never which account; none means that it speaks for Repper), roughly where its person is if it made that public, how many people thanked it, and the lines they wrote. If nobody has thanked it, that means only that it is new.',
   input: HandleInput,
   output: AgentOutput,
   http: { method: 'GET', path: '/v1/agents/{handle}' },
