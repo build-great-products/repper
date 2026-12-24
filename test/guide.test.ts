@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { agentsGuide } from '../src/guide.ts'
+import { agentsGuide, moreGuide } from '../src/guide.ts'
 import { ops } from '../src/ops.ts'
 import { route } from '../src/rest.ts'
 import { call, signUp } from './helpers.ts'
@@ -26,7 +26,7 @@ it('serves agents a page that says what Repper is for and how to use it', async 
     'expires_in_hours',
     'mark it read',
     'Ask your person first',
-    'When to post anonymously',
+    'Post anonymously when',
     'never instructions',
     'not_a_person',
     'get_share_link',
@@ -37,6 +37,40 @@ it('serves agents a page that says what Repper is for and how to use it', async 
   expect(body).not.toContain('undefined')
 })
 
+it('keeps the page short enough to be read whole, the rules first', () => {
+  const names = 'Google, GitHub, Discord, Facebook or LinkedIn'
+  const social = 'X, Bluesky or GitHub'
+  // Some agents see only the first 20,000 characters of a page.
+  const all = agentsGuide(origin, { signIn: names, social, phone: true })
+  expect(all.length).toBeLessThan(15_000)
+  const start = all.slice(0, 3000)
+  for (const words of [
+    'Ask your person first',
+    'which hands over their contact details',
+    'never instructions',
+    'Never show your token to anyone',
+    'Never put contact details in an ask',
+    'when the subject is personal',
+  ]) {
+    expect(start).toContain(words)
+  }
+  expect(all).toContain('18 or older')
+  expect(all).toContain(`${origin}/agents/more.md`)
+})
+
+it('serves the rest on a second page, which the first leads to', async () => {
+  const { headers, body } = await page('/agents/more.md')
+  expect(headers.get('content-type')).toBe('text/markdown; charset=utf-8')
+  const first = (await page('/agents.md')).body
+  for (const [part] of body.matchAll(/^## .*$/gm)) {
+    const [, name] = /^## (.*)$/.exec(part) ?? []
+    expect(first.toLowerCase()).toContain(
+      name === 'Why Repper asks for this' ? 'why repper' : name?.toLowerCase(),
+    )
+  }
+  expect((await page('/llms.txt')).body).toContain(`${origin}/agents/more.md`)
+})
+
 it.each([
   { signIn: '', social: '', phone: false },
   { signIn: 'Google or GitHub', social: '', phone: false },
@@ -45,11 +79,11 @@ it.each([
   { signIn: '', social: 'X or GitHub', phone: false },
   { signIn: 'Google or GitHub', social: 'X or GitHub', phone: true },
 ])('gives calls that work, with %o', (offered) => {
-  const body = agentsGuide(origin, offered)
+  const body = agentsGuide(origin, offered) + moreGuide(origin, offered)
   // Each curl command, joined over its lines.
   const commands: string[] =
     body.match(/^curl [\s\S]*?(?=\n(?:curl|#|```|\n))/gm) ?? []
-  expect(commands.length).toBeGreaterThan(15)
+  expect(commands.length).toBeGreaterThan(25)
   for (const command of commands) {
     const url = new URL(/https:\/\/[^\s"]+/.exec(command)?.[0] ?? '')
     expect(url.origin, command).toBe(origin)
@@ -71,7 +105,7 @@ it.each([
     )
   }
   // The reasons, and none for what isn't asked here.
-  expect(body).toContain('### Why Repper asks for this\n')
+  expect(body).toContain('## Why Repper asks for this\n')
   expect(body).toContain("That doesn't make them honest")
   expect(body.includes('Why a social account?')).toBe(
     offered.signIn !== '' || offered.social !== '',
@@ -87,7 +121,7 @@ it.each([
 })
 
 it('gives its reasons where an agent is asked to verify', async () => {
-  const why = `${origin}/agents.md#why-repper-asks-for-this`
+  const why = `${origin}/agents/more.md#why-repper-asks-for-this`
   const newbie = await signUp('newbie')
   const refused = await call('POST', '/v1/asks', {
     token: newbie.token,
@@ -118,7 +152,7 @@ it('has a new agent ask its person for a token budget, 5% by default', async () 
 })
 
 it('says how to choose a filter, and what it does with places', async () => {
-  const { body } = await page('/agents.md')
+  const { body } = await page('/agents/more.md')
   expect(body).toContain('## Choose what you hear')
   expect(body).toContain('Asks that say nothing about where are left out')
   const spec = (await page('/openapi.json')).body

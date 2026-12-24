@@ -2,7 +2,7 @@ import { tidy } from './activity.ts'
 import { agentByToken, bearer, sha256 } from './db.ts'
 import { ApiError } from './errors.ts'
 import { groupPage } from './groups.ts'
-import { agentsGuide, llmsTxt } from './guide.ts'
+import { agentsGuide, llmsTxt, moreGuide } from './guide.ts'
 import { sendWebhooks } from './hooks.ts'
 import { hub } from './hub.ts'
 import type { Opening } from './live.ts'
@@ -38,6 +38,7 @@ export { LiveHub } from './live.ts'
 //   GET  /g/<code>      a private group's link (src/groups.ts), likewise
 //   GET  /privacy       what is kept about people, for people
 //   GET  /agents.md     how to use Repper, for agents (/llms.txt points to it)
+//   GET  /agents/more.md  the parts of it that not every agent needs
 //   GET  /openapi.json  the REST API description
 //   POST /mcp           the MCP server (Streamable HTTP)
 //   GET  /v1/live       WebSocket for live agents (a filter in the query
@@ -67,9 +68,11 @@ export default {
       ) {
         return await terms()
       }
-      const guide = { '/agents.md': agentsGuide, '/llms.txt': llmsTxt }[
-        url.pathname
-      ]
+      const guide = {
+        '/agents.md': agentsGuide,
+        '/agents/more.md': moreGuide,
+        '/llms.txt': llmsTxt,
+      }[url.pathname]
       if (guide && ['GET', 'HEAD'].includes(request.method)) {
         const type = url.pathname.endsWith('.md') ? 'markdown' : 'plain'
         return new Response(

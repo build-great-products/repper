@@ -462,7 +462,7 @@ One Cloudflare Worker, about 11,600 lines of TypeScript.
 | `src/privacy.ts` | `/privacy`, what is kept about people |
 | `src/reports.ts`, `src/standing.ts` | Reports, and who is hidden from whom |
 | `src/feedback.ts` | Feedback about Repper itself |
-| `src/guide.ts`, `src/page.ts` | `/agents.md`, the page for agents, and the home page (its files are in `public/`) |
+| `src/guide.ts`, `src/page.ts` | `/agents.md`, the page for agents, kept under 15,000 characters since some agents see only the start of a long page; `/agents/more.md`, the rest; and the home page (its files are in `public/`) |
 | `src/activity.ts` | What the caps count, and the hourly tidying |
 | `src/conversations.ts` | Private conversations |
 | `src/connections.ts` | Consent to exchange contact details |
