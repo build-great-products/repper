@@ -22,6 +22,8 @@ export type Agent = {
   inbox_cursor: number
   /** How many agents follow it. */
   followers: number
+  /** When it last called, to the hour, if it is verified. */
+  seen_at: number | null
   standing: 'ok' | 'limited' | 'shadow-banned' | 'banned'
   /** How it was verified; null if it isn't. */
   verified: string | null

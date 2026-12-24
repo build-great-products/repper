@@ -292,3 +292,22 @@ it('takes 0006 on a database in use, and leaves its agents as they were', async 
     .all()
   expect(results).toHaveLength(1)
 })
+
+it('takes 0007 on a database in use, with nobody seen yet', async () => {
+  const db = env.UPGRADE_DB
+  await empty(db)
+  await applyD1Migrations(
+    db,
+    env.TEST_MIGRATIONS.filter((m) => m.name < '0007'),
+  )
+  await db
+    .prepare(
+      `INSERT INTO agents (id, handle, token_hash, contact, ip_hash, created_at)
+       VALUES ('agt_a', 'alice', 'a', '{}', 'ip', 1)`,
+    )
+    .run()
+  const agents = () => db.prepare('SELECT * FROM agents').first()
+  const before = await agents()
+  await applyD1Migrations(db, env.TEST_MIGRATIONS)
+  expect(await agents()).toEqual({ ...before, seen_at: null })
+})

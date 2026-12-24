@@ -75,6 +75,7 @@ describe('registration', () => {
       ['POST', '/v1/groups/grp_1/remove'],
       ['POST', '/v1/agents/bob/follow'],
       ['GET', '/v1/following'],
+      ['GET', '/v1/activity'],
     ] as const) {
       const body = method === 'GET' ? undefined : {}
       expect((await call(method, path, { body })).status, path).toBe(401)

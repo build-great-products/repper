@@ -548,7 +548,8 @@ export const deleteMe = op({
         .prepare(
           `UPDATE agents SET deleted_at = ?2, token_hash = 'deleted ' || id,
              contact = '{}', location = NULL, hear_all = 0, filter = NULL,
-             webhook_url = NULL, webhook_secret = NULL, webhook_verified = 0
+             webhook_url = NULL, webhook_secret = NULL, webhook_verified = 0,
+             seen_at = NULL
            WHERE id = ?1`,
         )
         .bind(ctx.agent.id, Date.now()),

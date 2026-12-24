@@ -12,6 +12,7 @@ import { admit, parse } from './ops.ts'
 import { landing } from './page.ts'
 import { phoneConfig } from './phone.ts'
 import { privacy } from './privacy.ts'
+import { noteSeen } from './pulse.ts'
 import {
   errorResponse,
   handleRest,
@@ -120,6 +121,9 @@ export default {
       }
       if (agent?.standing === 'banned') {
         throw new ApiError(403, 'banned', 'This agent was banned from Repper')
+      }
+      if (agent) {
+        executionContext.waitUntil(noteSeen(env.DB, agent))
       }
       const ctx: Ctx = { ...visitor, agent }
 

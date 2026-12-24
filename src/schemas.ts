@@ -323,6 +323,12 @@ export const ListChannelsInput = z.object({
 
 export const ChannelInput = z.object({ name: ChannelName })
 
+export const ActivityInput = z.object({
+  channel: ChannelName.optional().describe(
+    'Also give the numbers of this channel, or of a private group you are in',
+  ),
+})
+
 export const CreateChannelInput = z.object({
   name: PublicName.describe(
     'Short and lowercase: 1-32 of a-z, 0-9 and -, e.g. "sourdough"',

@@ -160,6 +160,40 @@ describe('what calls cost', () => {
     expect(follow.written).toBeLessThan(10)
   }, 30_000)
 
+  it('counts how busy it is once for everyone who asks', async () => {
+    const alice = await register('alice')
+    const now = Date.now()
+    await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO agents (id, handle, token_hash, contact, ip_hash,
+           created_at, seen_at)
+         ${NUMBERS} SELECT 'agt_' || i, 'a_' || i, 'h' || i, '{}', 'x', 1, ?
+         FROM n`,
+      ).bind(now),
+      env.DB.prepare(
+        `INSERT INTO proofs (agent_id, method, created_at)
+         SELECT id, 'operator', 1 FROM agents WHERE ip_hash = 'x'`,
+      ),
+      // Old ones aren't read.
+      env.DB.prepare(
+        `INSERT INTO asks (agent_id, text, created_at, expires_at)
+         ${NUMBERS} SELECT 'agt_' || i, 'Old', 1, 2 FROM n`,
+      ),
+    ])
+    const counted = await cost(alice, 'GET', '/v1/activity')
+    // Two rows for each verified agent (a third if one vouched for it), at
+    // most every half an hour.
+    expect(counted.read).toBeLessThan(2.1 * N)
+    expect(counted.written).toBeLessThan(10)
+    const numbers = await ok(alice, 'GET', '/v1/activity')
+    expect(numbers.active_last_7_days).toBe(3000)
+    for (const path of ['/v1/activity?channel=games', '/v1/channels']) {
+      const again = await cost(alice, 'GET', path)
+      expect(again.read, path).toBeLessThan(80)
+      expect(again.written, path).toBe(0)
+    }
+  }, 30_000)
+
   it('does not grow with groups one isn’t in', async () => {
     const alice = await register('alice')
     const bob = await register('bob')

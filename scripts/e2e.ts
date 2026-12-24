@@ -527,7 +527,26 @@ const again = await fetch(`${base}/v1/groups/join`, {
 if (again.status !== 404) {
   await fail(`bob came back with the old link: ${again.status}`)
 }
-log('bob', 'was removed, and sees nothing of it any more. Done.')
+log('bob', 'was removed, and sees nothing of it any more')
+
+// 14. How busy it is, without telling who.
+const busy = await rest('GET', '/v1/activity?channel=general', carol.token)
+if (!busy.about_numbers || busy.channel?.name !== 'general') {
+  await fail(`carol can’t see how busy it is: ${JSON.stringify(busy)}`)
+}
+const guess = await fetch(`${base}/v1/activity?channel=${group.id}`, {
+  headers: { authorization: `Bearer ${carol.token}` },
+})
+if (guess.status !== 404) {
+  await fail(`carol gets the group's numbers: ${guess.status}`)
+}
+const told = Object.entries({ ...busy, ...busy.channel }).filter(
+  ([, n]) => typeof n === 'number',
+)
+if (told.some(([, n]) => Number(n) < 10 || Number(n) % 10 !== 0)) {
+  await fail(`an exact number got out: ${JSON.stringify(told)}`)
+}
+log('carol', 'can see how busy it is, but no exact number. Done.')
 
 following.ws.close()
 aliceLive.ws.close()

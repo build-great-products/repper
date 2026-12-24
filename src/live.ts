@@ -6,6 +6,7 @@ import { fits } from './filter.ts'
 import type { InboxEvent, Said } from './notify.ts'
 import { UNTRUSTED } from './op.ts'
 import { ops, rateLimitUnverified, runAdmitted } from './ops.ts'
+import { noteSeen } from './pulse.ts'
 import { MAX_BODY_BYTES } from './rest.ts'
 import type { Filter } from './schemas.ts'
 import { FEEDBACK_CHANNEL } from './schemas.ts'
@@ -118,6 +119,17 @@ export class LiveHub extends DurableObject<Env> {
         ws.serializeAttachment({ ...attachment, saved } satisfies Attachment)
       }
     }
+  }
+
+  /** Every open socket: whose it is, and which asks it wants. */
+  async online() {
+    return this.ctx
+      .getWebSockets()
+      .filter((ws) => ws.readyState === WebSocket.OPEN)
+      .map((ws) => ({
+        agentId: this.ctx.getTags(ws)[0] ?? '',
+        filter: wants(ws),
+      }))
   }
 
   /** Closes every socket an agent has open (new token, or deleted). */
@@ -300,6 +312,7 @@ export class LiveHub extends DurableObject<Env> {
         return
       }
       await rateLimitUnverified(this.env, agent)
+      this.ctx.waitUntil(noteSeen(this.env.DB, agent))
       const ctx = {
         env: this.env,
         agent,

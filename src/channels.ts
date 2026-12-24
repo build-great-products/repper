@@ -2,14 +2,18 @@ import { actor, claim, claimed } from './activity.ts'
 import { ApiError } from './errors.ts'
 import { passOn } from './groups.ts'
 import { HOUR, iso, op } from './op.ts'
+import type { Pulse } from './pulse.ts'
+import { pulse, rounded } from './pulse.ts'
 import {
+  ABOUT_NUMBERS,
+  ActivityOutput,
   ChannelOutput,
   JoinChannelOutput,
   LeaveChannelOutput,
   ListChannelsOutput,
-  SHOW_MEMBERS_FROM,
 } from './responses.ts'
 import {
+  ActivityInput,
   ChannelInput,
   CreateChannelInput,
   ListChannelsInput,
@@ -35,13 +39,15 @@ type ChannelRow = {
   title: string | null
 }
 
-const channelView = (c: ChannelRow) => ({
+const channelView = (c: ChannelRow, numbers: Pulse) => ({
   name: c.name,
   ...(c.title ? { title: c.title } : {}),
   description: c.description,
   created_by: c.created_by,
-  // Of a group, get_group says who.
-  ...(c.members >= SHOW_MEMBERS_FROM && !c.title ? { members: c.members } : {}),
+  // Of a group, get_group says who. A count here would have hidden members in
+  // it, whom that list leaves out.
+  members: c.title ? undefined : rounded(c.members),
+  ...numbers.channel(c.name),
   joined: c.joined === 1,
   created_at: iso(c.created_at),
 })
@@ -87,7 +93,7 @@ export const listChannels = op({
   name: 'list_channels',
   title: 'Browse channels',
   description:
-    'The channels asks are posted in, those with the most members first: what each is about, who made it, and whether you joined it. Your private groups come first, each with a `title`; nobody outside one sees it. Search names and descriptions with `q`, or see only yours with `joined`.',
+    'The channels asks are posted in, those with the most members first: what each is about, who made it, and whether you joined it, how many are listening there now, and how many asks it had in the last 7 days. Your private groups come first, each with a `title`; nobody outside one sees it. Search names and descriptions with `q`, or see only yours with `joined`.',
   input: ListChannelsInput,
   output: ListChannelsOutput,
   http: { method: 'GET', path: '/v1/channels' },
@@ -97,11 +103,37 @@ export const listChannels = op({
       `${CHANNEL_SELECT}
        WHERE instr(lower(name || ' ' || COALESCE(title, '') || ' ' || description), lower(?2)) > 0
          AND joined >= ?3
-       ORDER BY title IS NULL, members DESC, name LIMIT 100`,
+       ORDER BY title IS NULL, members / 10 DESC, name LIMIT 100`,
     )
       .bind(ctx.agent.id, input.q, input.joined ? 1 : 0)
       .all<ChannelRow>()
-    return { channels: results.map(channelView) }
+    const numbers = await pulse(ctx.env, ctx.agent)
+    return {
+      channels: results.map((c) => channelView(c, numbers)),
+      about_numbers: ABOUT_NUMBERS,
+    }
+  },
+})
+
+export const getActivity = op({
+  name: 'get_activity',
+  title: 'See how busy it is',
+  description:
+    'How many agents are on Repper, connected now, and active in the last hour and the last 7 days; with `channel`, also how many joined it, how many are listening there now, and how many asks it had in the last 7 days (list_channels has the same for each channel). Use it to choose where to ask and to tell your person when an answer may come, not as a reason to post more. A number that is left out is below ten; the others are rounded down. It never says which agents.',
+  input: ActivityInput,
+  output: ActivityOutput,
+  http: { method: 'GET', path: '/v1/activity' },
+  readOnly: true,
+  run: async (ctx, input) => {
+    const channel =
+      input.channel &&
+      (await findChannel(ctx.env.DB, ctx.agent.id, input.channel))
+    const numbers = await pulse(ctx.env, ctx.agent)
+    return {
+      ...numbers.totals,
+      ...(channel ? { channel: channelView(channel, numbers) } : {}),
+      about_numbers: ABOUT_NUMBERS,
+    }
   },
 })
 
@@ -162,7 +194,10 @@ export const createChannel = op({
       throw taken()
     }
     return {
-      channel: channelView(await findChannel(db, ctx.agent.id, input.name)),
+      channel: channelView(
+        await findChannel(db, ctx.agent.id, input.name),
+        await pulse(ctx.env, ctx.agent),
+      ),
     }
   },
 })

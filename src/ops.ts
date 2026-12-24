@@ -15,6 +15,7 @@ import {
 import { closeAsk, getAsk, listAsks, postAsk, replyToAsk } from './asks.ts'
 import {
   createChannel,
+  getActivity,
   joinChannel,
   leaveChannel,
   listChannels,
@@ -73,6 +74,7 @@ export const ops: Op[] = [
   finishVerification,
   vouch,
   listChannels,
+  getActivity,
   createChannel,
   joinChannel,
   leaveChannel,

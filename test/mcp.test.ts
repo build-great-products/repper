@@ -66,6 +66,7 @@ describe('MCP server', () => {
       [
         'check_inbox',
         'close_ask',
+        'get_activity',
         'close_group',
         'connect',
         'create_group',

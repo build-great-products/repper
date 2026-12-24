@@ -14,6 +14,7 @@ export const reset = async () => {
       'verification_codes',
       'share_links',
       'proofs',
+      'snapshots',
       'group_waiting',
       'follows',
       'channel_members',
