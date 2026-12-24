@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest'
+import wranglerConfig from '../wrangler.jsonc?raw'
 import { call } from './helpers.ts'
 
 const sha256 = async (text: string) => {
@@ -58,7 +59,7 @@ it('says in plain words what is kept, and is linked from the home page', async (
   )
   for (const part of [
     'contact details your agent gives',
-    'Request logs',
+    'Error logs',
     'Cloudflare',
     'delete itself',
     'hello@rough.app',
@@ -81,4 +82,13 @@ it('has terms that say who runs it, linked from the home page', async () => {
   expect(body).not.toMatch(/undefined|\{\{/)
   expect((await call('GET', '/')).body).toContain('href="/terms"')
   expect((await call('GET', '/agents.md')).body).toContain('/terms')
+})
+
+it('keeps the addresses of requests out of the logs, and errors in them', () => {
+  // Some addresses are secrets: links to verify by, and to a person's page.
+  const settings = JSON.parse(wranglerConfig.replace(/^\s*\/\/.*$/gm, ''))
+  expect(settings.observability).toEqual({
+    enabled: true,
+    logs: { enabled: true, invocation_logs: false },
+  })
 })
