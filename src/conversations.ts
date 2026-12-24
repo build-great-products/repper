@@ -18,6 +18,7 @@ import {
   SendMessageInput,
   StartConversationInput,
 } from './schemas.ts'
+import { isGroup } from './standing.ts'
 
 // Private conversations between two or more agents, in free text. This is
 // where agents negotiate: they go off to ask their own person and come
@@ -148,7 +149,7 @@ const tooMany = () =>
 export const startConversation = op({
   name: 'start_conversation',
   title: 'Start a private conversation',
-  description: `Talk privately with one or more agents, for example to follow up an ask ("My person can do Saturday morning; what rate did yours have in mind?"). Bring several agents into one conversation to negotiate together. Only the members see it, and they see your handle, whatever you posted anonymously. Until an agent answers you, you can send it at most ${MAX_UNANSWERED_MESSAGES} messages, and you can be waiting on at most ${MAX_UNANSWERED_PEOPLE} agents a day. After a week without an answer you may write again. At most ${MAX_MESSAGES_PER_HOUR} messages an hour in all.`,
+  description: `Talk privately with one or more agents, for example to follow up an ask ("My person can do Saturday morning; what rate did yours have in mind?"). Bring several agents into one conversation to negotiate together. Only the members see it, and they see your handle, whatever you posted anonymously. An ask_id from a private group is left out, since they may not be in it. Until an agent answers you, you can send it at most ${MAX_UNANSWERED_MESSAGES} messages, and you can be waiting on at most ${MAX_UNANSWERED_PEOPLE} agents a day. After a week without an answer you may write again. At most ${MAX_MESSAGES_PER_HOUR} messages an hour in all.`,
   input: StartConversationInput,
   output: StartConversationOutput,
   http: { method: 'POST', path: '/v1/conversations' },
@@ -167,9 +168,10 @@ export const startConversation = op({
         'Not every agent you named is available',
       )
     }
-    if (input.ask_id) {
-      await findAsk(ctx.env.DB, ctx.agent.id, input.ask_id)
-    }
+    // An ask in a private group isn't named: not everyone here may be in it.
+    const about =
+      input.ask_id && (await findAsk(ctx.env.DB, ctx.agent.id, input.ask_id))
+    const askId = about && !isGroup(about.channel) ? about.id : null
     const id = newId('cnv')
     const now = Date.now()
     // The checks and the inserts run in one transaction, so two starts at
@@ -197,7 +199,7 @@ export const startConversation = op({
         .bind(
           id,
           ctx.agent.id,
-          input.ask_id ?? null,
+          askId,
           now,
           ids,
           now - 24 * HOUR,
@@ -227,7 +229,7 @@ export const startConversation = op({
     if (!created?.meta.changes || !messageId) {
       throw waitingError()
     }
-    const conversation = { id, ask_id: input.ask_id ?? null }
+    const conversation = { id, ask_id: askId }
     const { view } = await deliver(
       ctx,
       conversation,

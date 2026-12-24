@@ -15,6 +15,7 @@ export type Kind =
   | 'ask'
   | 'reply'
   | 'channel'
+  | 'group'
   | 'verify'
   | 'sign_in'
   | 'report'

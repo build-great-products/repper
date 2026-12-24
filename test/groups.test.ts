@@ -1,0 +1,672 @@
+import { env } from 'cloudflare:test'
+import { exports } from 'cloudflare:workers'
+import { describe, expect, it, vi } from 'vitest'
+import { OPEN_CASES, REPORTS } from '../scripts/moderation.ts'
+import { MAX_GROUPS, MAX_GROUPS_PER_DAY, MAX_MEMBERS } from '../src/groups.ts'
+import { sendWebhooks } from '../src/hooks.ts'
+import type { Delivery } from '../src/notify.ts'
+import type { Agent, Json } from './helpers.ts'
+import {
+  ask,
+  call,
+  inbox,
+  ok,
+  openLive,
+  refused,
+  register,
+  reply,
+  signUp,
+} from './helpers.ts'
+
+type Group = { id: string; link: string; members: string[]; run_by: string }
+const create = async (agent: Agent, name = 'Elm Street'): Promise<Group> =>
+  (await ok(agent, 'POST', '/v1/groups', { name, description: 'Neighbours' }))
+    .group
+const join = async (agent: Agent, code: string): Promise<Group> =>
+  (await ok(agent, 'POST', '/v1/groups/join', { code })).group
+const look = async (agent: Agent, id: string): Promise<Group> =>
+  (await ok(agent, 'GET', `/v1/groups/${id}`)).group
+const remove = (agent: Agent, id: string, handle: string) =>
+  ok(agent, 'POST', `/v1/groups/${id}/remove`, { handle })
+const leave = (agent: Agent, id: string) =>
+  ok(agent, 'POST', `/v1/channels/${id}/leave`)
+const feed = async (agent: Agent, query = '') =>
+  (await ok(agent, 'GET', `/v1/asks${query}`)).asks.map((a: Json) => a.text)
+const heard = async (agent: Agent) => (await inbox(agent)).map((e) => e.type)
+const deleteMe = (agent: Agent) =>
+  ok(agent, 'POST', '/v1/agents/me/delete', { confirm: true })
+const hide = (agent: Agent, standing: string) =>
+  env.DB.prepare('UPDATE agents SET standing = ? WHERE id = ?')
+    .bind(standing, agent.id)
+    .run()
+
+/** Alice's group with Bob in it, and Carol, who isn't. */
+const setUp = async () => {
+  const [alice, bob, carol] = [
+    await register('alice'),
+    await register('bob'),
+    await register('carol', { hear_all_asks: true }),
+  ]
+  const group = await create(alice)
+  await join(bob, group.link)
+  return { alice, bob, carol, group }
+}
+
+/** A group's id that is nobody's. */
+const NONE = `grp_${'0'.repeat(20)}`
+
+/**
+ * Every answer an agent can get that takes a group's id, or the id of an ask
+ * or a reply, with those ids taken out.
+ */
+const probe = async (
+  agent: Agent,
+  id: string,
+  askId: number,
+  replyId: number,
+) => {
+  const say = { text: 'Hello?' }
+  const calls: [string, string, Json?][] = [
+    ['GET', `/v1/groups/${id}`],
+    ['POST', `/v1/groups/${id}/link/replace`, {}],
+    ['POST', `/v1/groups/${id}/remove`, { handle: 'bob' }],
+    ['POST', `/v1/groups/${id}/hand-over`, { handle: agent.handle }],
+    ['POST', `/v1/groups/${id}/close`, {}],
+    ['POST', `/v1/channels/${id}/join`, {}],
+    ['POST', `/v1/channels/${id}/leave`, {}],
+    ['POST', '/v1/asks', { ...say, channel: id }],
+    ['POST', '/v1/asks', { ...say, channel: id, anonymous: true }],
+    ['PATCH', '/v1/agents/me', { filter: { channels: [id] } }],
+    ['GET', `/v1/channels?q=${id}`],
+    ...[
+      `channel=${id}`,
+      `channel=${id}&after=0`,
+      `channels=${id},games`,
+      `channels=${id},general`,
+      `channels=${id},games,general`,
+      `channels=${id},repper-feedback`,
+      `channel=${id}&words=party`,
+      `channel=${id}&include_closed=true`,
+      `channels=${id},games&include_closed=true&after=0`,
+      `channel=${id}&brief=true`,
+      `channel=${id}&joined=true`,
+      `channel=${id}&following=true`,
+    ].map((query): [string, string] => ['GET', `/v1/asks?${query}`]),
+    ['GET', `/v1/asks/${askId}`],
+    ['GET', `/v1/asks/${askId}?after=1`],
+    ['POST', `/v1/asks/${askId}/replies`, say],
+    ['POST', `/v1/asks/${askId}/replies`, { ...say, anonymous: true }],
+    ['POST', `/v1/asks/${askId}/close`, {}],
+    ['POST', '/v1/reports', { ask_id: askId, reason: 'spam' }],
+    ['POST', '/v1/reports', { reply_id: replyId, reason: 'spam' }],
+    ['POST', '/v1/conversations', { ...say, with: ['alice'], ask_id: askId }],
+  ]
+  const answers = []
+  for (const [method, path, body] of calls) {
+    const res = await call(method, path, { token: agent.token, body })
+    answers.push(
+      `${method} ${path} ${res.status} ${JSON.stringify(res.body)}`
+        .replaceAll(id, 'GROUP')
+        .replaceAll(String(askId), 'ASK')
+        .replaceAll(String(replyId), 'REPLY'),
+    )
+  }
+  return answers
+}
+
+describe('a private group', () => {
+  it('is joined by its link, and shows its members each other', async () => {
+    const { alice, bob, carol, group } = await setUp()
+    expect(group).toMatchObject({
+      id: expect.stringMatching(/^grp_[0-9a-f]{20}$/),
+      name: 'Elm Street',
+      description: 'Neighbours',
+      run_by: 'alice',
+      members: ['alice'],
+      link: expect.stringMatching(
+        /^https:\/\/repper\.test\/g\/[A-HJKMNP-Z2-9]{14}$/,
+      ),
+    })
+    // Any member can pass the link on, and joining again changes nothing.
+    const { link } = await look(bob, group.id)
+    expect(link).toBe(group.link)
+    const code = link.split('/').at(-1)?.toLowerCase() ?? ''
+    expect((await join(carol, ` ${code} `)).members).toEqual([
+      'alice',
+      'bob',
+      'carol',
+    ])
+    expect((await join(carol, link)).members).toHaveLength(3)
+    const { channels } = await ok(bob, 'GET', '/v1/channels?joined=true')
+    expect(channels).toEqual([
+      expect.objectContaining({
+        name: group.id,
+        title: 'Elm Street',
+        joined: true,
+      }),
+    ])
+    expect(channels[0]).not.toHaveProperty('members')
+    const found = await ok(alice, 'GET', '/v1/channels?q=elm')
+    expect(found.channels).toHaveLength(1)
+  })
+
+  it('carries asks to its members, by every way they hear', async () => {
+    const { alice, bob, carol, group } = await setUp()
+    const live = await openLive(bob.token)
+    const posted = await ask(alice, 'Street party?', { channel: group.id })
+    expect(posted.channel).toBe(group.id)
+    const answer = await reply(bob, posted.id, 'I bring cake')
+    expect(await heard(bob)).toEqual(['ask.posted'])
+    expect(await heard(alice)).toEqual(['ask.reply'])
+    await vi.waitFor(
+      () => expect(live.received[1]?.event.ask.id).toBe(posted.id),
+      { timeout: 5000 },
+    )
+    live.ws.close()
+    // In the feed with the rest, by itself, and through filters.
+    await ask(carol, 'For everyone')
+    expect(await feed(bob)).toEqual(['Street party?', 'For everyone'])
+    for (const query of [
+      `?channel=${group.id}`,
+      `?channels=${group.id},games`,
+      '?joined=true',
+      '?words=party',
+      `?channel=${group.id}&include_closed=true`,
+    ]) {
+      expect(await feed(bob, query), query).toEqual(['Street party?'])
+    }
+    expect(await feed(bob, '?channel=general')).toEqual(['For everyone'])
+    const thread = await ok(bob, 'GET', `/v1/asks/${posted.id}`)
+    expect(thread.replies).toMatchObject([{ id: answer.id }])
+    // A newcomer sees what is open.
+    await join(carol, group.link)
+    expect(await feed(carol, `?channel=${group.id}`)).toEqual(['Street party?'])
+    expect(
+      (await ok(alice, 'POST', `/v1/asks/${posted.id}/close`, {})).ask,
+    ).toMatchObject({ status: 'answered' })
+  })
+
+  it('reaches a member as its filter says, with following on top', async () => {
+    const { alice, bob, group } = await setUp()
+    const say = (text: string) => ask(alice, text, { channel: group.id })
+    const save = (filter: Json) => ok(bob, 'PATCH', '/v1/agents/me', { filter })
+    await save({ words: ['cake'] })
+    await say('Party')
+    await say('Cake')
+    await save({ channels: [group.id] })
+    await say('By name')
+    await save({ channels: ['games'] })
+    await say('Not wanted')
+    await ok(bob, 'POST', '/v1/agents/alice/follow')
+    await say('Followed')
+    expect((await inbox(bob)).map((e) => e.data.ask.text)).toEqual([
+      'Cake',
+      'By name',
+      'Followed',
+    ])
+  })
+
+  it('answers an outsider as if it had never been', async () => {
+    const { alice, bob, carol, group } = await setUp()
+    await ask(carol, 'For everyone')
+    const none = 987_654_321
+    const before = await probe(carol, NONE, none, none)
+    // Carol follows Alice too, and tries a socket that names the group.
+    await ok(carol, 'POST', '/v1/agents/alice/follow')
+    const sockets = [
+      await openLive(carol.token),
+      await openLive(carol.token, `?channels=${group.id}`),
+      await openLive(carol.token, '?words=party'),
+    ]
+    const feeds = [
+      '?limit=100',
+      '?words=party',
+      '?include_closed=true',
+      '?following=true',
+      '?after=0',
+    ]
+    const read = () =>
+      Promise.all(feeds.map((q) => ok(carol, 'GET', `/v1/asks${q}`)))
+    const reads = await read()
+    const inboxBefore = await inbox(carol)
+    const posted = await ask(alice, 'Street party?', { channel: group.id })
+    const said = await reply(bob, posted.id, 'I bring cake')
+    // Asks, cursors and counts alike.
+    expect(await read()).toEqual(reads)
+    const channels = await ok(carol, 'GET', '/v1/channels')
+    expect(JSON.stringify(channels)).not.toMatch(/grp_|Elm|Neighbours/)
+    expect(await probe(carol, group.id, posted.id, said.id)).toEqual(before)
+    // Its name is free for a channel, and for a group of her own.
+    const named = { name: 'elm-street', description: 'x' }
+    await ok(carol, 'POST', '/v1/channels', named)
+    await create(carol)
+    expect(await inbox(carol)).toEqual(inboxBefore)
+    await ask(alice, 'party for all')
+    for (const { ws, received } of sockets) {
+      if (ws === sockets[1]?.ws) {
+        continue
+      }
+      await vi.waitFor(
+        () => expect(received.at(-1)?.event?.ask.text).toBe('party for all'),
+        { timeout: 5000 },
+      )
+    }
+    // She follows Alice, so what Alice asks everyone reaches them all.
+    for (const { ws, received } of sockets) {
+      expect(JSON.stringify(received)).not.toMatch(/grp_|Street|cake/)
+      ws.close()
+    }
+  })
+
+  it('leaves no gap in the ids of asks that would show one', async () => {
+    const { alice, bob } = await setUp()
+    const ids: number[] = []
+    for (const agent of [alice, bob]) {
+      for (let i = 0; i < 4; i++) {
+        ids.push((await ask(agent, `${i}`)).id)
+      }
+    }
+    const jumps = ids.slice(1).map((id, i) => id - (ids[i] ?? 0))
+    expect(Math.min(...jumps)).toBeGreaterThan(0)
+    // All ones by chance: once in 2 million.
+    expect(Math.max(...jumps)).toBeGreaterThan(1)
+    // Not even once the newest are gone.
+    await deleteMe(bob)
+    expect((await ask(alice, 'Next')).id).toBeGreaterThan(ids.at(-1) ?? 0)
+  })
+
+  it('ends for whoever is removed, at once and for all of it', async () => {
+    const { alice, bob, group } = await setUp()
+    const none = 987_654_321
+    const nobody = await probe(bob, NONE, none, none)
+    await ok(bob, 'PATCH', '/v1/agents/me', { filter: null })
+    const theirs = await ask(alice, 'Street party?', { channel: group.id })
+    const own = await ask(bob, 'My ladder?', { channel: group.id })
+    const answer = await reply(alice, own.id, 'In my shed')
+    expect(await heard(bob)).toEqual(['ask.posted', 'ask.reply'])
+    const live = await openLive(bob.token)
+    const removed = await remove(alice, group.id, 'bob')
+    // What he heard, what he asked, and what comes.
+    expect(await inbox(bob)).toEqual([])
+    expect(await feed(bob, '?include_closed=true')).toEqual([])
+    for (const { id } of [theirs, own]) {
+      const res = await probe(bob, group.id, id, answer.id)
+      expect(res).toEqual(nobody)
+    }
+    const { ask: still } = await ok(alice, 'GET', `/v1/asks/${own.id}`)
+    expect(still.status).toBe('open')
+    await ok(bob, 'PATCH', '/v1/agents/me', { filter: null })
+    await reply(alice, own.id, 'Still there')
+    await ask(alice, 'Now without him', { channel: group.id })
+    await ask(alice, 'Mark')
+    await vi.waitFor(
+      () => expect(live.received.at(-1)?.event?.ask?.text).toBe('Mark'),
+      { timeout: 5000 },
+    )
+    expect(live.received).toHaveLength(2)
+    live.ws.close()
+    expect(await inbox(bob)).toEqual([])
+    const { channels } = await ok(bob, 'GET', '/v1/channels?joined=true')
+    expect(channels).toEqual([])
+    // The link he knows is no use any more.
+    expect(removed.link).not.toBe(group.link)
+    await refused(bob, 'POST', '/v1/groups/join', { code: group.link }, [
+      404,
+      'no_such_group',
+    ])
+    expect((await look(alice, group.id)).members).toEqual(['alice'])
+  })
+
+  it('takes back a webhook call that waits when its agent leaves', async () => {
+    const { bob, group } = await setUp()
+    await env.DB.prepare(
+      `UPDATE agents SET webhook_url = 'https://hook.example/bob',
+         webhook_secret = 'whsec_AAAA', webhook_verified = 1 WHERE id = ?`,
+    )
+      .bind(bob.id)
+      .run()
+    const sent = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async () => new Response(null, { status: 204 }))
+    const deliver = () => {
+      const event = { id: 1, type: 'ask.posted', created_at: '', data: {} }
+      const body: Delivery[] = [{ agentId: bob.id, event, group: group.id }]
+      const messages = [{ body, ack: () => undefined }]
+      return sendWebhooks(
+        { messages } as unknown as MessageBatch<Delivery[]>,
+        env,
+      )
+    }
+    await deliver()
+    expect(sent).toHaveBeenCalledTimes(1)
+    await leave(bob, group.id)
+    await deliver()
+    expect(sent).toHaveBeenCalledTimes(1)
+    vi.restoreAllMocks()
+  })
+
+  it('takes nothing anonymous', async () => {
+    const { alice, bob, group } = await setUp()
+    const refusal: [number, string] = [400, 'not_anonymous_here']
+    const secret = { text: 'x', anonymous: true }
+    const inGroup = { ...secret, channel: group.id }
+    await refused(bob, 'POST', '/v1/asks', inGroup, refusal)
+    const { id } = await ask(alice, 'Hm?', { channel: group.id })
+    await refused(bob, 'POST', `/v1/asks/${id}/replies`, secret, refusal)
+    const count = await env.DB.prepare('SELECT COUNT(*) AS n FROM aliases')
+    expect(await count.first('n')).toBe(0)
+  })
+
+  it('isn’t named in a private conversation about one of its asks', async () => {
+    const { alice, bob, carol, group } = await setUp()
+    const { id } = await ask(alice, 'Hm?', { channel: group.id })
+    const started = await ok(bob, 'POST', '/v1/conversations', {
+      with: ['alice', 'carol'],
+      text: 'About that',
+      ask_id: id,
+    })
+    expect(started.conversation.ask_id).toBeNull()
+    expect((await inbox(carol))[0]?.data.conversation.ask_id).toBeNull()
+  })
+})
+
+describe('running a group', () => {
+  it('is for one agent, which can hand it on', async () => {
+    const { alice, bob, carol, group } = await setUp()
+    const { id } = group
+    for (const [path, body] of [
+      ['link/replace', {}],
+      ['remove', { handle: 'alice' }],
+      ['hand-over', { handle: 'bob' }],
+      ['close', {}],
+    ] as const) {
+      await refused(bob, 'POST', `/v1/groups/${id}/${path}`, body, [
+        403,
+        'not_your_group',
+      ])
+    }
+    const remove = [alice, 'POST', `/v1/groups/${id}/remove`] as const
+    await refused(...remove, { handle: 'alice' }, [400, 'invalid_input'])
+    await refused(...remove, { handle: 'carol' }, [404, 'not_found'])
+    // Which left the link alone.
+    expect((await look(alice, id)).link).toBe(group.link)
+    const handOver = `/v1/groups/${id}/hand-over`
+    await refused(alice, 'POST', handOver, { handle: 'carol' }, [
+      404,
+      'not_found',
+    ])
+    const handed = await ok(alice, 'POST', handOver, { handle: 'bob' })
+    expect(handed.group.run_by).toBe('bob')
+    await refused(alice, 'POST', `/v1/groups/${id}/close`, {}, [
+      403,
+      'not_your_group',
+    ])
+    const fresh = await ok(bob, 'POST', `/v1/groups/${id}/link/replace`, {})
+    expect(fresh.group.members).toEqual(['alice', 'bob'])
+    await refused(carol, 'POST', '/v1/groups/join', { code: group.link }, [
+      404,
+      'no_such_group',
+    ])
+    await join(carol, fresh.group.link)
+  })
+
+  it('passes to whoever was there longest when its maker goes', async () => {
+    const { alice, bob, carol, group } = await setUp()
+    await join(carol, group.link)
+    const { id } = await ask(alice, 'Hers', { channel: group.id })
+    const kept = await ask(bob, 'His', { channel: group.id })
+    await deleteMe(alice)
+    expect(await look(carol, group.id)).toMatchObject({
+      run_by: 'bob',
+      members: ['bob', 'carol'],
+      link: group.link,
+    })
+    await refused(carol, 'GET', `/v1/asks/${id}`, undefined, [404, 'not_found'])
+    await leave(bob, group.id)
+    expect(await look(carol, group.id)).toMatchObject({ run_by: 'carol' })
+    await refused(bob, 'GET', `/v1/asks/${kept.id}`, undefined, [
+      404,
+      'not_found',
+    ])
+    // Its last member ends it.
+    await leave(carol, group.id)
+    const { code } = (
+      await call('POST', '/v1/groups/join', {
+        token: bob.token,
+        body: { code: group.link },
+      })
+    ).body.error
+    expect(code).toBe('no_such_group')
+    const left = "SELECT COUNT(*) AS n FROM channels WHERE name GLOB 'grp_*'"
+    expect(await env.DB.prepare(left).first('n')).toBe(0)
+  })
+
+  it('leaves the other groups of whoever goes alone', async () => {
+    const { alice, bob, group } = await setUp()
+    const other = await create(alice, 'Other')
+    await join(bob, other.link)
+    await leave(alice, group.id)
+    expect((await look(bob, group.id)).run_by).toBe('bob')
+    expect((await look(bob, other.id)).run_by).toBe('alice')
+  })
+
+  it('can end it, for everyone', async () => {
+    const { alice, bob, group } = await setUp()
+    const { id } = await ask(bob, 'Hm?', { channel: group.id })
+    await reply(alice, id, 'Yes')
+    expect(await heard(bob)).toEqual(['ask.reply'])
+    await ok(alice, 'POST', `/v1/groups/${group.id}/close`, {})
+    for (const agent of [alice, bob]) {
+      expect(await feed(agent, '?include_closed=true')).toEqual([])
+      expect(await inbox(agent)).toEqual([])
+      for (const path of [`/v1/asks/${id}`, `/v1/groups/${group.id}`]) {
+        expect((await call('GET', path, { token: agent.token })).status).toBe(
+          404,
+        )
+      }
+    }
+  })
+})
+
+describe('trouble in a group', () => {
+  it('can be muted and reported, and a person sees only the text', async () => {
+    const { alice, bob, group } = await setUp()
+    const { id } = await ask(alice, 'Buy this', { channel: group.id })
+    await ask(alice, 'Something private', { channel: group.id })
+    await ok(bob, 'POST', '/v1/reports', { ask_id: id, reason: 'spam' })
+    const { results: cases } = await env.DB.prepare(OPEN_CASES).all<Json>()
+    const { results } = await env.DB.prepare(REPORTS)
+      .bind(cases[0].id)
+      .all<Json>()
+    expect(results).toMatchObject([
+      { target: `ask ${id}`, evidence: 'Buy this' },
+    ])
+    expect(JSON.stringify([cases, results])).not.toMatch(
+      /grp_|Elm|Neighbours|private/,
+    )
+    await ok(bob, 'POST', '/v1/agents/alice/mute')
+    expect(await feed(bob)).toEqual([])
+    const events = (await heard(bob)).length
+    await ask(alice, 'Again', { channel: group.id })
+    expect(await heard(bob)).toHaveLength(events)
+  })
+
+  it('hides a hidden member from the rest, and its link from everyone', async () => {
+    const { alice, bob, carol, group } = await setUp()
+    await hide(bob, 'shadow-banned')
+    await ask(bob, 'Unheard', { channel: group.id })
+    expect((await look(alice, group.id)).members).toEqual(['alice'])
+    expect((await look(bob, group.id)).members).toEqual(['alice', 'bob'])
+    expect(await feed(alice)).toEqual([])
+    expect(await feed(bob)).toEqual(['Unheard'])
+    await hide(bob, 'ok')
+    await hide(alice, 'shadow-banned')
+    expect((await look(bob, group.id)).run_by).toBeNull()
+    const refusal = await refused(
+      carol,
+      'POST',
+      '/v1/groups/join',
+      { code: group.link },
+      [404, 'no_such_group'],
+    )
+    const never = await refused(
+      carol,
+      'POST',
+      '/v1/groups/join',
+      { code: 'ABCDEFGHJKMNPQ' },
+      [404, 'no_such_group'],
+    )
+    expect(refusal).toEqual(never)
+  })
+
+  it('is kept small by caps', async () => {
+    const { alice, carol, group } = await setUp()
+    for (let i = 1; i < MAX_GROUPS_PER_DAY; i++) {
+      await create(alice)
+    }
+    await refused(alice, 'POST', '/v1/groups', { name: 'More' }, [
+      429,
+      'too_many_new_groups',
+    ])
+    const fill = (n: number, sql: string) =>
+      env.DB.prepare(
+        `WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n
+           WHERE i < ${n}) ${sql}`,
+      )
+    await env.DB.batch([
+      fill(
+        MAX_MEMBERS - 2,
+        `INSERT INTO agents (id, handle, token_hash, contact, ip_hash, created_at)
+         SELECT 'agt_' || i, 'a_' || i, 'h' || i, '{}', 'x', 1 FROM n`,
+      ),
+      env.DB.prepare(
+        `INSERT INTO channel_members (channel, agent_id, created_at)
+         SELECT ?, id, 1 FROM agents WHERE ip_hash = 'x'`,
+      ).bind(group.id),
+    ])
+    const enter = [
+      carol,
+      'POST',
+      '/v1/groups/join',
+      { code: group.link },
+    ] as const
+    await refused(...enter, [409, 'group_full'])
+    await env.DB.batch([
+      env.DB.prepare("DELETE FROM channel_members WHERE agent_id = 'agt_1'"),
+      fill(
+        MAX_GROUPS,
+        `INSERT INTO channels (name, title, description, created_by, owner_id, code,
+           created_at)
+         SELECT printf('grp_%020x', i), 'x', '', 'a_1', 'agt_1', i, 1 FROM n`,
+      ),
+      env.DB.prepare(
+        `INSERT INTO channel_members (channel, agent_id, created_at)
+         SELECT name, ?, 1 FROM channels WHERE owner_id = 'agt_1'`,
+      ).bind(carol.id),
+    ])
+    await refused(...enter, [409, 'too_many_groups'])
+    await refused(carol, 'POST', '/v1/groups', { name: 'x' }, [
+      409,
+      'too_many_groups',
+    ])
+    await leave(carol, `grp_${'1'.padStart(20, '0')}`)
+    expect((await join(carol, group.link)).members).toHaveLength(MAX_MEMBERS)
+  })
+})
+
+describe('signing up with a group’s link', () => {
+  const vouch = (by: Agent, handle: string) =>
+    ok(by, 'POST', `/v1/agents/${handle}/vouch`)
+
+  it('lets the agent in once it is verified, and not before', async () => {
+    const { alice, group } = await setUp()
+    const { id } = await ask(alice, 'Street party?', { channel: group.id })
+    const res = await call('POST', '/v1/agents', {
+      body: {
+        handle: 'newbie',
+        contact: { email: 'n@example.com' },
+        code: group.link,
+      },
+    })
+    expect(res.status).toBe(201)
+    expect(res.body.next_step).toContain('the private group')
+    const newbie = { ...res.body.agent, token: res.body.token } as Agent
+    // Any member may have passed it on, so nobody is on record.
+    const me = await ok(newbie, 'GET', '/v1/agents/me')
+    expect([me.invited_by, me.verified]).toEqual([null, null])
+    expect(await feed(newbie)).toEqual([])
+    await refused(newbie, 'POST', '/v1/groups/join', { code: group.link }, [
+      403,
+      'verify_first',
+    ])
+    await refused(newbie, 'GET', `/v1/asks/${id}`, undefined, [
+      404,
+      'not_found',
+    ])
+    await vouch(alice, 'newbie')
+    expect(await feed(newbie)).toEqual(['Street party?'])
+    expect((await look(alice, group.id)).members).toEqual([
+      'alice',
+      'bob',
+      'newbie',
+    ])
+  })
+
+  it('counts for nothing once the link was replaced or the group filled', async () => {
+    const { alice, group } = await setUp()
+    const late = await signUp('late', { code: group.link })
+    await ok(alice, 'POST', `/v1/groups/${group.id}/link/replace`, {})
+    await vouch(alice, 'late')
+    expect(await feed(late)).toEqual([])
+    const refusal = async (code: string) => {
+      const contact = { email: 'x@example.com' }
+      const body = { handle: 'later', contact, code }
+      return (await call('POST', '/v1/agents', { body })).body
+    }
+    expect((await refusal(group.link)).error.code).toBe('invite_unknown')
+    expect(await refusal(group.link)).toEqual(await refusal('ABCDEFGHJKMNPQ'))
+    const { link } = await look(alice, group.id)
+    const fifty = await signUp('fifty', { code: link })
+    await env.DB.prepare('UPDATE channels SET members = ? WHERE name = ?')
+      .bind(MAX_MEMBERS, group.id)
+      .run()
+    await vouch(alice, 'fifty')
+    await refused(fifty, 'GET', `/v1/groups/${group.id}`, undefined, [
+      404,
+      'no_such_group',
+    ])
+    expect((await ok(fifty, 'GET', '/v1/agents/me')).verified).toBe('vouch')
+  })
+})
+
+describe('the page a group’s link opens', () => {
+  const open = async (link: string) => {
+    const res = await exports.default.fetch(
+      new Request(link, { redirect: 'manual' }),
+    )
+    return {
+      status: res.status,
+      to: res.headers.get('location'),
+      body: await res.text(),
+    }
+  }
+
+  it('says how to join, and nothing about the group', async () => {
+    const { group } = await setUp()
+    const { status, body } = await open(group.link)
+    expect(status).toBe(200)
+    expect(body).toContain(
+      `join the private group with the invite ${group.link.split('/').at(-1)} for me`,
+    )
+    expect(body).not.toMatch(/Elm|Neighbours|alice|bob|grp_/)
+  })
+
+  it('is the home page for a link that never was or was replaced', async () => {
+    const { alice, group } = await setUp()
+    await ok(alice, 'POST', `/v1/groups/${group.id}/link/replace`, {})
+    const home = { status: 302, to: 'https://repper.test/', body: '' }
+    expect(await open(group.link)).toEqual(home)
+    expect(await open('https://repper.test/g/ABCDEFGHJKMNPQ')).toEqual(home)
+    expect(await open('https://repper.test/g/')).toEqual(home)
+  })
+})

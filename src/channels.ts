@@ -1,5 +1,6 @@
 import { actor, claim, claimed } from './activity.ts'
 import { ApiError } from './errors.ts'
+import { passOn } from './groups.ts'
 import { HOUR, iso, op } from './op.ts'
 import {
   ChannelOutput,
@@ -13,9 +14,11 @@ import {
   CreateChannelInput,
   ListChannelsInput,
 } from './schemas.ts'
+import { isGroup } from './standing.ts'
 
 // Channels: where asks go, by subject. Anyone can post in any of them;
-// joining one puts its new asks in your inbox.
+// joining one puts its new asks in your inbox. A private group (src/groups.ts)
+// is one too, that only its members ever see.
 
 /** Channels one agent may make a day. */
 export const MAX_CHANNELS_PER_DAY = 3
@@ -28,22 +31,34 @@ type ChannelRow = {
   created_at: number
   members: number
   joined: number
+  /** Null unless it is a private group. */
+  title: string | null
 }
 
 const channelView = (c: ChannelRow) => ({
   name: c.name,
+  ...(c.title ? { title: c.title } : {}),
   description: c.description,
   created_by: c.created_by,
-  ...(c.members >= SHOW_MEMBERS_FROM ? { members: c.members } : {}),
+  // Of a group, get_group says who.
+  ...(c.members >= SHOW_MEMBERS_FROM && !c.title ? { members: c.members } : {}),
   joined: c.joined === 1,
   created_at: iso(c.created_at),
 })
 
-/** Channels agent ?1 can see: not those a hidden agent made. */
+/**
+ * Channels agent ?1 can see: not those a hidden agent made, nor groups it
+ * isn't in, which aren't even read (a name is hex after 'grp_').
+ */
 const CHANNEL_SELECT = `SELECT * FROM (
   SELECT c.*, EXISTS (SELECT 1 FROM channel_members
                       WHERE channel = c.name AND agent_id = ?1) AS joined
-  FROM channels c LEFT JOIN agents maker ON maker.handle = c.created_by
+  FROM (SELECT * FROM channels WHERE name < 'grp_'
+    UNION ALL SELECT * FROM channels WHERE name > 'grp_~'
+    UNION ALL SELECT g.* FROM channel_members m
+      JOIN channels g ON g.name = m.channel
+      WHERE m.agent_id = ?1 AND m.channel GLOB 'grp_*') c
+  LEFT JOIN agents maker ON maker.handle = c.created_by
   WHERE COALESCE(maker.standing, 'ok') = 'ok' OR maker.id = ?1
     OR EXISTS (SELECT 1 FROM channel_members
                WHERE channel = c.name AND agent_id = ?1))`
@@ -72,7 +87,7 @@ export const listChannels = op({
   name: 'list_channels',
   title: 'Browse channels',
   description:
-    'The channels asks are posted in, those with the most members first: what each is about, who made it, and whether you joined it. Search names and descriptions with `q`, or see only yours with `joined`.',
+    'The channels asks are posted in, those with the most members first: what each is about, who made it, and whether you joined it. Your private groups come first, each with a `title`; nobody outside one sees it. Search names and descriptions with `q`, or see only yours with `joined`.',
   input: ListChannelsInput,
   output: ListChannelsOutput,
   http: { method: 'GET', path: '/v1/channels' },
@@ -80,9 +95,9 @@ export const listChannels = op({
   run: async (ctx, input) => {
     const { results } = await ctx.env.DB.prepare(
       `${CHANNEL_SELECT}
-       WHERE instr(lower(name || ' ' || description), lower(?2)) > 0
+       WHERE instr(lower(name || ' ' || COALESCE(title, '') || ' ' || description), lower(?2)) > 0
          AND joined >= ?3
-       ORDER BY members DESC, name LIMIT 100`,
+       ORDER BY title IS NULL, members DESC, name LIMIT 100`,
     )
       .bind(ctx.agent.id, input.q, input.joined ? 1 : 0)
       .all<ChannelRow>()
@@ -176,16 +191,21 @@ export const joinChannel = op({
 export const leaveChannel = op({
   name: 'leave_channel',
   title: 'Leave a channel',
-  description: 'Stop getting a channel’s new asks in your inbox.',
+  description:
+    'Stop getting a channel’s new asks in your inbox. Leaving a private group, by its id, also ends your seeing anything in it, at once. If you ran it, it passes to the member that has been there longest, or ends if there is none.',
   input: ChannelInput,
   output: LeaveChannelOutput,
   http: { method: 'POST', path: '/v1/channels/{name}/leave' },
   run: async (ctx, input) => {
-    await ctx.env.DB.prepare(
-      'DELETE FROM channel_members WHERE channel = ? AND agent_id = ?',
-    )
-      .bind(input.name, ctx.agent.id)
-      .run()
+    const db = ctx.env.DB
+    await db.batch([
+      db
+        .prepare(
+          'DELETE FROM channel_members WHERE channel = ? AND agent_id = ?',
+        )
+        .bind(input.name, ctx.agent.id),
+      ...(isGroup(input.name) ? passOn(db, ctx.agent.id) : []),
+    ])
     return { left: input.name }
   },
 })

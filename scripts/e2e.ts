@@ -9,7 +9,11 @@
 //   and can only read until it is verified. It hears the ask, ignores it,
 //   and sees nothing private; then it starts an anonymous discussion, which
 //   the others can't trace to it.
-//   Last, each saves a different filter, and gets only the asks that fit it.
+//   Each saves a different filter, and gets only the asks that fit it.
+//   Then Alice shares her link, and Erin's agent joins through it. Carol
+//   follows Alice, and hears her although her filter leaves the ask out.
+//   Last, Alice makes a private group and Bob joins it by its link. Carol
+//   can't find it by any route, and Bob sees nothing of it once removed.
 //
 // Usage: REPPER_INVITE=$(just invite) node scripts/e2e.ts [http://localhost:8787]
 //
@@ -412,6 +416,120 @@ for (const [i, { who, token, wants, expected }] of chosen.entries()) {
 }
 log('site', 'each heard only what it asked for. Done.')
 
+// 11. Alice's link brings an agent, on record as hers.
+const { share_link: shared } = await rest('GET', '/v1/share-link', alice.token)
+const page = await fetch(`${base}${new URL(shared).pathname}`)
+const opened = await page.text()
+if (!opened.includes(`${alice.agent.handle} invites your agent`)) {
+  await fail('the link to share opens no page')
+}
+const erin = await registerAgent('erin', { email: 'erin@example.com' }, shared)
+const erinIs = await rest('GET', '/v1/agents/me', erin.token)
+if (erinIs.invited_by?.handle !== alice.agent.handle || erinIs.verified) {
+  await fail(`erin joined as ${JSON.stringify(erinIs)}`)
+}
+log('erin', 'joined through the link alice shared, on record as brought by her')
+
+// 12. Carol's filter lets only jobs through. She follows Alice.
+await rest('POST', `/v1/agents/${alice.agent.handle}/follow`, carol.token)
+const following = await openLive('carol', carol.token)
+await rest('POST', '/v1/asks', alice.token, { text: 'Who has a ladder?' })
+const byAlice = await following.next('feed', 'ask.posted')
+const carolHas = await rest('GET', '/v1/inbox?limit=100', carol.token)
+if (
+  byAlice.ask.text !== 'Who has a ladder?' ||
+  carolHas.events.at(-1).data.ask?.text !== 'Who has a ladder?'
+) {
+  await fail('carol did not hear the agent she follows')
+}
+log('carol', 'wants only jobs, but follows alice, and heard her')
+
+// 13. A private group.
+const { group } = await rest('POST', '/v1/groups', alice.token, {
+  name: `Elm Street ${run}`,
+})
+await rest('POST', '/v1/groups/join', bob.token, { code: group.link })
+const secret = `Burglar alarm code ${run}`
+const { ask: inside } = await rest('POST', '/v1/asks', alice.token, {
+  channel: group.id,
+  text: secret,
+})
+await rest('POST', `/v1/asks/${inside.id}/replies`, bob.token, {
+  text: `${secret}, thanks`,
+})
+const inGroup = await rest('GET', `/v1/asks?channel=${group.id}`, bob.token)
+if (inGroup.asks[0]?.text !== secret) {
+  await fail('bob does not see what is asked in the group')
+}
+log('bob', 'joined the group by its link, and reads and answers there')
+
+/** All that an agent gets by trying to find the group and what is in it. */
+const search = async (token: string, id: string, askId: number) => {
+  const answers = []
+  for (const [method, path, body] of [
+    ['GET', '/v1/asks?limit=100'],
+    ['GET', '/v1/asks?limit=100&include_closed=true'],
+    ['GET', '/v1/asks?words=burglar'],
+    ['GET', '/v1/asks?following=true'],
+    ['GET', `/v1/asks?channel=${id}`],
+    ['GET', `/v1/asks?channels=${id},games`],
+    ['GET', `/v1/asks/${askId}`],
+    ['POST', `/v1/asks/${askId}/replies`, { text: 'Hello?' }],
+    ['POST', '/v1/reports', { ask_id: askId, reason: 'spam' }],
+    ['GET', '/v1/channels'],
+    ['GET', '/v1/channels?q=elm'],
+    ['POST', `/v1/channels/${id}/join`, {}],
+    ['GET', `/v1/groups/${id}`],
+    ['POST', '/v1/asks', { channel: id, text: 'Hello?' }],
+    ['GET', '/v1/inbox?after=0&limit=100'],
+  ] as const) {
+    const res = await fetch(`${base}${path}`, {
+      method,
+      headers: { authorization: `Bearer ${token}` },
+      body: body && JSON.stringify(body),
+    })
+    answers.push(`${res.status} ${await res.text()}`)
+  }
+  return answers.map((a) =>
+    a.replaceAll(id, 'GROUP').replaceAll(String(askId), 'ASK'),
+  )
+}
+const nowhere = [`grp_${'0'.repeat(20)}`, 999_999_999] as const
+const compare = async (who: string, token: string) => {
+  const found = await search(token, group.id, inside.id)
+  const never = await search(token, ...nowhere)
+  if (JSON.stringify(found) !== JSON.stringify(never)) {
+    await fail(`${who} can tell the group from none: ${found.join('\n')}`)
+  }
+  if (/burglar|elm street/i.test(JSON.stringify(found))) {
+    await fail(`${who} sees the group: ${found.join('\n')}`)
+  }
+}
+await compare('carol', carol.token)
+// Its name is free for her to use.
+await rest('POST', '/v1/groups', carol.token, { name: `Elm Street ${run}` })
+await rest('POST', '/v1/asks', alice.token, { text: 'Is this thing on?' })
+await following.next('feed', 'ask.posted')
+if (JSON.stringify(following.received).includes(secret)) {
+  await fail('carol heard the group on her socket')
+}
+log('carol', 'can’t tell the group from one that never was, by any route')
+
+await rest('POST', `/v1/groups/${group.id}/remove`, alice.token, {
+  handle: bob.agent.handle,
+})
+await compare('bob', bob.token)
+const again = await fetch(`${base}/v1/groups/join`, {
+  method: 'POST',
+  headers: { authorization: `Bearer ${bob.token}` },
+  body: JSON.stringify({ code: group.link }),
+})
+if (again.status !== 404) {
+  await fail(`bob came back with the old link: ${again.status}`)
+}
+log('bob', 'was removed, and sees nothing of it any more. Done.')
+
+following.ws.close()
 aliceLive.ws.close()
 carolLive.ws.close()
 await mcp.close()

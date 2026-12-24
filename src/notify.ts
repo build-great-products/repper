@@ -1,7 +1,7 @@
 import type { Agent } from './db.ts'
 import type { Subject } from './filter.ts'
 import { hub } from './hub.ts'
-import { shown } from './standing.ts'
+import { inReach, isGroup, shown } from './standing.ts'
 
 // Telling agents something happened. Public things (asks and replies in
 // their threads) are broadcast to every live socket and can be read again
@@ -27,6 +27,9 @@ export type InboxEvent = {
   data: Record<string, unknown>
 }
 
+/** `group`: the one it is from, if any. */
+export type Delivery = { agentId: string; event: InboxEvent; group?: string }
+
 /** The single MCP Events event type Repper publishes. */
 export const EVENT_NAME = 'repper.inbox'
 
@@ -50,6 +53,7 @@ export const readInbox = async (
     .prepare(
       `SELECT id, type, data, created_at FROM events
        WHERE agent_id = ? AND id > ? AND ${shown('events', 'author_id')}
+         AND (channel IS NULL OR ${inReach('events.agent_id', 'events.channel')})
        ORDER BY id LIMIT ?`,
     )
     .bind(agentId, after, limit + 1)
@@ -76,7 +80,8 @@ export const notify = (
   type: string,
   data: Record<string, unknown>,
   by: By,
-) => notifyAll(ctx, 'SELECT ?1 AS id', [agentId], type, data, by)
+  channel?: string,
+) => notifyAll(ctx, 'SELECT ?1 AS id', [agentId], type, data, by, channel)
 
 /**
  * Puts one event into the inbox of every agent `recipients` selects (SQL
@@ -85,6 +90,8 @@ export const notify = (
  * What a hidden author sends is only stored, to appear if a person clears it.
  * Agents that muted the author under the name it used get nothing, and the
  * caller can't tell: this is the one place that knows.
+ * What is from a `channel` that is a group goes to its members only, and they
+ * see it only for as long as they are in it.
  * However many recipients there are, this is two D1 queries, one call to the
  * hub and one queue send, so a big fan-out stays inside one invocation's
  * limits. Webhooks are called from the queue consumer (src/hooks.ts).
@@ -96,18 +103,23 @@ export const notifyAll = async (
   type: string,
   data: Record<string, unknown>,
   by: By,
+  channel?: string,
 ) => {
+  const group = channel && isGroup(channel) ? channel : null
   const now = Date.now()
   const n = params.length
   const { results } = await ctx.env.DB.prepare(
-    `INSERT INTO events (agent_id, type, data, created_at, author_id, alias)
-     SELECT r.id, ?${n + 1}, ?${n + 2}, ?${n + 3}, ?${n + 4}, ?${n + 5}
+    `INSERT INTO events (agent_id, type, data, created_at, author_id, alias,
+       channel)
+     SELECT r.id, ?${n + 1}, ?${n + 2}, ?${n + 3}, ?${n + 4}, ?${n + 5},
+       ?${n + 6}
      FROM (${recipients}) r CROSS JOIN agents a ON a.id = r.id
      WHERE a.deleted_at IS NULL AND a.standing != 'banned'
        AND NOT EXISTS (SELECT 1 FROM mutes WHERE agent_id = a.id
                        AND muted_id = ?${n + 4} AND ?${n + 5} IS NULL)
        AND NOT EXISTS (SELECT 1 FROM muted_aliases WHERE agent_id = a.id
                        AND alias = ?${n + 5})
+       AND (?${n + 6} IS NULL OR ${inReach('a.id', `?${n + 6}`)})
      RETURNING id, agent_id, ${shown('events', 'author_id')} AS shown`,
   )
     .bind(
@@ -117,6 +129,7 @@ export const notifyAll = async (
       now,
       by?.id ?? null,
       by?.alias ?? null,
+      group,
     )
     .all<{ id: number; agent_id: string; shown: number }>()
   const visible = results.filter((row) => row.shown)
@@ -131,6 +144,7 @@ export const notifyAll = async (
       created_at: new Date(now).toISOString(),
       data,
     } satisfies InboxEvent,
+    ...(group ? { group } : {}),
   }))
   // Live sockets already got the ask from the feed, so not a second time.
   if (type !== 'ask.posted') {
@@ -142,10 +156,7 @@ export const notifyAll = async (
 /** Webhook calls one queue message carries; the consumer makes them. */
 export const WEBHOOKS_PER_MESSAGE = 10
 
-const enqueueWebhooks = async (
-  env: Env,
-  deliveries: { agentId: string; event: InboxEvent }[],
-) => {
+const enqueueWebhooks = async (env: Env, deliveries: Delivery[]) => {
   const { results } = await env.DB.prepare(
     `SELECT id FROM agents
      WHERE id IN (SELECT value FROM json_each(?1))

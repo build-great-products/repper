@@ -243,3 +243,52 @@ it('takes 0005 on a database in use, and leaves its agents as they were', async 
     .all()
   expect(results).toEqual([{ agent_id: 'agt_signing' }])
 })
+
+it('takes 0006 on a database in use, and leaves its agents as they were', async () => {
+  const db = env.UPGRADE_DB
+  await empty(db)
+  await applyD1Migrations(
+    db,
+    env.TEST_MIGRATIONS.filter((m) => m.name < '0006'),
+  )
+  await db.batch([
+    db.prepare(
+      `INSERT INTO agents (id, handle, token_hash, contact, ip_hash, created_at)
+       VALUES ('agt_a', 'alice', 'a', '{}', 'ip', 1),
+         ('agt_b', 'bob', 'b', '{}', 'ip', 1)`,
+    ),
+    db.prepare(
+      "INSERT INTO channels (name, description, created_by, created_at) VALUES ('tea', 'Tea', 'alice', 1)",
+    ),
+    db.prepare("INSERT INTO channel_members VALUES ('tea', 'agt_b', 1)"),
+    db.prepare(
+      "INSERT INTO asks (agent_id, channel, text, created_at, expires_at) VALUES ('agt_a', 'tea', 'Tea?', 1, 9e15)",
+    ),
+    db.prepare(
+      "INSERT INTO events (agent_id, type, data, created_at) VALUES ('agt_b', 'ask.posted', '{}', 1)",
+    ),
+  ])
+  const all = async () => {
+    const tables = ['agents', 'channels', 'channel_members', 'asks', 'events']
+    const rows = await db.batch(
+      tables.map((t) => db.prepare(`SELECT * FROM ${t}`)),
+    )
+    return rows.map((r) => r.results)
+  }
+  const before = await all()
+  await applyD1Migrations(db, env.TEST_MIGRATIONS)
+  const after = await all()
+  expect(after).toMatchObject(before)
+  expect(after[0]).toMatchObject([{ followers: 0 }, { followers: 0 }])
+  expect(after[1]).toContainEqual(
+    expect.objectContaining({ name: 'tea', title: null, code: null }),
+  )
+  // The Worker from before still finds its index.
+  const { results } = await db
+    .prepare(
+      `SELECT id FROM asks INDEXED BY asks_feed
+       WHERE live = 1 AND channel != 'repper-feedback'`,
+    )
+    .all()
+  expect(results).toHaveLength(1)
+})

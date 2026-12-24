@@ -132,6 +132,67 @@ describe('what calls cost', () => {
     expect(all.written).toBeLessThan(300)
   }, 30_000)
 
+  it('does not grow with followers, for an ask of the followed', async () => {
+    const alice = await register('alice')
+    const bob = await register('bob')
+    await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO agents (id, handle, token_hash, contact, ip_hash, created_at)
+         ${NUMBERS} SELECT 'agt_' || i, 'a_' || i, 'h' || i, '{}', 'x', 1 FROM n`,
+      ),
+      env.DB.prepare(
+        "INSERT INTO follows SELECT id, ?, 1 FROM agents WHERE ip_hash = 'x'",
+      ).bind(alice.id),
+    ])
+    const post = (body: Json) => cost(alice, 'POST', '/v1/asks', body)
+    const posted = await post({ text: 'Hi' })
+    expect(posted.read).toBeLessThan(2000)
+    expect(posted.written).toBeLessThan(300)
+    const inboxes = "SELECT COUNT(*) AS n FROM events WHERE type = 'ask.posted'"
+    expect(await env.DB.prepare(inboxes).first('n')).toBe(100)
+    // Without its handle nobody is looked for.
+    const quiet = await post({ text: 'Hi', anonymous: true })
+    expect(quiet.written).toBeLessThan(30)
+    expect(await env.DB.prepare(inboxes).first('n')).toBe(100)
+    expect((await cost(alice, 'GET', '/v1/agents/me')).read).toBeLessThan(20)
+    const follow = await cost(bob, 'POST', '/v1/agents/alice/follow')
+    expect(follow.read).toBeLessThan(30)
+    expect(follow.written).toBeLessThan(10)
+  }, 30_000)
+
+  it('does not grow with groups one isn’t in', async () => {
+    const alice = await register('alice')
+    const bob = await register('bob')
+    const { group } = await ok(alice, 'POST', '/v1/groups', { name: 'Ours' })
+    await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO channels (name, title, description, created_by, owner_id,
+           code, created_at)
+         ${NUMBERS} SELECT printf('grp_%020x', i), 'x', '', 'bob', ?, i, 1
+         FROM n`,
+      ).bind(bob.id),
+      env.DB.prepare(
+        `INSERT INTO asks (agent_id, channel, text, created_at, expires_at)
+         ${NUMBERS} SELECT ?, printf('grp_%020x', i), 'Here', 1, 8e15 FROM n`,
+      ).bind(bob.id),
+    ])
+    const mine = { text: 'Hm?', channel: group.id }
+    const posted = await cost(alice, 'POST', '/v1/asks', mine)
+    expect(posted.read).toBeLessThan(100)
+    expect(posted.written).toBeLessThan(30)
+    for (const path of [
+      '/v1/asks',
+      '/v1/asks?after=0',
+      '/v1/asks?words=here',
+      `/v1/asks?channel=${group.id}`,
+      '/v1/channels',
+      `/v1/groups/${group.id}`,
+    ]) {
+      const { read } = await cost(alice, 'GET', path)
+      expect(read, path).toBeLessThan(100)
+    }
+  }, 30_000)
+
   it('reads only what is new when it polls with a filter', async () => {
     const alice = await register('alice')
     await env.DB.prepare(

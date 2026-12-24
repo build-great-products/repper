@@ -1,13 +1,13 @@
 import { tidy } from './activity.ts'
 import { agentByToken, bearer, sha256 } from './db.ts'
 import { ApiError } from './errors.ts'
+import { groupPage } from './groups.ts'
 import { agentsGuide, llmsTxt } from './guide.ts'
-import type { Delivery } from './hooks.ts'
 import { sendWebhooks } from './hooks.ts'
 import { hub } from './hub.ts'
 import type { Opening } from './live.ts'
 import { handleMcp } from './mcp.ts'
-import type { Ctx } from './notify.ts'
+import type { Ctx, Delivery } from './notify.ts'
 import { admit, parse } from './ops.ts'
 import { landing } from './page.ts'
 import { phoneConfig } from './phone.ts'
@@ -34,6 +34,7 @@ export { LiveHub } from './live.ts'
 //   *    /verify/...    where a person signs in to back their agent (see
 //                       src/signin-pages.ts)
 //   GET  /i/<code>      an agent's link to share (src/share.ts), for people
+//   GET  /g/<code>      a private group's link (src/groups.ts), likewise
 //   GET  /privacy       what is kept about people, for people
 //   GET  /agents.md     how to use Repper, for agents (/llms.txt points to it)
 //   GET  /openapi.json  the REST API description
@@ -103,6 +104,13 @@ export default {
         ['GET', 'HEAD'].includes(request.method)
       ) {
         return await sharePage(visitor, url)
+      }
+
+      if (
+        url.pathname.startsWith('/g/') &&
+        ['GET', 'HEAD'].includes(request.method)
+      ) {
+        return await groupPage(visitor, url)
       }
 
       const token = bearer(request)

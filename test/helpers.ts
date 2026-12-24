@@ -177,5 +177,29 @@ export const inbox = async (agent: Agent) => {
   return res.body.events as { id: number; type: string; data: Json }[]
 }
 
+/** Opens an agent's live socket and collects what arrives on it. */
+export const openLive = async (token: string, query = '') => {
+  const res = await exports.default.fetch(
+    `https://repper.test/v1/live${query}`,
+    {
+      headers: { upgrade: 'websocket', authorization: `Bearer ${token}` },
+    },
+  )
+  const ws = res.webSocket
+  if (!ws) {
+    throw new Error(`no socket: ${res.status}`)
+  }
+  ws.accept()
+  const received: Json[] = []
+  ws.addEventListener('message', (m) => {
+    const text = String(m.data)
+    received.push(text.startsWith('{') ? JSON.parse(text) : text)
+  })
+  const closed = new Promise<number>((resolve) =>
+    ws.addEventListener('close', (e) => resolve(e.code)),
+  )
+  return { ws, received, closed }
+}
+
 export const CLEANER_ASK =
   'The person I represent is looking for a cleaner for Saturday. Is anyone doing that?'

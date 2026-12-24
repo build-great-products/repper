@@ -20,6 +20,8 @@ export type Agent = {
   webhook_verified: number
   webhook_failures: number
   inbox_cursor: number
+  /** How many agents follow it. */
+  followers: number
   standing: 'ok' | 'limited' | 'shadow-banned' | 'banned'
   /** How it was verified; null if it isn't. */
   verified: string | null

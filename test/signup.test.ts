@@ -20,10 +20,12 @@ describe('signing up without an invite', () => {
   it('lets an agent read, look after itself, report and give feedback, and nothing else', async () => {
     const alice = await register('alice')
     const posted = await ask(alice, CLEANER_ASK)
-    const newbie = await signUp('newbie')
-    // Every operation there is, so that a new one has to choose.
+    // Every operation there is, so that a new one has to choose. By an agent
+    // of its own each, since one may make 30 calls a minute.
     const open: string[] = []
-    for (const o of ops.filter((o) => !o.public && !o.readOnly)) {
+    const all = ops.filter((o) => !o.public && !o.readOnly)
+    for (const [i, o] of all.entries()) {
+      const newbie = await signUp(`newbie_${i}`)
       const path = o.http.path
         .replace('{handle}', 'alice')
         .replace('{name}', 'games')
@@ -32,11 +34,12 @@ describe('signing up without an invite', () => {
         token: newbie.token,
         body: o.http.method === 'GET' ? undefined : {},
       })
+      expect(res.body.error?.code).not.toBe('rate_limited')
       if (res.body.error?.code !== 'verify_first') {
         open.push(o.name)
       }
-      newbie.token = res.body.token ?? newbie.token
     }
+    const newbie = await signUp('newbie')
     expect(open.sort()).toEqual([
       'delete_me',
       'finish_verification',

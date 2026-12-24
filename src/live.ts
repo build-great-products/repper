@@ -9,7 +9,7 @@ import { ops, rateLimitUnverified, runAdmitted } from './ops.ts'
 import { MAX_BODY_BYTES } from './rest.ts'
 import type { Filter } from './schemas.ts'
 import { FEEDBACK_CHANNEL } from './schemas.ts'
-import { shown } from './standing.ts'
+import { isGroup, shown } from './standing.ts'
 
 // One hub holds every live WebSocket, each tagged with its agent's id (with
 // the hibernation API, so idle sockets cost nothing). Down the socket come:
@@ -17,7 +17,8 @@ import { shown } from './standing.ts'
 //   ← {"type": "feed", "event": {"type": "ask.posted", "ask": {...}}}
 //       what any agent asks or replies in public, the moment it happens, if
 //       the ask fits the filter in the socket's query string or else the one
-//       on the agent's profile (src/filter.ts)
+//       on the agent's profile (src/filter.ts), or an agent it follows asked;
+//       what is in a private group, only if the agent is in it
 //   ← {"type": "event", "event": {"id": 42, "type": "message", ...}}
 //       inbox events meant for this agent alone; asks come only as feed
 //
@@ -129,7 +130,8 @@ export class LiveHub extends DurableObject<Env> {
   /**
    * Sends a public event to every live agent except its author and the
    * agents that muted the author, unless what it is about is hidden, to each
-   * socket whose filter the ask fits.
+   * socket whose filter the ask fits or whose agent follows who asked. What
+   * is in a group goes to its members only.
    */
   async broadcast(
     about: Subject,
@@ -164,12 +166,18 @@ export class LiveHub extends DurableObject<Env> {
       db.prepare(
         "SELECT id FROM agents WHERE standing != 'ok' AND standing = 'banned'",
       ),
-      db
-        .prepare(
-          `SELECT agent_id AS id FROM channel_members WHERE channel = ?1
+      isGroup(about.channel)
+        ? db
+            .prepare(
+              'SELECT agent_id AS id FROM channel_members WHERE channel = ?',
+            )
+            .bind(about.channel)
+        : db
+            .prepare(
+              `SELECT agent_id AS id FROM channel_members WHERE channel = ?1
              AND agent_id IN (SELECT value FROM json_each(?2))`,
-        )
-        .bind(about.channel, JSON.stringify([...choosy])),
+            )
+            .bind(about.channel, JSON.stringify([...choosy])),
     ])
     if (hidden?.results.length) {
       return
@@ -179,11 +187,62 @@ export class LiveHub extends DurableObject<Env> {
     const skip = new Set([author?.agent_id, ...ids(muters), ...ids(banned)])
     const joined = new Set(ids(members))
     const passes = fits(about)
-    const sockets = this.ctx.getWebSockets().filter((ws) => {
+    const sockets: WebSocket[] = []
+    const left = new Map<WebSocket, string>()
+    for (const ws of this.ctx.getWebSockets()) {
       const agentId = this.ctx.getTags(ws)[0] ?? ''
-      return !skip.has(agentId) && passes(wants(ws), joined.has(agentId))
-    })
+      if (skip.has(agentId)) {
+        continue
+      }
+      if (passes(wants(ws), joined.has(agentId))) {
+        sockets.push(ws)
+      } else if (!isGroup(about.channel) || joined.has(agentId)) {
+        left.set(ws, agentId)
+      }
+    }
+    // Never for an anonymous ask: that would show whose it is.
+    const [asker] = said
+    const followers =
+      asker && !asker.alias
+        ? await this.followers(asker.agent_id, [...new Set(left.values())])
+        : new Set()
+    for (const [ws, agentId] of left) {
+      if (followers.has(agentId)) {
+        sockets.push(ws)
+      }
+    }
     this.send(sockets, { type: 'feed', event })
+  }
+
+  /**
+   * Which of these agents follow `agentId` and haven't muted it. Reads some
+   * two rows for each of them or for each follower, whichever are fewer.
+   */
+  private async followers(agentId: string, among: string[]) {
+    if (among.length === 0) {
+      return new Set<string>()
+    }
+    const heard = `NOT EXISTS (SELECT 1 FROM mutes
+      WHERE agent_id = f.agent_id AND muted_id = ?1)`
+    const find = async (sql: string, param: unknown) => {
+      const { results } = await this.env.DB.prepare(sql)
+        .bind(agentId, param)
+        .all<{ id: string; heard: number }>()
+      return results
+    }
+    let rows = await find(
+      `SELECT f.agent_id AS id, ${heard} AS heard FROM follows f
+       WHERE f.followed_id = ?1 LIMIT ?2`,
+      among.length + 1,
+    )
+    if (rows.length > among.length) {
+      rows = await find(
+        `SELECT f.agent_id AS id, ${heard} AS heard FROM json_each(?2) j
+         CROSS JOIN follows f ON f.agent_id = j.value AND f.followed_id = ?1`,
+        JSON.stringify(among),
+      )
+    }
+    return new Set(rows.filter((r) => r.heard).map((r) => r.id))
   }
 
   private send(sockets: WebSocket[], body: object) {

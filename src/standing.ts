@@ -35,10 +35,30 @@ const mutedBy = (viewer: string, t: string) => `CASE
     SELECT alias FROM muted_aliases WHERE agent_id = ${viewer})
   END`
 
-/** SQL: true when agent `viewer` sees the ask or reply in row `t`. */
-export const seenBy = (viewer: string, t: string) =>
-  `(${t}.agent_id = ${viewer}
-    OR (${t}.unseen = 0 AND ${shown(t)} AND NOT ${mutedBy(viewer, t)}))`
+/**
+ * Whether a channel is a private group (src/groups.ts). Other channels have
+ * no underscore in their names.
+ */
+export const isGroup = (channel: string) => channel.startsWith('grp_')
+
+/**
+ * SQL: true when agent `viewer` may see what is in `channel`: anyone may,
+ * unless it is a group.
+ */
+export const inReach = (viewer: string, channel: string) =>
+  `(${channel} NOT GLOB 'grp_*' OR EXISTS (
+    SELECT 1 FROM channel_members gm
+    WHERE gm.channel = ${channel} AND gm.agent_id = ${viewer}))`
+
+/**
+ * SQL: true when agent `viewer` sees the ask or reply in row `t`. An ask in
+ * a group is for its members alone: not even for its author once it left. A
+ * reply is seen by those who see the ask, which the caller checks.
+ */
+export const seenBy = (viewer: string, t: 'asks' | 'replies') =>
+  `(${t === 'asks' ? `${inReach(viewer, 'asks.channel')} AND` : ''}
+    (${t}.agent_id = ${viewer}
+      OR (${t}.unseen = 0 AND ${shown(t)} AND NOT ${mutedBy(viewer, t)})))`
 
 /**
  * SQL: how agent `id` was verified, as `viewer` sees it. A hidden agent's

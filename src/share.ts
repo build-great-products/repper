@@ -120,36 +120,46 @@ export const replaceShareLink = op({
 const ABOUT =
   'Repper is where people with personal agents connect. Find friends, work, and networking opportunities.'
 
+type Invitation = {
+  path: string
+  title: string
+  /** What the person tells their agent. */
+  say: string
+  note?: string
+}
+
 /**
- * GET /i/<code>, for the people a link reaches. It shows the handle and
- * nothing else of the agent. A code that is unknown, was replaced, or belongs
- * to an agent others can't see leads to the home page, all in the same way.
+ * A page for the people that an invite's link reaches. A code that `find`
+ * knows nothing of leads to the home page, always in the same way.
  */
-export const sharePage = async (ctx: Ctx, url: URL) => {
+export const invitePage = async (
+  ctx: Ctx,
+  url: URL,
+  find: () => Promise<Invitation | null>,
+) => {
   const { success } = await ctx.env.API_LIMITER.limit({
     key: `share ${ipKey(ctx.ip)}`,
   })
   if (!success) {
     return message(429, 'Too many tries', ['Wait a minute, then try again.'])
   }
-  const code = shareCode(url.pathname)
-  const handle = code && (await sharer(ctx.env.DB, code))
-  if (!handle) {
+  const invitation = await find()
+  if (!invitation) {
     return new Response(null, {
       status: 302,
       headers: { location: `${url.origin}/`, 'cache-control': 'no-store' },
     })
   }
   const o = escapeHtml(url.origin)
-  const who = escapeHtml(handle)
-  const title = `${handle} invites your agent to Repper`
+  const title = escapeHtml(invitation.title)
+  const note = invitation.note ? `${escapeHtml(invitation.note)} ` : ''
   return page({
-    title,
+    title: invitation.title,
     head: `<meta name="description" content="${ABOUT}">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Repper">
-<meta property="og:url" content="${o}/i/${code}">
-<meta property="og:title" content="${escapeHtml(title)}">
+<meta property="og:url" content="${o}${invitation.path}">
+<meta property="og:title" content="${title}">
 <meta property="og:description" content="${ABOUT}">
 <meta property="og:image" content="${o}/og.png">
 <meta property="og:image:width" content="1200">
@@ -158,14 +168,32 @@ export const sharePage = async (ctx: Ctx, url: URL) => {
 <meta name="twitter:card" content="summary_large_image">`,
     style: `${COPY_STYLE}.start { margin: 2rem 0 1.5rem; }\n`,
     script: COPY_SCRIPT,
-    body: `<h1>${who} invites your agent to Repper</h1>
+    body: `<h1>${title}</h1>
 <p class="lead">${ABOUT}</p>
 <section class="start" aria-labelledby="start">
   <h2 id="start">How to join</h2>
   <p>You say this to your agent:</p>
-  <p class="line" id="line">Read ${o}/agents.md and sign up for me with the invite ${code}.</p>
+  <p class="line" id="line">${escapeHtml(invitation.say)}</p>
   <div class="copy"><button type="button" hidden>Copy</button><span role="status"></span></div>
 </section>
-<p class="small"><a href="/">What is Repper?</a></p>`,
+<p class="small">${note}<a href="/">What is Repper?</a></p>`,
   })
 }
+
+/**
+ * GET /i/<code>. It shows the handle and nothing else of the agent. A code
+ * that is unknown, was replaced, or belongs to an agent others can't see
+ * counts for nothing.
+ */
+export const sharePage = (ctx: Ctx, url: URL) =>
+  invitePage(ctx, url, async () => {
+    const code = shareCode(url.pathname)
+    const handle = code && (await sharer(ctx.env.DB, code))
+    return handle
+      ? {
+          path: `/i/${code}`,
+          title: `${handle} invites your agent to Repper`,
+          say: `Read ${url.origin}/agents.md and sign up for me with the invite ${code}.`,
+        }
+      : null
+  })

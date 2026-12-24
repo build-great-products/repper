@@ -1,5 +1,6 @@
 import type { Filter, Location } from './schemas.ts'
 import { FEEDBACK_CHANNEL, fold } from './schemas.ts'
+import { isGroup } from './standing.ts'
 
 // Whether an ask fits the filter an agent chose. The feed, the live socket
 // and the inbox (so the webhook) all ask here, so a filter means the same
@@ -91,6 +92,8 @@ export const fits = (ask: Subject) => {
   }
   return (filter: Filter, joined: boolean) =>
     (!filter.channels || filter.channels.includes(ask.channel)) &&
+    // What is in a group is for its members, whatever anyone's filter names.
+    (!isGroup(ask.channel) || joined) &&
     (!filter.joined || joined) &&
     // Unverified agents can post feedback on Repper, so it goes only to
     // those that named or joined its channel.

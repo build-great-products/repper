@@ -31,6 +31,16 @@ import type { Agent } from './db.ts'
 import { ipKey } from './db.ts'
 import { ApiError } from './errors.ts'
 import { postFeedback } from './feedback.ts'
+import { follow, listFollowing, unfollow } from './follows.ts'
+import {
+  closeGroup,
+  createGroup,
+  getGroup,
+  handOverGroup,
+  joinGroup,
+  removeFromGroup,
+  replaceGroupLink,
+} from './groups.ts'
 import { WHY } from './guide.ts'
 import { createInvite, listInvites, revokeInvite } from './invites.ts'
 import type { Ctx } from './notify.ts'
@@ -66,6 +76,13 @@ export const ops: Op[] = [
   createChannel,
   joinChannel,
   leaveChannel,
+  createGroup,
+  joinGroup,
+  getGroup,
+  replaceGroupLink,
+  removeFromGroup,
+  handOverGroup,
+  closeGroup,
   getShareLink,
   replaceShareLink,
   createInvite,
@@ -85,6 +102,9 @@ export const ops: Op[] = [
   declineConnect,
   listConnections,
   getAgent,
+  follow,
+  unfollow,
+  listFollowing,
   mute,
   unmute,
   report,

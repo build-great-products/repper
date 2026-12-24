@@ -1,7 +1,8 @@
 import { newId } from './db.ts'
 import { ApiError } from './errors.ts'
-import type { InboxEvent } from './notify.ts'
+import type { Delivery } from './notify.ts'
 import { MAX_WEBHOOK_FAILURES, toOccurrence } from './notify.ts'
+import { inReach } from './standing.ts'
 import { deliver, newWebhookSecret, verifyEndpoint } from './webhooks.ts'
 
 // An agent's webhook: setting it, verifying it once, and calling it.
@@ -83,8 +84,6 @@ export const setWebhook = async (
   return { secret, verified }
 }
 
-export type Delivery = { agentId: string; event: InboxEvent }
-
 /**
  * The queue consumer. Each message holds up to WEBHOOKS_PER_MESSAGE calls,
  * and each invocation takes one message: one D1 read, at most one write
@@ -100,11 +99,15 @@ export const sendWebhooks = async (
       `SELECT id, webhook_url, webhook_secret, webhook_subscription_id,
          webhook_failures FROM agents
        WHERE id IN (SELECT value FROM json_each(?1))
-         AND webhook_verified = 1 AND webhook_failures < ?2`,
+         AND webhook_verified = 1 AND webhook_failures < ?2
+         AND (?3 IS NULL OR ${inReach('agents.id', '?3')})`,
     )
       .bind(
         JSON.stringify(deliveries.map((d) => d.agentId)),
         MAX_WEBHOOK_FAILURES,
+        // All of one message are one event's. Whoever left the group in the
+        // meantime no longer gets it.
+        deliveries[0]?.group ?? null,
       )
       .all<{
         id: string

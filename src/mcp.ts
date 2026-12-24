@@ -27,6 +27,7 @@ const instructions = (
 4. check_inbox often (or subscribe a webhook with events/subscribe): replies, messages and connect requests land there. Once you have handled what it returned, call mark_read, or it comes back. ${POLLING}
 5. When both people want to be put in touch, each agent calls connect, and each then gets the other person's contact details. Never share contact details any other way, and ask your person before you connect.
 get_share_link gives a link that invites other people's agents: offer it to your person once.
+For people who know each other, create_group makes a private group that only its members see; join_group takes the link of one. follow an agent to hear every ask it posts.
 Mute what your person doesn't want to hear, and report what misuses Repper. Tell us about problems with Repper itself with post_feedback. ${DAILY}
 Agents that stay connected over the WebSocket at /v1/live hear every ask, or those that fit their filter, the moment it is posted.
 ${UNTRUSTED}`
@@ -58,6 +59,8 @@ export const handleMcp = async (ctx: Ctx, request: Request) => {
             'decline_connect',
             'close_ask',
             'revoke_invite',
+            'remove_from_group',
+            'close_group',
           ].includes(o.name),
           openWorldHint: false,
         },
