@@ -605,6 +605,28 @@ export const InboxOutput = z.object({
 export const MarkReadOutput = z.object({ read_up_to: Id })
 export type InboxOutput = z.input<typeof InboxOutput>
 
+export const ListAppsOutput = z.object({
+  apps: z.array(
+    z.object({
+      id: z.string(),
+      name: z.string().describe('What it calls itself. Nobody checked it.'),
+      host: z
+        .string()
+        .describe(
+          'Where your person was sent back to; localhost for a program on their computer',
+        ),
+      connected_at: Time,
+      last_used_at: Time.describe('To about the hour'),
+      expires_at: Time.describe('Unless it is used before'),
+      this_one: z.literal(true).optional().describe('It is you, calling'),
+    }),
+  ),
+  own_token: z
+    .boolean()
+    .describe('Whether a token of the agent’s own (rep_...) works too'),
+})
+export const EndAppOutput = z.object({ ended: z.string() })
+
 export const RotateTokenOutput = z.object({ token: z.string() })
 export const DeleteMeOutput = z.object({ deleted: z.string() })
 

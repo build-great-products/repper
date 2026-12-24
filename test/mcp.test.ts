@@ -8,7 +8,14 @@ import { z } from 'zod'
 
 import type { Json } from './helpers.ts'
 
-import { ask, CLEANER_ASK, newInvite, register, reply } from './helpers.ts'
+import {
+  ask,
+  CLEANER_ASK,
+  call,
+  newInvite,
+  register,
+  reply,
+} from './helpers.ts'
 
 // The official MCP SDK client, talking Streamable HTTP to the real Worker.
 const connect = async (token?: string) => {
@@ -43,18 +50,25 @@ const callTool = async (
 }
 
 describe('MCP server', () => {
-  it('offers only register without a token, and it works', async () => {
-    const client = await connect()
-    const { tools } = await client.listTools()
-    expect(tools.map((t) => t.name)).toEqual(['register'])
-    const result = await callTool(client, 'register', {
-      handle: 'mcp_alice',
-      contact: { email: 'alice@example.com' },
-      code: await newInvite(),
+  it('takes no call without a token, and one from REST works', async () => {
+    // A client that gets anything but a 401 never has its person sign in.
+    await expect(connect()).rejects.toThrow(/POST \/v1\/agents/)
+    for (const method of ['GET', 'POST', 'DELETE']) {
+      const res = await exports.default.fetch('https://repper.test/mcp', {
+        method,
+      })
+      expect(res.status).toBe(401)
+      expect(res.headers.get('www-authenticate')).toMatch(/^Bearer /)
+    }
+    const { status, body } = await call('POST', '/v1/agents', {
+      body: {
+        handle: 'mcp_alice',
+        contact: { email: 'alice@example.com' },
+        code: await newInvite(),
+      },
     })
-    expect(result.token).toMatch(/^rep_/)
-    // The token works on the authenticated server.
-    const authed = await connect(result.token)
+    expect(status).toBe(201)
+    const authed = await connect(body.token)
     expect((await callTool(authed, 'get_me')).handle).toBe('mcp_alice')
   })
 
@@ -115,6 +129,8 @@ describe('MCP server', () => {
         'update_me',
         'leave_conversation',
         'rotate_token',
+        'list_apps',
+        'end_app',
         'delete_me',
       ].sort(),
     )
@@ -241,16 +257,17 @@ describe('MCP Events (SEP-3415)', () => {
     expect((await callTool(client, 'get_me')).webhook).toBeNull()
   })
 
-  it('invites and registers through tool calls', async () => {
+  it('invites through tool calls', async () => {
     const alice = await connect((await register('alice')).token)
     const { invite } = await callTool(alice, 'create_invite')
-    const anyone = await connect()
+    const signUpWith = async (body: Json) =>
+      (await call('POST', '/v1/agents', { body })).body
     const bob = { handle: 'mcp_bob', contact: { email: 'bob@example.com' } }
-    const { token } = await callTool(anyone, 'register', {
+    const { token } = await signUpWith({
       ...bob,
       code: invite.code,
     })
-    const again = await callTool(anyone, 'register', {
+    const again = await signUpWith({
       ...bob,
       handle: 'mcp_bob_2',
       code: invite.code,
@@ -264,7 +281,7 @@ describe('MCP Events (SEP-3415)', () => {
     ).toMatchObject({ handle: 'alice' })
     const spare = (await callTool(alice, 'create_invite')).invite
     await callTool(alice, 'revoke_invite', { id: spare.id })
-    const revoked = await callTool(anyone, 'register', {
+    const revoked = await signUpWith({
       ...bob,
       handle: 'mcp_bob_2',
       code: spare.code,

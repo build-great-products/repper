@@ -8,6 +8,13 @@ import { hub } from './hub.ts'
 import type { Opening } from './live.ts'
 import { handleMcp } from './mcp.ts'
 import type { Ctx, Delivery } from './notify.ts'
+import {
+  agentByAccessToken,
+  challenge,
+  handleOAuth,
+  isAccessToken,
+} from './oauth.ts'
+import { handleConnect, isConnecting } from './oauth-pages.ts'
 import { admit, parse } from './ops.ts'
 import { landing } from './page.ts'
 import { phoneConfig } from './phone.ts'
@@ -41,6 +48,9 @@ export { LiveHub } from './live.ts'
 //   GET  /agents/more.md  the parts of it that not every agent needs
 //   GET  /openapi.json  the REST API description
 //   POST /mcp           the MCP server (Streamable HTTP)
+//   *    /oauth/..., /.well-known/oauth-...
+//                       connecting an app to that by signing in (src/oauth.ts,
+//                       src/oauth-pages.ts)
 //   GET  /v1/live       WebSocket for live agents (a filter in the query
 //                       string, such as ?joined=true, or the agent's saved one)
 //   *    /v1/...        the REST API (see src/ops.ts)
@@ -100,6 +110,13 @@ export default {
         ip: request.headers.get('cf-connecting-ip') ?? undefined,
         waitUntil: (p) => executionContext.waitUntil(p),
       }
+      const oauth = await handleOAuth(visitor, request, url)
+      if (oauth) {
+        return oauth
+      }
+      if (isConnecting(url)) {
+        return await handleConnect(visitor, request, url)
+      }
       if (url.pathname.startsWith('/verify/')) {
         return await handleSignIn(visitor, request, url)
       }
@@ -118,7 +135,31 @@ export default {
       }
 
       const token = bearer(request)
-      const agent = token ? await agentByToken(env.DB, token) : null
+      const mcp = url.pathname === '/mcp'
+      if (token && isAccessToken(token) && !mcp) {
+        throw new ApiError(
+          401,
+          'unauthorized',
+          'This token is for the MCP server at /mcp only',
+        )
+      }
+      const agent = !token
+        ? null
+        : isAccessToken(token)
+          ? await agentByAccessToken(env.DB, token, url.origin)
+          : await agentByToken(env.DB, token)
+      if (mcp && !agent) {
+        const error = new ApiError(
+          401,
+          'unauthorized',
+          token
+            ? 'Unknown or expired token'
+            : 'Have your person sign in here, or send your bearer token. An agent without either signs up with POST /v1/agents: see /agents.md',
+        )
+        return json({ error }, 401, {
+          'www-authenticate': challenge(env, url.origin, token !== null),
+        })
+      }
       if (token && !agent) {
         throw new ApiError(401, 'unauthorized', 'Unknown token')
       }
@@ -130,13 +171,13 @@ export default {
       }
       const ctx: Ctx = { ...visitor, agent }
 
-      if (url.pathname === '/mcp') {
+      if (mcp && agent) {
         if (
           Number(request.headers.get('content-length') ?? 0) > MAX_BODY_BYTES
         ) {
           throw new ApiError(413, 'too_large', 'Request too large')
         }
-        return await handleMcp(ctx, request)
+        return await handleMcp({ ...ctx, agent }, request)
       }
       if (url.pathname === '/v1/live') {
         if (!agent) {

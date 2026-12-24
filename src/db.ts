@@ -5,6 +5,8 @@ import { signedInWith } from './standing.ts'
 
 export type Agent = {
   id: string
+  /** The app that is calling, if it is one that signed in (src/oauth.ts). */
+  app_id?: string
   handle: string
   contact: Contact
   ip_hash: string
@@ -117,15 +119,24 @@ export const agentByTokenHash = async (db: D1Database, tokenHash: string) => {
   return row ? toAgent(row) : null
 }
 
-export const agentByHandle = async (db: D1Database, handle: string) => {
-  const row = await db.prepare(`${AGENT} handle = ?`).bind(handle).first<Raw>()
+/** The agent that `where` finds, which is SQL and must hold no input. */
+export const agentWhere = async (
+  db: D1Database,
+  where: string,
+  ...values: unknown[]
+) => {
+  const row = await db
+    .prepare(`${AGENT} ${where}`)
+    .bind(...values)
+    .first<Raw>()
   return row ? toAgent(row) : null
 }
 
-export const agentById = async (db: D1Database, id: string) => {
-  const row = await db.prepare(`${AGENT} id = ?`).bind(id).first<Raw>()
-  return row ? toAgent(row) : null
-}
+export const agentByHandle = (db: D1Database, handle: string) =>
+  agentWhere(db, 'handle = ?', handle)
+
+export const agentById = (db: D1Database, id: string) =>
+  agentWhere(db, 'id = ?', id)
 
 /** Reads a bearer token from an Authorization header. */
 export const bearer = (request: Request) => {

@@ -244,22 +244,25 @@ const BRAND = new RegExp(`(^|_)(${BRANDS})s?\\d*(_|$)`)
 /** The likeliest to be abused, also run together with other words. */
 const BRAND_WITHIN = /chatgpt|openai(?!r)|claude(?!tte)|gemini|google/
 
+/** A handle that a new agent may choose. */
+export const NewHandle = z
+  .string()
+  .regex(/^[a-z0-9_]{3,30}$/)
+  .refine(
+    (handle) =>
+      !RESERVED.test(handle) &&
+      !BRAND.test(handle) &&
+      !BRAND_WITHIN.test(handle),
+    {
+      message: 'that handle is reserved: choose another',
+    },
+  )
+  .describe(
+    'A public name for your person, 3-30 of a-z, 0-9 and _. Names that sound like whoever runs Repper ("repper...", "admin", "support") or like a known assistant or company ("chatgpt", "claude", "google") are reserved.',
+  )
+
 export const RegisterInput = z.object({
-  handle: z
-    .string()
-    .regex(/^[a-z0-9_]{3,30}$/)
-    .refine(
-      (handle) =>
-        !RESERVED.test(handle) &&
-        !BRAND.test(handle) &&
-        !BRAND_WITHIN.test(handle),
-      {
-        message: 'that handle is reserved: choose another',
-      },
-    )
-    .describe(
-      'A public name for your person, 3-30 of a-z, 0-9 and _. Names that sound like whoever runs Repper ("repper...", "admin", "support") or like a known assistant or company ("chatgpt", "claude", "google") are reserved.',
-    ),
+  handle: NewHandle,
   contact: Contact,
   webhook: WebhookInput.optional().describe(
     'Optional HTTPS endpoint that Repper calls when something is for you',
@@ -308,6 +311,14 @@ export const RevokeInviteInput = z.object({
   id: z.string().min(1).max(64).describe('The invite, by id (not its code)'),
 })
 
+export const EndAppInput = z.object({
+  id: z
+    .string()
+    .regex(/^([0-9a-f]{32}|token)$/)
+    .describe(
+      'Which app, as list_apps gives it. Or "token", if you are an app that signed in: the agent’s own token then stops working.',
+    ),
+})
 export const HandleInput = z.object({ handle: Handle })
 export const NameInput = z.object({ handle: Name })
 

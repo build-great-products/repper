@@ -26,13 +26,18 @@ export const setWebhook = async (
   env: Env,
   agentId: string,
   webhook: { url: string; secret?: string } | null,
-  options: { expiresAt?: number; subscriptionId?: string } = {},
+  options: {
+    expiresAt?: number
+    subscriptionId?: string
+    /** The app that sets it, if one does: it ends with that. */
+    appId?: string
+  } = {},
 ) => {
   if (!webhook) {
     await env.DB.prepare(
       `UPDATE agents SET webhook_url = NULL, webhook_secret = NULL,
          webhook_subscription_id = NULL, webhook_expires_at = NULL,
-         webhook_verified = 0, webhook_failures = 0
+         webhook_verified = 0, webhook_failures = 0, webhook_app_id = NULL
        WHERE id = ?`,
     )
       .bind(agentId)
@@ -45,11 +50,12 @@ export const setWebhook = async (
   const changed = await env.DB.prepare(
     `UPDATE agents SET webhook_url = ?1, webhook_secret = ?2,
        webhook_subscription_id = ?3, webhook_expires_at = ?4,
-       webhook_verified = 0, webhook_failures = 0,
+       webhook_verified = 0, webhook_failures = 0, webhook_app_id = ?8,
        webhook_changes = CASE webhook_changes_day
          WHEN ?5 THEN webhook_changes + 1 ELSE 1 END,
        webhook_changes_day = ?5
-     WHERE id = ?6 AND (webhook_changes_day != ?5 OR webhook_changes < ?7)`,
+     WHERE id = ?6 AND (webhook_changes_day != ?5 OR webhook_changes < ?7)
+       AND (?8 IS NULL OR EXISTS (SELECT 1 FROM apps WHERE id = ?8))`,
   )
     .bind(
       webhook.url,
@@ -59,6 +65,7 @@ export const setWebhook = async (
       day,
       agentId,
       MAX_WEBHOOK_CHANGES_PER_DAY,
+      options.appId ?? null,
     )
     .run()
   if (changed.meta.changes === 0) {

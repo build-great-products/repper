@@ -19,6 +19,9 @@ export type Op = {
   readOnly?: boolean
   /** Open to agents that haven't verified yet, though it changes something. */
   unverified?: boolean
+  /** Refused to an app that signed in (src/oauth.ts): only for an agent that
+   * holds its own token. */
+  notForApps?: boolean
   /** What it takes off the day's allowance (src/ops.ts), if not 1. With 0
    * it writes next to nothing, or has a cap of its own. */
   units?: number

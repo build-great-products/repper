@@ -308,7 +308,10 @@ it('takes 0007 on a database in use, with nobody seen yet', async () => {
     .run()
   const agents = () => db.prepare('SELECT * FROM agents').first()
   const before = await agents()
-  await applyD1Migrations(db, env.TEST_MIGRATIONS)
+  await applyD1Migrations(
+    db,
+    env.TEST_MIGRATIONS.filter((m) => m.name < '0011'),
+  )
   expect(await agents()).toEqual({ ...before, seen_at: null })
 })
 
@@ -354,7 +357,10 @@ it('takes 0009 on a database in use, and counts from then on', async () => {
   const agents = async () =>
     (await db.prepare('SELECT * FROM agents').all()).results
   const before = await agents()
-  await applyD1Migrations(db, env.TEST_MIGRATIONS)
+  await applyD1Migrations(
+    db,
+    env.TEST_MIGRATIONS.filter((m) => m.name < '0011'),
+  )
   expect(await agents()).toEqual(before)
   await db
     .prepare(
@@ -395,10 +401,45 @@ it('takes 0010 on a database in use, and drops only the links to the page', asyn
     (await db.prepare('SELECT * FROM connections').all()).results,
   ]
   const before = [await schema(), await rows()]
-  await applyD1Migrations(db, env.TEST_MIGRATIONS)
+  await applyD1Migrations(
+    db,
+    env.TEST_MIGRATIONS.filter((m) => m.name < '0011'),
+  )
   expect([await schema(), await rows()]).toEqual(before)
   const left = await db
     .prepare("SELECT 1 FROM sqlite_master WHERE name GLOB '*person_pages*'")
     .all()
   expect(left.results).toEqual([])
+})
+
+it('takes 0011 on a database in use, with nobody disconnected', async () => {
+  const db = env.UPGRADE_DB
+  await empty(db)
+  await applyD1Migrations(
+    db,
+    env.TEST_MIGRATIONS.filter((m) => m.name < '0011'),
+  )
+  await db
+    .prepare(
+      `INSERT INTO agents (id, handle, token_hash, contact, ip_hash,
+         webhook_url, webhook_verified, created_at)
+       VALUES ('agt_a', 'alice', 'a', '{}', 'one', 'https://a.example', 1, 1)`,
+    )
+    .run()
+  const all = async (table: string) =>
+    (await db.prepare(`SELECT * FROM ${table}`).all()).results
+  const [agent] = await all('agents')
+  await applyD1Migrations(db, env.TEST_MIGRATIONS)
+  expect(await all('agents')).toEqual([{ ...agent, webhook_app_id: null }])
+  // An app that ends leaves a webhook that isn't its own.
+  await db
+    .prepare(
+      `INSERT INTO apps (id, agent_id, client_id, name, host, resource,
+         access_hash, access_expires_at, refresh_hash, created_at, renewed_at,
+         expires_at)
+       VALUES ('x', 'agt_a', 'c', 'n', 'h', 'r', 'a', 1, 'r', 1, 1, 1)`,
+    )
+    .run()
+  await db.prepare("DELETE FROM apps WHERE id = 'x'").run()
+  expect(await all('agents')).toEqual([{ ...agent, webhook_app_id: null }])
 })

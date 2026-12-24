@@ -42,6 +42,7 @@ describe('signing up without an invite', () => {
     const newbie = await signUp('newbie')
     expect(open.sort()).toEqual([
       'delete_me',
+      'end_app',
       'finish_verification',
       'mark_read',
       'post_feedback',

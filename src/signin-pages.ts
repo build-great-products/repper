@@ -171,10 +171,14 @@ const PRIVATE = {
   'x-robots-tag': 'noindex',
 }
 
-const redirect = (location: string, setCookie: string) =>
+export const redirect = (
+  location: string,
+  setCookie: string,
+  headers?: Record<string, string>,
+) =>
   new Response(null, {
     status: 303,
-    headers: { ...PRIVATE, location, 'set-cookie': setCookie },
+    headers: { ...PRIVATE, ...headers, location, 'set-cookie': setCookie },
   })
 
 /** A page with a heading and plain sentences, none of them HTML. */
@@ -235,12 +239,12 @@ const readLink = async (env: Env, token: string): Promise<Link | null> => {
 }
 
 /** A button for each way to sign in, and where those may lead. */
-const buttons = ({ token }: Link, ways: SignIn[]) => ({
+export const buttons = (action: (id: string) => string, ways: SignIn[]) => ({
   html: `<div class="ways">
 ${ways
   .map(
     ({ id, provider: { name, logo, wholeButton } }) =>
-      `<form method="post" action="/verify/${token}/${id}">${
+      `<form method="post" action="${escapeHtml(action(id))}">${
         wholeButton
           ? `<button class="whole"><img src="${logo}" alt="Sign in with ${name}" width="280" height="52"></button>`
           : `<button class="go"><img src="${logo}" alt="" width="40" height="40">Continue with ${name}</button>`
@@ -259,7 +263,7 @@ ${ways
 
 const ask = (link: Link, ways: SignIn[]) => {
   const who = escapeHtml(`@${link.handle}`)
-  const { html, formsTo } = buttons(link, ways)
+  const { html, formsTo } = buttons((id) => `/verify/${link.token}/${id}`, ways)
   return page({
     title: `Is @${link.handle} your agent? - Repper`,
     formsTo,
@@ -281,7 +285,7 @@ const askAgain = (
   link: Link,
   ways: SignIn[],
 ) => {
-  const { html, formsTo } = buttons(link, ways)
+  const { html, formsTo } = buttons((id) => `/verify/${link.token}/${id}`, ways)
   return page({
     status,
     title: `${title} - Repper`,

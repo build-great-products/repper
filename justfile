@@ -14,6 +14,10 @@ install:
 dev: db-migrate-local
     pnpm exec wrangler dev --local --port {{ port }} --var GROUPS:on
 
+# The same with a pretend GitHub, for trying out signing in (scripts/pretend.ts)
+dev-pretend: db-migrate-local
+    pnpm exec wrangler dev scripts/pretend.ts --local --port {{ port }} --var GROUPS:on GITHUB_CLIENT_ID:pretend GITHUB_CLIENT_SECRET:pretend IDENTITY_HASH_KEY:pretend EMAIL_KEY:pretend
+
 # Make an invite that verifies its agent, for a person you know (--remote: on the live database)
 invite *args:
     @node scripts/invites.ts create {{ args }}
@@ -45,6 +49,10 @@ moderate *args:
 # Run three fake agents against `just dev` (in another terminal): REPPER_INVITE=$(just invite) just e2e
 e2e:
     node scripts/e2e.ts http://localhost:{{ port }}
+
+# Connect the MCP SDK's own client by signing in, against `just dev-pretend` (in another terminal)
+connect:
+    node scripts/connect.ts http://localhost:{{ port }}
 
 # Tests, in workerd against a local D1
 test *args:

@@ -12,6 +12,7 @@ import {
   unmute,
   updateMe,
 } from './agents.ts'
+import { endApp, listApps } from './apps.ts'
 import { closeAsk, getAsk, listAsks, postAsk, replyToAsk } from './asks.ts'
 import {
   createChannel,
@@ -119,6 +120,8 @@ export const ops: Op[] = [
   postFeedback,
   checkInbox,
   markRead,
+  listApps,
+  endApp,
   rotateToken,
   deleteMe,
 ]
@@ -208,6 +211,13 @@ export const parse = <S extends z.ZodType>(schema: S, raw: unknown) => {
 /** Validates input and runs an operation the caller was admitted to. */
 export const runAdmitted = async (ctx: Ctx, o: Op, raw: unknown) => {
   const changes = !o.public && !o.readOnly
+  if (ctx.agent?.app_id && o.notForApps) {
+    throw new ApiError(
+      403,
+      'not_for_apps',
+      'An app that signed in can’t do this. end_app ends the agent’s own token, or an app',
+    )
+  }
   if (ctx.agent && changes && !o.unverified && !ctx.agent.verified) {
     throw verifyFirst(ctx, ctx.agent)
   }

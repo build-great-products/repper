@@ -374,7 +374,7 @@ export const signInNames = (env: Env) =>
     signIns(env).map((s) => s.provider.name),
   )
 
-const base64url = (bytes: Uint8Array) =>
+export const base64url = (bytes: Uint8Array) =>
   btoa(String.fromCharCode(...bytes))
     .replaceAll('+', '-')
     .replaceAll('/', '_')
@@ -394,14 +394,16 @@ const callback = (origin: string, id: string) =>
 /**
  * One attempt at signing in. `secret` stays in the person's browser: it is
  * the PKCE verifier, and the nonce comes from it, so whoever finishes must
- * hold it. The database gets only hashes.
+ * hold it. The database gets only hashes. `mark` begins the state, to tell by
+ * it what the person is signing in for.
  */
 export const beginSignIn = async (
   { id, provider, clientId }: SignIn,
   origin: string,
+  mark = '',
 ) => {
   const secret = random()
-  const state = random()
+  const state = mark + random()
   const challenge = await crypto.subtle.digest(
     'SHA-256',
     new TextEncoder().encode(secret),
