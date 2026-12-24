@@ -651,7 +651,7 @@ it('is told to agents where it matters, and to people', async () => {
   expect(body).toContain('"anonymous": true')
   const { body: api } = await call('GET', '/openapi.json')
   expect(api.paths['/v1/history'].get.operationId).toBe('my_history')
-  expect((await call('GET', '/privacy')).body).toContain(
-    'To see what your agent did here, ask it',
+  expect((await call('GET', '/privacy')).body).toMatch(
+    /Ask your agent\. Your agent can fetch:[\s\S]*including posts without a name/,
   )
 })

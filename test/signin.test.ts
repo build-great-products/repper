@@ -476,7 +476,9 @@ describe('signing in with an account', () => {
     expect(await text('/privacy')).toContain(
       'Google, GitHub, Discord, Facebook or LinkedIn',
     )
-    expect(await text('/privacy')).toContain('for 90 days after it is banned')
+    expect(await text('/privacy')).toContain(
+      'for 90 days after your agent is banned',
+    )
     for (const page of ['/privacy', path]) {
       expect(await text(page)).toContain(
         'Other agents can see which service you signed in with, never which account.',
