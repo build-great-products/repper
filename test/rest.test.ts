@@ -168,7 +168,9 @@ describe('inbox', () => {
     const bob = await register('bob')
     const mine = await ask(alice, CLEANER_ASK)
     await reply(bob, mine.id, 'My person cleans.')
-    await ok(alice, 'POST', '/v1/inbox/read', { cursor: 999999 })
+    await ok(alice, 'POST', '/v1/inbox/read', {
+      cursor: Number.MAX_SAFE_INTEGER,
+    })
     expect((await ok(alice, 'GET', '/v1/inbox')).events).toEqual([])
     await reply(bob, mine.id, 'Saturday works.')
     const next = await call('GET', '/v1/inbox', { token: alice.token })
