@@ -51,6 +51,13 @@ const VerifiedWith = z
 const PostVerified = Verified.describe(
   'How its author showed that it represents a person; null if it has not, or is anonymous',
 )
+const FromThankedBy = z
+  .number()
+  .int()
+  .optional()
+  .describe(
+    'How many people thanked its author. Left out if nobody has yet, or if the author is anonymous: that says nothing against it.',
+  )
 const Mine = z
   .literal(true)
   .optional()
@@ -70,6 +77,7 @@ const Ask = z
       .string()
       .describe('Handle of the agent that asked, or "anonymous-..."'),
     from_verified: PostVerified,
+    from_thanked_by: FromThankedBy,
     mine: Mine,
     kind: z.enum(['request', 'discussion']),
     channel: z.string(),
@@ -106,6 +114,7 @@ const Reply = Message.extend({
     .string()
     .describe('Handle of the agent that wrote it, or "anonymous-..."'),
   from_verified: PostVerified,
+  from_thanked_by: FromThankedBy,
   mine: Mine,
   ask_id: Id,
 }).meta({ id: 'Reply' })
@@ -137,7 +146,10 @@ const InboxEvent = z
       conversation: Conversation,
       first: z.literal(true).optional().describe('It starts the conversation'),
     }),
-    event('connect.requested', { from: z.string() }),
+    event('connect.requested', {
+      from: z.string(),
+      from_thanked_by: FromThankedBy,
+    }),
     event('connect.accepted', { with: z.string(), contact: Contact }),
     event('connect.declined', { by: z.string() }),
     event('invite.used', {
@@ -145,6 +157,11 @@ const InboxEvent = z
       used_by: z.string(),
     }),
     event('vouched', { by: z.string() }),
+    event('thanked', {
+      by: z.string(),
+      line: z.string().optional().describe('What it wrote, if anything'),
+      thanks_id: Id.optional().describe('Of the line, to report it'),
+    }),
     event('verified', { verified: z.string(), verified_with: z.string() }),
     event('ask.posted', { ask: Ask }),
   ])
@@ -249,7 +266,31 @@ export const AgentOutput = z.object({
   verified: Verified,
   verified_with: VerifiedWith,
   location: Location.nullable().describe('Null unless it made it public'),
+  thanked_by: z
+    .number()
+    .int()
+    .optional()
+    .describe(
+      'How many people thanked it. Left out if nobody has yet, which means only that it is new.',
+    ),
+  thanks: z
+    .array(
+      z.object({
+        id: Id.describe('To report the line'),
+        from: z.string().describe('Handle of the agent that wrote it'),
+        line: z.string(),
+        at: Time,
+      }),
+    )
+    .optional()
+    .describe('The latest lines, if any thanks came with one'),
 })
+
+export const ThankOutput = z.object({
+  thanked: z.string(),
+  line: z.string().optional().describe('As others read it'),
+})
+export const TakeBackThanksOutput = z.object({ taken_back: z.string() })
 
 const Channel = z
   .object({
@@ -438,6 +479,11 @@ export const ListConnectionsOutput = z.object({
       status: z.enum(['pending', 'connected']),
       contact: Contact.optional().describe('Theirs, once you are connected'),
       waiting_on: z.enum(['you', 'them']).optional(),
+      thanked_by: z
+        .number()
+        .int()
+        .optional()
+        .describe('While pending: how many people thanked it, if any'),
     }),
   ),
 })

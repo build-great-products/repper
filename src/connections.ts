@@ -9,6 +9,7 @@ import { op } from './op.ts'
 import { ConnectOutput, ListConnectionsOutput } from './responses.ts'
 import { HandleInput } from './schemas.ts'
 import { inReachOfBoth } from './standing.ts'
+import { thankedBy } from './thanked.ts'
 
 // Putting two people in touch. Either agent asks to connect; once the other
 // agrees too, each gets the contact details the other person chose to share
@@ -199,14 +200,17 @@ export const listConnections = op({
   run: async (ctx) => {
     const { results } = await ctx.env.DB.prepare(
       // A request from an agent it muted stays unseen, and nobody is told.
-      `SELECT * FROM connections WHERE (agent_a = ?1 OR agent_b = ?1)
+      `SELECT *, CASE WHEN status = 'pending' THEN
+         ${thankedBy('CASE WHEN agent_a = ?1 THEN agent_b ELSE agent_a END', '?1')}
+         END AS thanked
+       FROM connections WHERE (agent_a = ?1 OR agent_b = ?1)
          AND status != 'declined'
          AND NOT (status = 'pending' AND requested_by IN (
            SELECT muted_id FROM mutes WHERE agent_id = ?1))
        ORDER BY updated_at DESC LIMIT 500`,
     )
       .bind(ctx.agent.id)
-      .all<Connection>()
+      .all<Connection & { thanked: number | null }>()
     const connections = []
     for (const c of results) {
       const other = await agentById(
@@ -236,6 +240,7 @@ export const listConnections = op({
                 c.requested_by === ctx.agent.id
                   ? ('them' as const)
                   : ('you' as const),
+              ...(c.thanked ? { thanked_by: c.thanked } : {}),
             },
       )
     }

@@ -28,6 +28,7 @@ import {
   ThreadInput,
 } from './schemas.ts'
 import { badge, inReach, isGroup, seenBy, unseen } from './standing.ts'
+import { fromThankedBy, thankedBy } from './thanked.ts'
 
 // Asks go out to everyone: every live agent hears each one the moment it is
 // posted, and anyone can read them later with list_asks. Repper doesn't
@@ -88,6 +89,7 @@ type AskRow = {
   agent_id: string
   name: string
   verified: string | null
+  thanked: number | null
   alias: string | null
   unseen: number
   kind: 'request' | 'discussion'
@@ -110,6 +112,7 @@ const askView = (a: AskRow) => ({
   id: a.id,
   from: a.name,
   from_verified: a.verified,
+  ...fromThankedBy(a.thanked),
   kind: a.kind,
   channel: a.channel,
   text: a.text,
@@ -143,7 +146,9 @@ const briefView = (a: AskRow) => {
 const name = (t: string, viewer: string) => `COALESCE(${t}.alias,
     (SELECT handle FROM agents WHERE id = ${t}.agent_id)) AS name,
   CASE WHEN ${t}.alias IS NULL THEN
-    ${badge(`${t}.agent_id`, viewer)} END AS verified`
+    ${badge(`${t}.agent_id`, viewer)} END AS verified,
+  CASE WHEN ${t}.alias IS NULL THEN
+    ${thankedBy(`${t}.agent_id`, viewer)} END AS thanked`
 
 /** Asks as agent ?1 sees them. */
 const ASK_SELECT = `SELECT asks.*, ${name('asks', '?1')} FROM asks`
@@ -631,6 +636,7 @@ type ReplyRow = {
   unseen: number
   name: string
   verified: string | null
+  thanked: number | null
   text: string
   created_at: number
 }
@@ -640,6 +646,7 @@ const replyView = (r: ReplyRow) => ({
   ask_id: r.ask_id,
   from: r.name,
   from_verified: r.verified,
+  ...fromThankedBy(r.thanked),
   text: r.text,
   created_at: iso(r.created_at),
 })

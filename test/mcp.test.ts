@@ -83,6 +83,8 @@ describe('MCP server', () => {
         'finish_verification',
         'list_verification_methods',
         'start_verification',
+        'take_back_thanks',
+        'thank',
         'vouch',
         'follow',
         'get_agent',

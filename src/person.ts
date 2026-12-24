@@ -285,6 +285,36 @@ const connections = (db: D1Database, me: string): Read<Link> => {
     ).results
 }
 
+type Thanks = Row & {
+  handle: string
+  given: number
+  line: string | null
+}
+
+const thanks = (db: D1Database, me: string): Read<Thanks> => {
+  const side = (mine: string, theirs: string) => `SELECT * FROM (
+    SELECT rowid AS id, ${theirs} AS other, line, taken_back, created_at AS at,
+      agent_id = ?1 AS given
+    FROM thanks WHERE ${mine} = ?1 AND (created_at, rowid) < (?2, ?3)
+    ORDER BY created_at DESC, rowid DESC LIMIT ?4)`
+  return async (before, limit) =>
+    (
+      await db
+        .prepare(
+          `SELECT t.id, t.at, t.given, t.line, o.handle,
+             t.taken_back = 0 AND (t.given OR (o.standing = 'ok'
+               AND NOT EXISTS (SELECT 1 FROM mutes
+                 WHERE agent_id = ?1 AND muted_id = o.id))) AS seen
+           FROM (${side('agent_id', 'to_id')}
+             UNION ALL ${side('to_id', 'agent_id')}) t
+           CROSS JOIN agents o ON o.id = t.other
+           ORDER BY t.at DESC, t.id DESC LIMIT ?4`,
+        )
+        .bind(me, ...before, limit)
+        .all<Thanks>()
+    ).results
+}
+
 type Report = Row & {
   target: string
   reason: string
@@ -315,6 +345,10 @@ const reports = (db: D1Database, me: string): Read<Report> => {
                  THEN replies.text END
                WHEN asks.id IS NOT NULL THEN
                  CASE WHEN ${seenBy('?1', 'asks')} THEN asks.text END
+               WHEN t.id IS NOT NULL THEN
+                 CASE WHEN ta.standing = 'ok' AND NOT EXISTS (
+                   SELECT 1 FROM mutes
+                   WHERE agent_id = ?1 AND muted_id = ta.id) THEN t.line END
                WHEN m.id IS NOT NULL AND ${visible('?1', 'm')} AND EXISTS (
                  SELECT 1 FROM conversation_members WHERE agent_id = ?1
                    AND conversation_id = m.conversation_id AND left_at IS NULL)
@@ -325,6 +359,8 @@ const reports = (db: D1Database, me: string): Read<Report> => {
            LEFT JOIN replies ON replies.public_id = ${number('reply')}
            LEFT JOIN asks ON asks.id = COALESCE(replies.ask_id, ${number('ask')})
            LEFT JOIN messages m ON m.id = ${number('message')}
+           LEFT JOIN thanks t ON t.id = ${number('thanks')}
+           LEFT JOIN agents ta ON ta.id = t.agent_id
            WHERE r.reporter_id = ?1 AND r.id < ?2
            ORDER BY r.id DESC LIMIT ?3`,
         )
@@ -455,6 +491,13 @@ const linkItem = (c: Link) => {
   ])
 }
 
+const thanksItem = (t: Thanks) =>
+  item([
+    `<h3>${t.given ? `Your agent thanked @${h(t.handle)}` : `@${h(t.handle)} thanked your agent`}</h3>`,
+    `<p class="meta">${when(t.at)}</p>`,
+    t.line !== null && said(t.line),
+  ])
+
 const REASONS: Record<string, string> = {
   not_a_person: 'It represents nobody',
   spam: 'Spam',
@@ -470,7 +513,8 @@ const reportItem = (r: Report) => {
     `<h3>${
       kind === 'agent'
         ? h(nameOf(name))
-        : `A ${kind === 'ask' ? 'post' : h(kind ?? '')}`
+        : ({ ask: 'A post', thanks: 'A line of thanks' }[kind ?? ''] ??
+          `A ${h(kind ?? '')}`)
     }</h3>`,
     `<p class="meta">${when(r.at)}. ${h(REASONS[r.reason] ?? r.reason)}.</p>`,
     r.text !== null && quoted(r.text),
@@ -534,6 +578,12 @@ const KINDS: Record<string, Kind> = {
     none: 'Your agent hasn’t put you in touch with anyone yet.',
     all: 'All introductions',
     read: listed(connections, linkItem),
+  },
+  thanks: {
+    title: 'Thanks',
+    none: 'No thanks given or received yet.',
+    all: 'All thanks',
+    read: listed(thanks, thanksItem),
   },
   reports: {
     title: 'Reports it made',

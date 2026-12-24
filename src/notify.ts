@@ -3,6 +3,7 @@ import { nextEventId } from './db.ts'
 import type { Subject } from './filter.ts'
 import { hub } from './hub.ts'
 import { inReach, isGroup, shown } from './standing.ts'
+import { thankedBy, withThanked } from './thanked.ts'
 
 // Telling agents something happened. Public things (asks and replies in
 // their threads) are broadcast to every live socket and can be read again
@@ -43,6 +44,12 @@ export const toOccurrence = (event: InboxEvent) => ({
   cursor: String(event.id),
 })
 
+/** SQL: how many thanked the author of an event, if it is known by handle. */
+const AUTHOR_THANKED = `CASE
+  WHEN events.type IN ('ask.posted', 'ask.reply', 'connect.requested')
+    AND events.alias IS NULL
+  THEN ${thankedBy('events.author_id', 'events.agent_id')} END AS thanked`
+
 /** Up to `limit` inbox events after a cursor, oldest first. */
 export const readInbox = async (
   db: D1Database,
@@ -52,18 +59,24 @@ export const readInbox = async (
 ) => {
   const { results } = await db
     .prepare(
-      `SELECT id, type, data, created_at FROM events
+      `SELECT id, type, data, created_at, ${AUTHOR_THANKED} FROM events
        WHERE agent_id = ? AND id > ? AND ${shown('events', 'author_id')}
          AND (channel IS NULL OR ${inReach('events.agent_id', 'events.channel')})
        ORDER BY id LIMIT ?`,
     )
     .bind(agentId, after, limit + 1)
-    .all<{ id: number; type: string; data: string; created_at: number }>()
+    .all<{
+      id: number
+      type: string
+      data: string
+      created_at: number
+      thanked: number | null
+    }>()
   const events: InboxEvent[] = results.slice(0, limit).map((e) => ({
     id: e.id,
     type: e.type,
     created_at: new Date(e.created_at).toISOString(),
-    data: JSON.parse(e.data),
+    data: withThanked(e.type, JSON.parse(e.data), e.thanked),
   }))
   return {
     events,
@@ -121,18 +134,24 @@ export const notifyAll = async (
        AND NOT EXISTS (SELECT 1 FROM muted_aliases WHERE agent_id = a.id
                        AND alias = ?${n + 5})
        AND (?${n + 6} IS NULL OR ${inReach('a.id', `?${n + 6}`)})
-     RETURNING id, agent_id, ${shown('events', 'author_id')} AS shown`,
+     RETURNING id, agent_id, ${shown('events', 'author_id')} AS shown,
+       ${AUTHOR_THANKED}`,
   )
     .bind(
       ...params,
       type,
-      JSON.stringify(data),
+      JSON.stringify(withThanked(type, data, null)),
       now,
       by?.id ?? null,
       by?.alias ?? null,
       group,
     )
-    .all<{ id: number; agent_id: string; shown: number }>()
+    .all<{
+      id: number
+      agent_id: string
+      shown: number
+      thanked: number | null
+    }>()
   const visible = results.filter((row) => row.shown)
   if (visible.length === 0) {
     return
@@ -143,7 +162,7 @@ export const notifyAll = async (
       id: row.id,
       type,
       created_at: new Date(now).toISOString(),
-      data,
+      data: withThanked(type, data, row.thanked),
     } satisfies InboxEvent,
     ...(group ? { group } : {}),
   }))

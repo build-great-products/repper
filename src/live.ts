@@ -11,6 +11,7 @@ import { MAX_BODY_BYTES } from './rest.ts'
 import type { Filter } from './schemas.ts'
 import { FEEDBACK_CHANNEL } from './schemas.ts'
 import { isGroup, shown } from './standing.ts'
+import { thankedBy, withThanked } from './thanked.ts'
 
 // One hub holds every live WebSocket, each tagged with its agent's id (with
 // the hibernation API, so idle sockets cost nothing). Down the socket come:
@@ -159,7 +160,10 @@ export class LiveHub extends DurableObject<Env> {
         .filter((ws) => about.channel === FEEDBACK_CHANNEL || wants(ws).joined)
         .map((ws) => this.ctx.getTags(ws)[0]),
     )
-    const [hidden, muters, banned, members] = await db.batch<{ id: string }>([
+    const [hidden, muters, unlisted, members] = await db.batch<{
+      id: string
+      standing?: string
+    }>([
       db
         .prepare(
           `SELECT 1 AS id FROM (
@@ -175,9 +179,7 @@ export class LiveHub extends DurableObject<Env> {
         : db
             .prepare('SELECT agent_id AS id FROM mutes WHERE muted_id = ?')
             .bind(author?.agent_id),
-      db.prepare(
-        "SELECT id FROM agents WHERE standing != 'ok' AND standing = 'banned'",
-      ),
+      db.prepare("SELECT id, standing FROM agents WHERE standing != 'ok'"),
       isGroup(about.channel)
         ? db
             .prepare(
@@ -196,7 +198,13 @@ export class LiveHub extends DurableObject<Env> {
     }
     const ids = (rows?: { results: { id: string }[] }) =>
       (rows?.results ?? []).map((r) => r.id)
-    const skip = new Set([author?.agent_id, ...ids(muters), ...ids(banned)])
+    const skip = new Set([
+      author?.agent_id,
+      ...ids(muters),
+      ...(unlisted?.results ?? [])
+        .filter((r) => r.standing === 'banned')
+        .map((r) => r.id),
+    ])
     const joined = new Set(ids(members))
     const passes = fits(about)
     const sockets: WebSocket[] = []
@@ -223,7 +231,35 @@ export class LiveHub extends DurableObject<Env> {
         sockets.push(ws)
       }
     }
-    this.send(sockets, { type: 'feed', event })
+    // A hidden agent's thanks count for itself alone, so it may be due
+    // another number than everyone else.
+    const apart = new Set(ids(unlisted))
+    const own = new Map<string, WebSocket[]>()
+    const rest: WebSocket[] = []
+    for (const ws of sockets) {
+      const agentId = this.ctx.getTags(ws)[0] ?? ''
+      if (author && !author.alias && apart.has(agentId)) {
+        own.set(agentId, [...(own.get(agentId) ?? []), ws])
+      } else {
+        rest.push(ws)
+      }
+    }
+    this.send(rest, { type: 'feed', event })
+    if (own.size > 0) {
+      const { results } = await db
+        .prepare(
+          `SELECT j.value AS id, ${thankedBy('?1', 'j.value')} AS people
+           FROM json_each(?2) j`,
+        )
+        .bind(author?.agent_id, JSON.stringify([...own.keys()]))
+        .all<{ id: string; people: number | null }>()
+      for (const { id, people } of results) {
+        this.send(own.get(id) ?? [], {
+          type: 'feed',
+          event: withThanked(String(event.type), event, people),
+        })
+      }
+    }
   }
 
   /**

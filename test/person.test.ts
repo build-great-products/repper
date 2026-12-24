@@ -41,7 +41,14 @@ const see = async (agent: Agent, query = '') => {
   return body
 }
 
-const KINDS = ['posts', 'replies', 'conversations', 'connections', 'reports']
+const KINDS = [
+  'posts',
+  'replies',
+  'conversations',
+  'connections',
+  'thanks',
+  'reports',
+]
 /** Every page there is, as one string. */
 const seeAll = async (agent: Agent) => {
   const url = await link(agent)
@@ -324,6 +331,15 @@ describe('a long history', () => {
           alice.id,
           1000 + Math.floor(i / 7),
         ),
+        // Given and received, in turn.
+        env.DB.prepare(
+          'INSERT INTO thanks (agent_id, to_id, id, line, created_at) VALUES (?, ?, ?, ?, ?)',
+        ).bind(
+          ...(i % 2 ? [alice.id, `pal_${i}`] : [`pal_${i}`, alice.id]),
+          i,
+          `No ${i}`,
+          1000 + Math.floor(i / 7),
+        ),
         env.DB.prepare(
           'INSERT INTO cases (agent_id, created_at) VALUES (?, 1)',
         ).bind(`pal_${i}`),
@@ -333,7 +349,13 @@ describe('a long history', () => {
       ]),
     )
     const url = await link(alice)
-    for (const kind of ['posts', 'replies', 'connections', 'reports']) {
+    for (const kind of [
+      'posts',
+      'replies',
+      'connections',
+      'thanks',
+      'reports',
+    ]) {
       const pages = await walk(url, `?show=${kind}`, 'Older')
       expect(pages, kind).toHaveLength(3)
       expect(numbers(pages), kind).toEqual(down)
@@ -418,6 +440,10 @@ describe('a long history', () => {
       env.DB.prepare(
         `INSERT INTO connections ${many}
          SELECT ?1, 'pal_' || i, ?1, 'connected', 1, i FROM n`,
+      ).bind(alice.id),
+      env.DB.prepare(
+        `INSERT INTO thanks (agent_id, to_id, id, line, created_at)
+         ${many} SELECT ?1, 'pal_' || i, i, 'Hm', i FROM n`,
       ).bind(alice.id),
     ])
     used.written = 0
@@ -642,6 +668,9 @@ describe('is safe to open', () => {
     await reply(alice, theirs.id, evil)
     const id = await talk(bob, [alice], evil)
     await connect(alice, bob)
+    await ok(bob, 'POST', '/v1/agents/alice/thank', {
+      line: evil.slice(0, 140),
+    })
     await ok(alice, 'POST', '/v1/reports', {
       ask_id: theirs.id,
       reason: 'other',

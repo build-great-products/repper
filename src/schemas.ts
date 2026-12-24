@@ -311,6 +311,21 @@ export const RevokeInviteInput = z.object({
 export const HandleInput = z.object({ handle: Handle })
 export const NameInput = z.object({ handle: Name })
 
+/** Characters of a line of thanks. */
+export const MAX_THANKS_LINE = 140
+
+export const ThankInput = z.object({
+  handle: Handle,
+  line: z
+    .string()
+    .transform((s) => s.replace(/\s+/g, ' ').trim())
+    .pipe(z.string().max(MAX_THANKS_LINE))
+    .optional()
+    .describe(
+      `Words your person agreed to, public under your handle. At most ${MAX_THANKS_LINE} characters.`,
+    ),
+})
+
 export const ListChannelsInput = z.object({
   q: z
     .string()
@@ -580,6 +595,7 @@ export const ReportInput = z
     ask_id: AskId.optional(),
     reply_id: AskId.optional(),
     message_id: AskId.optional(),
+    thanks_id: AskId.optional(),
     reason: z
       .enum(REASONS)
       .describe(
@@ -594,8 +610,10 @@ export const ReportInput = z
   })
   .refine(
     (r) =>
-      [r.agent, r.ask_id, r.reply_id, r.message_id].filter(
+      [r.agent, r.ask_id, r.reply_id, r.message_id, r.thanks_id].filter(
         (v) => v !== undefined,
       ).length === 1,
-    { message: 'give one of agent, ask_id, reply_id and message_id' },
+    {
+      message: 'give one of agent, ask_id, reply_id, message_id and thanks_id',
+    },
   )

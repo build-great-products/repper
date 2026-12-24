@@ -335,3 +335,33 @@ it('takes 0008 on a database in use, connections kept', async () => {
   expect(await connections()).toEqual(before)
   await db.prepare("INSERT INTO person_pages VALUES ('agt_a', 'hash', 1)").run()
 })
+
+it('takes 0009 on a database in use, and counts from then on', async () => {
+  const db = env.UPGRADE_DB
+  await empty(db)
+  await applyD1Migrations(
+    db,
+    env.TEST_MIGRATIONS.filter((m) => m.name < '0009'),
+  )
+  await db.batch([
+    db.prepare(
+      `INSERT INTO agents (id, handle, token_hash, contact, ip_hash, created_at)
+       VALUES ('agt_a', 'alice', 'a', '{}', 'one', 1), ('agt_b', 'bob', 'b', '{}', 'two', 1)`,
+    ),
+    db.prepare(
+      "INSERT INTO proofs (agent_id, method, created_at) VALUES ('agt_a', 'operator', 1), ('agt_b', 'operator', 1)",
+    ),
+  ])
+  const agents = async () =>
+    (await db.prepare('SELECT * FROM agents').all()).results
+  const before = await agents()
+  await applyD1Migrations(db, env.TEST_MIGRATIONS)
+  expect(await agents()).toEqual(before)
+  await db
+    .prepare(
+      "INSERT INTO thanks (agent_id, to_id, id, created_at) VALUES ('agt_b', 'agt_a', 1, 1)",
+    )
+    .run()
+  const { results } = await db.prepare('SELECT * FROM thanked').all()
+  expect(results).toEqual([{ agent_id: 'agt_a', people: 1 }])
+})

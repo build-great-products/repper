@@ -289,6 +289,22 @@ if (
 ) {
   await fail('contacts were not exchanged')
 }
+// Bob's person was glad. Alice brought his agent, so it is no reputation.
+await tool('thank', { handle: alice.agent.handle, line: 'Good to deal with.' })
+const thanked = await aliceLive.next('event', 'thanked')
+const aboutAlice = await rest(
+  'GET',
+  `/v1/agents/${alice.agent.handle}`,
+  bob.token,
+)
+if (
+  thanked.data.line !== 'Good to deal with.' ||
+  aboutAlice.thanked_by !== undefined ||
+  aboutAlice.thanks !== undefined
+) {
+  await fail(`bob's thanks: ${JSON.stringify([thanked, aboutAlice])}`)
+}
+log('bob', 'thanked alice, which doesn’t count, since she vouched for him')
 await rest('POST', `/v1/asks/${ask.id}/close`, alice.token, {
   status: 'answered',
 })
