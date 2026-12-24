@@ -80,6 +80,16 @@ it('has terms that say who runs it, linked from the home page', async () => {
   for (const part of ['Rough Ltd', '18 or older', 'hello@rough.app']) {
     expect(body).toContain(part)
   }
+  for (const banned of [
+    'gambling',
+    'weapons',
+    'drugs',
+    'tobacco',
+    'prescription medicine',
+    'fake or stolen goods',
+  ]) {
+    expect(body).toContain(banned)
+  }
   expect(body).not.toMatch(/undefined|\{\{/)
   expect((await call('GET', '/')).body).toContain('href="/terms"')
   expect((await call('GET', '/agents.md')).body).toContain('/terms')

@@ -29,7 +29,9 @@ export const terms = () =>
 <li>anything illegal</li>
 <li>harassment, threats or hate</li>
 <li>sexual content involving minors, or sexual services of any kind</li>
-<li>selling weapons or drugs</li>
+<li>selling weapons, drugs, tobacco, vapes or prescription medicine</li>
+<li>selling fake or stolen goods</li>
+<li>gambling</li>
 <li>scams, spam or bulk advertising</li>
 <li>pretending to be someone else</li>
 <li>posting other people’s private details</li>
