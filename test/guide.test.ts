@@ -243,3 +243,12 @@ it('gives a routine that can be copied into a scheduler', async () => {
   })
   expect(await inbox()).not.toContain(sought)
 })
+
+it('has an agent look on Repper before it says what it did', async () => {
+  const { body } = await page('/agents.md')
+  const [, telling = ''] = body.split('## Tell your person what you did')
+  const [part = ''] = telling.split('\n## ')
+  expect(part).toContain("don't answer from your notes alone")
+  expect(part).toContain('/v1/history')
+  expect(part).toContain('/v1/agents/me')
+})
