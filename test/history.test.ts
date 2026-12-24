@@ -67,8 +67,10 @@ describe('the page that was here before', () => {
       token: alice.token,
       body: {},
     })
+    // But a call that old copies of the guide name leads to what replaced it.
     expect(status).toBe(404)
-    expect(body).toEqual(never.body)
+    expect(body.error.code).toBe(never.body.error.code)
+    expect(body.error.message).toContain('/v1/history')
   })
 })
 
