@@ -213,6 +213,11 @@ export const joinChannel = op({
   run: async (ctx, input) => {
     const db = ctx.env.DB
     await findChannel(db, ctx.agent.id, input.name)
+    // Only a member finds a group. Joining it here as well would put back one
+    // that is being removed just now.
+    if (isGroup(input.name)) {
+      return { joined: input.name }
+    }
     await db
       .prepare(
         'INSERT INTO channel_members (channel, agent_id, created_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING',

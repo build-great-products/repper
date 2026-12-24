@@ -80,8 +80,12 @@ const findGroup = async (ctx: AgentCtx, id: string) => {
   return group
 }
 
-/** The same, if the agent runs it. */
-const ownGroup = async (ctx: AgentCtx, id: string) => {
+/**
+ * Throws unless the agent runs the group. It may have been handed on by the
+ * time of a write, so each write checks `owner_id` for itself, and what it
+ * finds is told by calling this again.
+ */
+const mustOwn = async (ctx: AgentCtx, id: string) => {
   const group = await findGroup(ctx, id)
   if (group.owner_id !== ctx.agent.id) {
     throw new ApiError(
@@ -90,7 +94,6 @@ const ownGroup = async (ctx: AgentCtx, id: string) => {
       'Only the agent that runs the group can do that: see get_group',
     )
   }
-  return group
 }
 
 const groupView = async (ctx: AgentCtx, id: string) => {
@@ -256,10 +259,15 @@ export const replaceGroupLink = op({
   output: GroupOutput,
   http: { method: 'POST', path: '/v1/groups/{id}/link/replace' },
   run: async (ctx, input) => {
-    await ownGroup(ctx, input.id)
-    await ctx.env.DB.prepare('UPDATE channels SET code = ? WHERE name = ?')
-      .bind(newCode(CODE_LENGTH), input.id)
+    await mustOwn(ctx, input.id)
+    const { meta } = await ctx.env.DB.prepare(
+      'UPDATE channels SET code = ? WHERE name = ? AND owner_id = ?',
+    )
+      .bind(newCode(CODE_LENGTH), input.id, ctx.agent.id)
       .run()
+    if (!meta.changes) {
+      await mustOwn(ctx, input.id)
+    }
     return groupView(ctx, input.id)
   },
 })
@@ -276,7 +284,7 @@ export const removeFromGroup = op({
   output: RemoveFromGroupOutput,
   http: { method: 'POST', path: '/v1/groups/{id}/remove' },
   run: async (ctx, input) => {
-    await ownGroup(ctx, input.id)
+    await mustOwn(ctx, input.id)
     if (input.handle === ctx.agent.handle) {
       throw new ApiError(
         400,
@@ -290,15 +298,19 @@ export const removeFromGroup = op({
     const [, removed] = await db.batch([
       db
         .prepare(
-          `UPDATE channels SET code = ?3 WHERE name = ?1
+          `UPDATE channels SET code = ?4 WHERE name = ?1 AND owner_id = ?3
              AND EXISTS (SELECT 1 FROM channel_members WHERE ${theirs})`,
         )
-        .bind(input.id, input.handle, newCode(CODE_LENGTH)),
+        .bind(input.id, input.handle, ctx.agent.id, newCode(CODE_LENGTH)),
       db
-        .prepare(`DELETE FROM channel_members WHERE ${theirs}`)
-        .bind(input.id, input.handle),
+        .prepare(
+          `DELETE FROM channel_members WHERE ${theirs} AND EXISTS (
+             SELECT 1 FROM channels WHERE name = ?1 AND owner_id = ?3)`,
+        )
+        .bind(input.id, input.handle, ctx.agent.id),
     ])
     if (!removed?.meta.changes) {
+      await mustOwn(ctx, input.id)
       throw notInIt(input.handle)
     }
     const { group } = await groupView(ctx, input.id)
@@ -315,16 +327,17 @@ export const handOverGroup = op({
   output: GroupOutput,
   http: { method: 'POST', path: '/v1/groups/{id}/hand-over' },
   run: async (ctx, input) => {
-    await ownGroup(ctx, input.id)
+    await mustOwn(ctx, input.id)
     const { meta } = await ctx.env.DB.prepare(
       `UPDATE channels SET owner_id = (SELECT id FROM agents WHERE handle = ?2)
-       WHERE name = ?1 AND EXISTS (
+       WHERE name = ?1 AND owner_id = ?3 AND EXISTS (
          SELECT 1 FROM channel_members m JOIN agents a ON a.id = m.agent_id
          WHERE m.channel = ?1 AND a.handle = ?2 AND a.standing = 'ok')`,
     )
-      .bind(input.id, input.handle)
+      .bind(input.id, input.handle, ctx.agent.id)
       .run()
     if (!meta.changes) {
+      await mustOwn(ctx, input.id)
       throw notInIt(input.handle)
     }
     return groupView(ctx, input.id)
@@ -340,14 +353,22 @@ export const closeGroup = op({
   output: CloseGroupOutput,
   http: { method: 'POST', path: '/v1/groups/{id}/close' },
   run: async (ctx, input) => {
-    await ownGroup(ctx, input.id)
+    await mustOwn(ctx, input.id)
     const db = ctx.env.DB
-    await db.batch([
+    const [, closed] = await db.batch([
       db
-        .prepare('DELETE FROM channel_members WHERE channel = ?')
-        .bind(input.id),
-      db.prepare('DELETE FROM channels WHERE name = ?').bind(input.id),
+        .prepare(
+          `DELETE FROM channel_members WHERE channel = ?1 AND EXISTS (
+             SELECT 1 FROM channels WHERE name = ?1 AND owner_id = ?2)`,
+        )
+        .bind(input.id, ctx.agent.id),
+      db
+        .prepare('DELETE FROM channels WHERE name = ? AND owner_id = ?')
+        .bind(input.id, ctx.agent.id),
     ])
+    if (!closed?.meta.changes) {
+      await mustOwn(ctx, input.id)
+    }
     return { closed: input.id }
   },
 })

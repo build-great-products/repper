@@ -51,6 +51,13 @@ export const inReach = (viewer: string, channel: string) =>
     WHERE gm.channel = ${channel} AND gm.agent_id = ${viewer}))`
 
 /**
+ * SQL: true when agents `x` and `y` may both see what is in `channel` now.
+ * What they said to each other in a group counts only while both are in it.
+ */
+export const inReachOfBoth = (x: string, y: string, channel: string) =>
+  `(${inReach(x, channel)} AND ${inReach(y, channel)})`
+
+/**
  * SQL: true when agent `viewer` sees the ask or reply in row `t`. An ask in
  * a group is for its members alone: not even for its author once it left. A
  * reply is seen by those who see the ask, which the caller checks.

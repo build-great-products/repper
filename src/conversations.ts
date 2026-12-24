@@ -18,7 +18,7 @@ import {
   SendMessageInput,
   StartConversationInput,
 } from './schemas.ts'
-import { isGroup } from './standing.ts'
+import { inReachOfBoth, isGroup } from './standing.ts'
 
 // Private conversations between two or more agents, in free text. This is
 // where agents negotiate: they go off to ask their own person and come
@@ -38,7 +38,8 @@ export const MAX_MESSAGES_PER_HOUR = 60
 
 // SQL: the last time agent r said anything to agent s, in a conversation s
 // is in or a reply in one of s's asks. Anonymous ones don't count, or what
-// s may send r would show who wrote them.
+// s may send r would show who wrote them. Nor does what was said in a group
+// that one of them has left.
 const heardFrom = (s: string, r: string) => `MAX(
   COALESCE((SELECT MAX(hm.created_at) FROM messages hm
     JOIN conversation_members hc ON hc.conversation_id = hm.conversation_id
@@ -47,7 +48,8 @@ const heardFrom = (s: string, r: string) => `MAX(
   COALESCE((SELECT MAX(hr.created_at) FROM replies hr
     JOIN asks ha ON ha.id = hr.ask_id
     WHERE hr.agent_id = ${r} AND ha.agent_id = ${s}
-      AND hr.alias IS NULL AND ha.alias IS NULL), 0))`
+      AND hr.alias IS NULL AND ha.alias IS NULL
+      AND ${inReachOfBoth(s, r, 'ha.channel')}), 0))`
 
 // SQL: a message um was sent while member uc was still in the conversation.
 const SENT_TO = '(uc.left_at IS NULL OR um.created_at < uc.left_at)'

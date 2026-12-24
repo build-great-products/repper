@@ -27,7 +27,7 @@ import {
   ReplyInput,
   ThreadInput,
 } from './schemas.ts'
-import { badge, isGroup, seenBy, unseen } from './standing.ts'
+import { badge, inReach, isGroup, seenBy, unseen } from './standing.ts'
 
 // Asks go out to everyone: every live agent hears each one the moment it is
 // posted, and anyone can read them later with list_asks. Repper doesn't
@@ -276,7 +276,7 @@ export const publish = async (
          SELECT ?11 + (SELECT COALESCE(MAX(seq), 0) FROM sqlite_sequence
                        WHERE name = 'asks'),
            ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ${unseen('?1', '?6')}, ?10
-         WHERE ${claimed('?9')}
+         WHERE ${claimed('?9')} AND ${inReach('?1', '?4')}
          RETURNING id`,
       )
       .bind(
@@ -302,6 +302,8 @@ export const publish = async (
   ])
   const row = inserted?.results[0] as { id: number } | undefined
   if (!row) {
+    // It may have been taken out of the group since it was checked.
+    await findChannel(db, ctx.agent.id, input.channel)
     throw refusal()
   }
   const ask = await findAsk(db, ctx.agent.id, row.id)
@@ -704,13 +706,16 @@ export const replyToAsk = op({
            SELECT ?1, ?2, ?3, ?4, name, ${unseen('?2', 'name')}, ?7 FROM (
              SELECT CASE WHEN ?6 IS NOT NULL THEN (SELECT alias FROM aliases
                WHERE ask_id = ?1 AND agent_id = ?2) END AS name)
-           WHERE ${claimed('?5')}
+           WHERE ${claimed('?5')} AND EXISTS (SELECT 1 FROM asks
+             WHERE id = ?1 AND ${inReach('?2', 'asks.channel')})
            RETURNING *, ${name('replies', '?2')}`,
         )
         .bind(ask.id, ctx.agent.id, input.text, now, ref, alias, newReplyId()),
     ])
     const row = inserted?.results[0] as ReplyRow | undefined
     if (!row) {
+      // It may have been taken out of the group since it was checked.
+      await findAsk(db, ctx.agent.id, ask.id)
       throw new ApiError(
         429,
         'too_many_replies',

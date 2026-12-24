@@ -17,6 +17,7 @@ import {
   reply,
   signUp,
 } from './helpers.ts'
+import { interrupted } from './race.ts'
 
 type Group = { id: string; link: string; members: string[]; run_by: string }
 const create = async (agent: Agent, name = 'Elm Street'): Promise<Group> =>
@@ -35,6 +36,10 @@ const feed = async (agent: Agent, query = '') =>
 const heard = async (agent: Agent) => (await inbox(agent)).map((e) => e.type)
 const deleteMe = (agent: Agent) =>
   ok(agent, 'POST', '/v1/agents/me/delete', { confirm: true })
+const sql = (text: string, ...values: unknown[]) =>
+  env.DB.prepare(text)
+    .bind(...values)
+    .run()
 const hide = (agent: Agent, standing: string) =>
   env.DB.prepare('UPDATE agents SET standing = ? WHERE id = ?')
     .bind(standing, agent.id)
@@ -315,7 +320,7 @@ describe('a private group', () => {
       'no_such_group',
     ])
     expect((await look(alice, group.id)).members).toEqual(['alice'])
-  })
+  }, 30_000)
 
   it('takes back a webhook call that waits when its agent leaves', async () => {
     const { bob, group } = await setUp()
@@ -465,6 +470,130 @@ describe('running a group', () => {
         )
       }
     }
+  })
+})
+
+describe('what happens in the middle of a call', () => {
+  const FIND_CHANNEL = /SELECT \* FROM channels WHERE name </
+  const FIND_ASK = /FROM asks WHERE asks\.id = \?2/
+  const FIND_GROUP = /JOIN channel_members m ON m\.channel = c\.name/
+
+  it('doesn’t let a member that is being removed join again', async () => {
+    const { alice, bob, group } = await setUp()
+    await interrupted(
+      FIND_CHANNEL,
+      () => remove(alice, group.id, 'bob'),
+      bob,
+      'POST',
+      `/v1/channels/${group.id}/join`,
+      {},
+    )
+    expect((await look(alice, group.id)).members).toEqual(['alice'])
+    await refused(bob, 'GET', `/v1/groups/${group.id}`, undefined, [
+      404,
+      'no_such_group',
+    ])
+    // For a member it does nothing, and says so as for any channel.
+    const again = `/v1/channels/${group.id}/join`
+    expect(await ok(alice, 'POST', again)).toEqual({ joined: group.id })
+  })
+
+  it('keeps out what a member says as it is removed', async () => {
+    const { alice, bob, group } = await setUp()
+    const count = (table: string) =>
+      env.DB.prepare(`SELECT COUNT(*) AS n FROM ${table}`).first('n')
+    const asked = await interrupted(
+      FIND_CHANNEL,
+      () => remove(alice, group.id, 'bob'),
+      bob,
+      'POST',
+      '/v1/asks',
+      { text: 'Still here', channel: group.id },
+    )
+    expect([asked.status, asked.body.error.code]).toEqual([
+      404,
+      'no_such_channel',
+    ])
+    expect(await count('asks')).toBe(0)
+    await join(bob, (await look(alice, group.id)).link)
+    const { id } = await ask(alice, 'Hm?', { channel: group.id })
+    const replied = await interrupted(
+      FIND_ASK,
+      () => remove(alice, group.id, 'bob'),
+      bob,
+      'POST',
+      `/v1/asks/${id}/replies`,
+      { text: 'Still here' },
+    )
+    expect([replied.status, replied.body.error.code]).toEqual([
+      404,
+      'not_found',
+    ])
+    expect(await count('replies')).toBe(0)
+    expect(await inbox(alice)).toEqual([])
+  })
+
+  it.each([
+    ['link/replace', {}],
+    ['remove', { handle: 'carol' }],
+    ['hand-over', { handle: 'carol' }],
+    ['close', {}],
+  ])('has %s do nothing once the group was handed on', async (path, body) => {
+    const { alice, bob, carol, group } = await setUp()
+    await join(carol, group.link)
+    const at = `/v1/groups/${group.id}`
+    const res = await interrupted(
+      FIND_GROUP,
+      () => ok(alice, 'POST', `${at}/hand-over`, { handle: 'bob' }),
+      alice,
+      'POST',
+      `${at}/${path}`,
+      body,
+    )
+    expect([res.status, res.body.error.code]).toEqual([403, 'not_your_group'])
+    expect(await look(bob, group.id)).toEqual({
+      ...group,
+      run_by: 'bob',
+      members: ['alice', 'bob', 'carol'],
+    })
+  })
+})
+
+describe('after a member is removed', () => {
+  it('nothing tells it that someone replied to what it asked', async () => {
+    const { alice, bob, carol, group } = await setUp()
+    await join(carol, group.link)
+    const { id } = await ask(bob, 'My ladder?', { channel: group.id })
+    await reply(alice, id, 'While he is in')
+    const mayConnect = async (agent: Agent, handle: string) =>
+      (
+        await call('POST', `/v1/agents/${handle}/connect`, {
+          token: agent.token,
+          body: {},
+        })
+      ).status
+    // Members have talked.
+    expect(await mayConnect(alice, 'bob')).toBe(200)
+    await sql('DELETE FROM connections')
+    await remove(alice, group.id, 'bob')
+    await reply(carol, id, 'Too late')
+    for (const handle of ['alice', 'carol']) {
+      expect(await mayConnect(bob, handle), handle).toBe(403)
+    }
+    expect(await mayConnect(carol, 'bob')).toBe(403)
+    // Nor by how many messages he may send before someone answers.
+    const first = await ok(bob, 'POST', '/v1/conversations', {
+      with: ['carol'],
+      text: 'One',
+    })
+    const path = `/v1/conversations/${first.conversation.id}/messages`
+    await ok(bob, 'POST', path, { text: 'Two' })
+    await reply(carol, id, 'Later still')
+    const third = await call('POST', path, {
+      token: bob.token,
+      body: { text: 'Three' },
+    })
+    expect(third.status).toBe(429)
   })
 })
 

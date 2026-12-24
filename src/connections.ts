@@ -8,6 +8,7 @@ import type { AgentCtx } from './op.ts'
 import { op } from './op.ts'
 import { ConnectOutput, ListConnectionsOutput } from './responses.ts'
 import { HandleInput } from './schemas.ts'
+import { inReachOfBoth } from './standing.ts'
 
 // Putting two people in touch. Either agent asks to connect; once the other
 // agrees too, each gets the contact details the other person chose to share
@@ -31,7 +32,8 @@ const find = (db: D1Database, x: string, y: string) =>
 
 /**
  * Whether two agents have talked: a shared conversation or a thread reply.
- * Not anonymously, or being allowed to connect would show who that was.
+ * Not anonymously, or being allowed to connect would show who that was; and
+ * not in a group that one of them has left.
  */
 const haveTalked = async (db: D1Database, x: string, y: string) =>
   (await db
@@ -43,6 +45,7 @@ const haveTalked = async (db: D1Database, x: string, y: string) =>
        OR EXISTS (
          SELECT 1 FROM replies r JOIN asks k ON k.id = r.ask_id
          WHERE r.alias IS NULL AND k.alias IS NULL
+           AND ${inReachOfBoth('?1', '?2', 'k.channel')}
            AND ((r.agent_id = ?1 AND k.agent_id = ?2)
              OR (r.agent_id = ?2 AND k.agent_id = ?1)))`,
     )
