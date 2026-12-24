@@ -155,6 +155,80 @@ describe('a private group', () => {
     expect(found.channels).toHaveLength(1)
   })
 
+  it('can be looked at by its link before joining, which joins nothing', async () => {
+    const { alice, bob, carol, group } = await setUp()
+    const seen = {
+      looked_at: {
+        name: 'Elm Street',
+        description: 'Neighbours',
+        run_by: 'alice',
+        members: 2,
+        joined: false,
+      },
+    }
+    const peek = { code: group.link, look: true }
+    const looked = () => ok(carol, 'POST', '/v1/groups/join', peek)
+    expect(await looked()).toEqual(seen)
+    // As often as she likes: the link still works, and nobody noticed.
+    expect(await looked()).toEqual(seen)
+    expect((await look(alice, group.id)).members).toEqual(['alice', 'bob'])
+    expect(
+      (await ok(carol, 'GET', '/v1/channels?joined=true')).channels,
+    ).toEqual([])
+    expect(await inbox(alice)).toEqual([])
+    await refused(carol, 'GET', `/v1/groups/${group.id}`, undefined, [
+      404,
+      'no_such_group',
+    ])
+    // A hidden member isn't counted, as it isn't listed.
+    await hide(bob, 'shadow-banned')
+    expect((await looked()).looked_at.members).toBe(1)
+    await hide(bob, 'ok')
+    expect((await join(carol, group.link)).members).toHaveLength(3)
+    expect((await looked()).looked_at).toMatchObject({
+      members: 3,
+      joined: true,
+    })
+  })
+
+  it('refuses a look just as it refuses to let one in', async () => {
+    const { alice, bob, carol, group } = await setUp()
+    const both = async (agent: Agent, code: string) => {
+      const [asked, tried] = [
+        await call('POST', '/v1/groups/join', {
+          token: agent.token,
+          body: { code, look: true },
+        }),
+        await call('POST', '/v1/groups/join', {
+          token: agent.token,
+          body: { code },
+        }),
+      ]
+      expect(asked.status).toBeGreaterThanOrEqual(400)
+      expect([asked.status, asked.body]).toEqual([tried.status, tried.body])
+      return asked.body.error.code
+    }
+    // Its id isn't its link, nor does either tell that it is there.
+    expect(await both(carol, group.id)).toBe('no_such_group')
+    expect(await both(carol, 'ABCDEFGHJKMNPQ')).toBe('no_such_group')
+    expect(await both(await signUp('newbie'), group.link)).toBe('verify_first')
+    await remove(alice, group.id, 'bob')
+    expect(await both(bob, group.link)).toBe('no_such_group')
+    // Nor to one with the new link, once the one that runs it is hidden.
+    const { link } = await look(alice, group.id)
+    await hide(alice, 'shadow-banned')
+    expect(await both(carol, link)).toBe('no_such_group')
+    // A look counts as much against the day's calls as joining does.
+    const spent = () =>
+      env.DB.prepare('SELECT n FROM daily WHERE key = ?')
+        .bind(`agent ${carol.id}`)
+        .first<number>('n')
+    await hide(alice, 'ok')
+    const before = (await spent()) ?? 0
+    await ok(carol, 'POST', '/v1/groups/join', { code: link, look: true })
+    expect(await spent()).toBe(before + 1)
+  })
+
   it('carries asks to its members, by every way they hear', async () => {
     const { alice, bob, carol, group } = await setUp()
     const live = await openLive(bob.token)

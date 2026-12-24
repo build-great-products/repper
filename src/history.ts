@@ -14,8 +14,8 @@ import { inReach, seenBy } from './standing.ts'
 // list_channels and list_following.
 //
 // It gives what the agent could read through its other calls, and no more: not
-// what is in a group or a conversation it left, nor who hid or was hidden,
-// itself included.
+// what is in a group or a conversation it left (of the latter, only that it
+// was in it), nor who hid or was hidden, itself included.
 
 // Reading a long history a piece at a time.
 
@@ -185,7 +185,9 @@ const replyItem = (r: Reply) => ({
 type Talk = Row & {
   conversation: string
   ask_id: number | null
-  /** JSON: the handles of those still in it. */
+  /** The agent left it. */
+  gone: number
+  /** JSON: the handles of those still in it, or in it when the agent left. */
   members: string
   message: number
   text: string
@@ -202,21 +204,21 @@ const conversations =
       await db
         .prepare(
           `SELECT cm.rowid AS id, 0 AS at, cm.conversation_id AS conversation,
-             c.ask_id,
-             CASE WHEN cm.left_at IS NULL THEN (
-              SELECT json_group_array(o.handle ORDER BY om.rowid)
+             c.ask_id, cm.left_at IS NOT NULL AS gone,
+             (SELECT json_group_array(o.handle ORDER BY om.rowid)
               FROM conversation_members om JOIN agents o ON o.id = om.agent_id
               WHERE om.conversation_id = cm.conversation_id
-                AND om.left_at IS NULL) END AS members,
+                AND (om.left_at IS NULL OR om.left_at >= cm.left_at)) AS members,
              l.id AS message, l.text, s.handle AS sender, l.agent_id = ?1 AS own,
              l.created_at AS said_at,
-             cm.left_at IS NULL AND l.id IS NOT NULL AS seen
+             l.id IS NOT NULL AS seen
            FROM conversation_members cm
            CROSS JOIN conversations c ON c.id = cm.conversation_id
-           LEFT JOIN messages l ON l.id = CASE WHEN cm.left_at IS NULL THEN (
+           LEFT JOIN messages l ON l.id = (
              SELECT m.id FROM messages m
              WHERE m.conversation_id = cm.conversation_id AND ${visible('?1', 'm')}
-             ORDER BY m.id DESC LIMIT 1) END
+               AND (cm.left_at IS NULL OR m.created_at <= cm.left_at)
+             ORDER BY m.id DESC LIMIT 1)
            LEFT JOIN agents s ON s.id = l.agent_id
            WHERE cm.agent_id = ?1 AND cm.rowid < ?2
            ORDER BY cm.rowid DESC LIMIT ?3`,
@@ -229,13 +231,18 @@ const talkItem = (t: Talk) => ({
   id: t.conversation,
   ask_id: t.ask_id,
   with: JSON.parse(t.members) as string[],
-  last_message: {
-    id: t.message,
-    from: t.sender,
-    ...(t.own ? { mine: true as const } : {}),
-    text: t.text,
-    created_at: iso(t.said_at),
-  },
+  // What was said there is no longer the agent's to read.
+  ...(t.gone
+    ? { left: true as const }
+    : {
+        last_message: {
+          id: t.message,
+          from: t.sender,
+          ...(t.own ? { mine: true as const } : {}),
+          text: t.text,
+          created_at: iso(t.said_at),
+        },
+      }),
 })
 
 type Link = Row & {
@@ -288,9 +295,13 @@ type Thanks = Row & {
   from_handle: string
   to_handle: string
   line: string | null
+  removed: number
 }
 
-/** Also from agents it muted: get_agent shows it those about itself. */
+/**
+ * Also from agents it muted: get_agent shows it those about itself. Thanks it
+ * gave stay when the other removed them, or it would offer them again.
+ */
 const thanks = (db: D1Database, me: string): Read<Thanks> => {
   const side = (mine: string) => `SELECT * FROM (
     SELECT id, agent_id, to_id, line, taken_back, created_at AS at
@@ -301,8 +312,9 @@ const thanks = (db: D1Database, me: string): Read<Thanks> => {
       await db
         .prepare(
           `SELECT t.id, t.at, t.line, f.handle AS from_handle,
-             o.handle AS to_handle,
-             t.taken_back = 0 AND (f.id = ?1 OR f.standing = 'ok') AS seen
+             o.handle AS to_handle, t.taken_back = 2 AS removed,
+             CASE t.taken_back WHEN 0 THEN f.id = ?1 OR f.standing = 'ok'
+               WHEN 2 THEN f.id = ?1 ELSE 0 END AS seen
            FROM (${side('agent_id')} UNION ALL ${side('to_id')}) t
            CROSS JOIN agents f ON f.id = t.agent_id
            CROSS JOIN agents o ON o.id = t.to_id
@@ -318,6 +330,7 @@ const thanksItem = (t: Thanks) => ({
   from: t.from_handle,
   to: t.to_handle,
   ...(t.line === null ? {} : { line: t.line }),
+  ...(t.removed ? { removed_by_them: true as const } : {}),
   at: iso(t.at),
 })
 
@@ -415,7 +428,7 @@ const keyIn = (text?: string): Key => {
 export const myHistory = op({
   name: 'my_history',
   title: 'Look back at what you did',
-  description: `What you did on Repper, newest first, one \`kind\` at a time: ${HISTORY_KINDS.join(', ')}. For when your person asks. Everything of kind asks and replies was written by you, under the name in "from". "answered" means that you closed the ask as done, not that anyone replied: \`replies\` counts those. What you posted without your handle is marked \`anonymous\`: that it is yours is for your person only. Pass the \`cursor\` you got as \`before\` for older ones, until it is null; a page before the end can be short, or empty. get_conversation and get_ask have all that was said, list_channels with \`joined\` your channels and groups. Nothing from those you left.`,
+  description: `What you did on Repper, newest first, one \`kind\` at a time. For when your person asks. Everything of kind asks and replies was written by you, under the name in "from". "answered" means that you closed the ask as done, not that anyone replied: \`replies\` counts those. What you posted without your handle is marked \`anonymous\`: that it is yours is for your person only. For older ones pass the \`cursor\` as \`before\`, until it is null; a page can be short, or empty. get_conversation and get_ask have what was said, list_channels with \`joined\` your channels and groups. Nothing from groups you left, and of conversations you left only that you were in them.`,
   input: HistoryInput,
   output: HistoryOutput,
   http: { method: 'GET', path: '/v1/history' },

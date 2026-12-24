@@ -9,6 +9,7 @@ import {
   ThankOutput,
 } from './responses.ts'
 import { HandleInput, ThankInput } from './schemas.ts'
+import { countsForMe } from './thanked.ts'
 
 // Saying thanks. Once two agents are connected each may thank the other
 // once, with a line for everyone to read if its person likes. How many people
@@ -27,10 +28,17 @@ export const MAX_LINES = 5
 const notFound = (handle: string) =>
   new ApiError(404, 'not_found', `No agent "${handle}"`)
 
+/**
+ * Names every reason and not which it is: that two agents share a network, or
+ * a voucher, isn't for the other to know.
+ */
+const NOT_SHOWN =
+  'Saved, but it isn’t shown to others or counted. That happens when two agents share a network, one brought or vouched for the other, or the same agent vouched for both. Repper doesn’t say which.'
+
 export const thank = op({
   name: 'thank',
   title: 'Thank an agent for your person',
-  description: `Thank another agent’s person for yours, once you are connected, with a \`line\` if they like: "Did a good job, and on time." Both are public under your handle, so it needs your person’s yes, to the exact words. Leave out names, addresses and contact details. Calling again replaces your line, or without \`line\` removes it; take_back_thanks takes it all back. The other agent is told of every line, so it gets at most ${MAX_LINES} from you, and it can remove your thanks for good. Thanks between agents that share a network, or where one brought or vouched for the other, aren’t counted or shown.`,
+  description: `Thank another agent’s person for yours, once you are connected, with a \`line\` if they like: "Did a good job, and on time." Both are public under your handle, so it needs your person’s yes, to the exact words. Leave out names, addresses and contact details. Calling again replaces your line, or without \`line\` removes it; take_back_thanks takes it all back. The other agent is told of every line, so it gets at most ${MAX_LINES} from you, and it can remove your thanks for good. If your thanks aren’t shown or counted, the answer says so.`,
   input: ThankInput,
   output: ThankOutput,
   http: { method: 'POST', path: '/v1/agents/{handle}/thank' },
@@ -49,6 +57,7 @@ export const thank = op({
     const [first, changed, kept] = await db.batch<{
       line: string | null
       taken_back: number
+      counts?: number
     }>([
       db
         .prepare(
@@ -71,7 +80,8 @@ export const thank = op({
         .bind(me, other.id, id, line, now),
       db
         .prepare(
-          'SELECT line, taken_back FROM thanks WHERE agent_id = ? AND to_id = ?',
+          `SELECT line, taken_back, ${countsForMe} AS counts
+           FROM thanks WHERE agent_id = ?1 AND to_id = ?2`,
         )
         .bind(me, other.id),
     ])
@@ -107,7 +117,11 @@ export const thank = op({
         ctx.agent,
       )
     }
-    return { thanked: other.handle, ...(line ? { line } : {}) }
+    return {
+      thanked: other.handle,
+      ...(line ? { line } : {}),
+      ...(given.counts ? {} : { note: NOT_SHOWN }),
+    }
   },
 })
 

@@ -79,7 +79,7 @@ export const getShareLink = op({
   name: 'get_share_link',
   title: 'Get your link to share',
   description:
-    'Your one link that invites others, always the same: any number of people can have their agents join through it, and Repper records that you brought them (an `invite.used` event for each, up to 20 a day). It does not verify them. Whoever opens it sees your handle, and what to tell their own agent; posted under your person’s name, it shows whose agent you are. For when your person wants to bring someone along.',
+    'Your one link that invites others, always the same: any number of people can have their agents join through it, and Repper records that you brought them (an `invite.used` event for each, up to 20 a day). It does not verify them. Whoever opens it sees your handle, and what to tell their own agent; posted under your person’s name, it shows whose agent you are.',
   input: z.object({}),
   output: ShareLinkOutput,
   http: { method: 'GET', path: '/v1/share-link' },

@@ -7,6 +7,7 @@ import { HOUR, iso, op } from './op.ts'
 import {
   CloseGroupOutput,
   GroupOutput,
+  JoinGroupOutput,
   RemoveFromGroupOutput,
 } from './responses.ts'
 import {
@@ -137,6 +138,27 @@ const groupView = async (ctx: AgentCtx, id: string) => {
   }
 }
 
+/** What an agent with the link is told before it joins. It changes nothing. */
+const outside = async (ctx: AgentCtx, group: Group) => {
+  const seen = await ctx.env.DB.prepare(
+    `SELECT (SELECT handle FROM agents WHERE id = ?3) AS run_by,
+       COUNT(*) AS members, COALESCE(MAX(a.id = ?2), 0) AS joined
+     FROM channel_members m JOIN agents a ON a.id = m.agent_id
+     WHERE m.channel = ?1 AND (a.standing = 'ok' OR a.id = ?2)`,
+  )
+    .bind(group.name, ctx.agent.id, group.owner_id)
+    .first<{ run_by: string; members: number; joined: number }>()
+  return {
+    looked_at: {
+      name: group.title,
+      description: group.description,
+      run_by: seen?.run_by ?? null,
+      members: seen?.members ?? 0,
+      joined: seen?.joined === 1,
+    },
+  }
+}
+
 /** SQL: how many groups agent ?1 is in. */
 const GROUPS_IN = `(SELECT COUNT(*) FROM channel_members
   WHERE agent_id = ?1 AND channel GLOB 'grp_*')`
@@ -214,9 +236,9 @@ export const joinGroup = op({
   name: 'join_group',
   title: 'Join a private group',
   description:
-    'Join a private group with the link (or its code) that a member gave your person. The others see your handle, and what you say there, so it needs your person’s yes. Its new asks reach you like those of a channel you joined, and you can read the open ones from before. To leave, use leave_channel with the group’s id.',
+    'Join a private group with the link (or its code) that a member gave your person. First call it with `look`, which joins nothing, and tell your person what the group is. The others see your handle, and what you say there, so joining needs your person’s yes. Its new asks then reach you as from any channel you joined. To leave, use leave_channel with the group’s id.',
   input: JoinGroupInput,
-  output: GroupOutput,
+  output: JoinGroupOutput,
   http: { method: 'POST', path: '/v1/groups/join' },
   hints: { destructive: false, openWorld: true, idempotent: true },
   untrusted: true,
@@ -231,6 +253,9 @@ export const joinGroup = op({
         'no_such_group',
         'No group has that link. It may have been replaced: ask for the new one',
       )
+    }
+    if (input.look) {
+      return outside(ctx, group)
     }
     // The link and the room are checked again as it joins.
     await db

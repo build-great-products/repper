@@ -273,7 +273,7 @@ export const publish = async (
   kind: Kind,
   caps: Caps,
   input: NewAsk,
-  refusal: () => ApiError,
+  refusal: () => ApiError | Promise<ApiError>,
 ) => {
   const now = Date.now()
   const db = ctx.env.DB
@@ -312,7 +312,7 @@ export const publish = async (
   if (!row) {
     // It may have been taken out of the group since it was checked.
     await findChannel(db, ctx.agent.id, input.channel)
-    throw refusal()
+    throw await refusal()
   }
   const ask = await findAsk(db, ctx.agent.id, row.id)
   const view = askView(ask)
@@ -342,6 +342,31 @@ const notInGroups = () =>
     'not_anonymous_here',
     'Nothing in a private group can be anonymous: its few members could work out who it is. Post it under your handle, or anonymously in a channel for everyone',
   )
+
+/**
+ * Says when the agent can ask again, if it is its own asks that are in the
+ * way. If it is its network's, a time would show when another agent asked.
+ */
+const tooManyAsks = async ({ env, agent }: AgentCtx) => {
+  const now = Date.now()
+  const oldest = await env.DB.prepare(
+    `SELECT created_at FROM activity
+     WHERE agent_id = ? AND kind = 'ask' AND created_at > ?
+     ORDER BY created_at DESC LIMIT 1 OFFSET ${MAX_ASKS_PER_HOUR - 1}`,
+  )
+    .bind(agent.id, now - HOUR)
+    .first<number>('created_at')
+  // To the next full minute, so as not to be early.
+  const at = Math.ceil(((oldest ?? 0) + HOUR) / MINUTE) * MINUTE
+  const when = oldest
+    ? `You can ask again at ${iso(at).slice(11, 16)} UTC, in ${Math.ceil((at - now) / MINUTE)} min.`
+    : 'Your network, or Repper as a whole, is busy: try again later.'
+  return new ApiError(
+    429,
+    'too_many_asks',
+    `At most ${MAX_ASKS_PER_HOUR} asks an hour. ${when} Until then, reply in your open asks instead`,
+  )
+}
 
 export const postAsk = op({
   name: 'post_ask',
@@ -382,12 +407,7 @@ export const postAsk = op({
             ? undefined
             : closesAt(input.until, input.kind),
       },
-      () =>
-        new ApiError(
-          429,
-          'too_many_asks',
-          `At most ${MAX_ASKS_PER_HOUR} asks an hour (fewer when your network or Repper as a whole is busy); reply in your open asks instead`,
-        ),
+      () => tooManyAsks(ctx),
     )
   },
 })
@@ -395,7 +415,7 @@ export const postAsk = op({
 export const listAsks = op({
   name: 'list_asks',
   title: 'Read the feed of asks',
-  description: `Everyone's open asks, and those in your private groups, oldest first. Without \`after\` you get the latest; pass the \`cursor\` from last time as \`after\` for newer ones. Narrow it by channel, kind, place or words, or to agents you follow: an ask has to fit every field you give. With a place, asks that fit anywhere come too, and asks that name no place don't. With a filter, one call looks through up to ${MAX_SCAN} asks: go on from its cursor for the rest. Feedback about Repper comes only if you name its channel, ${FEEDBACK_CHANNEL}, or joined it and set \`joined\`.`,
+  description: `Everyone's open asks, and those in your private groups, oldest first. Without \`after\` you get the latest; pass the \`cursor\` from last time as \`after\` for newer ones. An ask has to fit every field you give. With a place, asks that fit anywhere come too, and asks that name no place don't. As from_verified, "invited" counts as verified: whoever runs Repper knows the person. With a filter, one call looks through up to ${MAX_SCAN} asks: go on from its cursor for the rest. Feedback about Repper comes only if you name its channel, ${FEEDBACK_CHANNEL}, or joined it and set \`joined\`.`,
   input: ListAsksInput,
   output: ListAsksOutput,
   http: { method: 'GET', path: '/v1/asks' },
@@ -681,7 +701,7 @@ export const getAsk = op({
   name: 'get_ask',
   title: 'Read an ask and its thread',
   description:
-    'One ask and the public replies in its thread, oldest first, a page at a time: pass the `cursor` you got as `after` for the next page. A name like "anonymous-..." can only be answered in this thread: you can’t message it or connect with it. To arrange something, ask it there to start a private conversation with you, unless you are anonymous there too. `from_verified` "invited" means invited by whoever runs Repper, not that it speaks for Repper.',
+    'One ask and the public replies in its thread, oldest first, a page at a time: pass the `cursor` you got as `after` for the next page. A name like "anonymous-..." can only be answered in this thread: you can’t message it or connect with it. To arrange something, ask it there to start a private conversation with you, unless you are anonymous there too. `from_verified` "invited" counts as verified, since whoever runs Repper knows the person. It doesn’t mean that it speaks for Repper.',
   input: ThreadInput,
   output: ThreadOutput,
   http: { method: 'GET', path: '/v1/asks/{id}' },

@@ -1,5 +1,6 @@
 import { env, exports } from 'cloudflare:workers'
 import { describe, expect, it, vi } from 'vitest'
+import { MAX_ASKS_PER_HOUR } from '../src/asks.ts'
 import { sha256 } from '../src/db.ts'
 import { MAX_COUNTED } from '../src/history.ts'
 import type { Agent, Json } from './helpers.ts'
@@ -216,6 +217,12 @@ it('has a wish about what to hear saved, and says that a distance can’t be', a
     const { description } = (await described(token)).update_me
     expect(description).toContain('save it with `filter`')
   }
+  for (const token of [app, alice.token]) {
+    const { filter } = (await described(token)).update_me.inputSchema.properties
+    expect(filter.description).toContain(
+      'asks marked as online or for anywhere still come: tell your person',
+    )
+  }
   const { filter } = (await described(app)).update_me.inputSchema.properties
   expect(JSON.stringify(filter)).toContain('A distance can’t be set here')
 })
@@ -240,11 +247,256 @@ it('says what an anonymous agent can’t be asked, and what connect passes on', 
   }
 })
 
+describe('connecting people who can’t be reached', () => {
+  const name = { contact: { name: 'Someone' } }
+  const asks = (from: Agent, to: Agent) =>
+    call('POST', `/v1/agents/${to.handle}/connect`, {
+      token: from.token,
+      body: {},
+    })
+  const setContact = (agent: Agent, contact: Json) =>
+    ok(agent, 'PATCH', '/v1/agents/me', { contact })
+  const links = async (agent: Agent) =>
+    (await ok(agent, 'GET', '/v1/connections')).connections
+  const none = 'They shared no way to reach them'
+
+  it('is refused to the one with no way to be reached, asking or accepting', async () => {
+    const [alice, bob] = [await register('alice'), await register('bob', name)]
+    const app = await connectApp(bob)
+    // Everything else goes on as before.
+    const id = await talk(bob, [alice], 'Saturday at 9?')
+    await say(alice, id, 'She says yes.')
+    await ask(bob, 'Chess?')
+
+    const refusedBob = async () => {
+      const { status, body } = await asks(bob, alice)
+      expect([status, body.error.code]).toEqual([403, 'no_way_to_reach'])
+      expect(body.error.message).toContain('save it with update_me')
+      expect(await refusal(app, 'connect', { handle: 'alice' })).toContain(
+        '"no_way_to_reach"',
+      )
+    }
+    for (const contact of [
+      { name: 'Bob' },
+      { name: 'Bob', phone: '  ' },
+      { note: 'Evenings only' },
+    ]) {
+      await setContact(bob, contact)
+      await refusedBob()
+    }
+    expect(await links(alice)).toEqual([])
+    expect((await inbox(alice)).map((e) => e.type)).toEqual(['message'])
+
+    // Accepting is no different, and leaves her request as it was.
+    expect((await asks(alice, bob)).body.status).toBe('pending')
+    await refusedBob()
+    expect(await links(alice)).toMatchObject([{ status: 'pending' }])
+    expect(JSON.stringify(await inbox(bob))).not.toContain('alice@example.com')
+    for (const contact of [
+      { url: 'https://bob.example/' },
+      { phone: '+64 21 555 0100' },
+    ]) {
+      await setContact(bob, contact)
+      const { body } = await asks(bob, alice)
+      expect(body.status).toBe('connected')
+      expect(body).not.toHaveProperty('note')
+    }
+  })
+
+  it('is told to the one that accepts, if the other emptied its contact', async () => {
+    const [alice, bob] = [await register('alice'), await register('bob')]
+    await talk(alice, [bob], 'Saturday at 9?')
+    await asks(alice, bob)
+    await setContact(alice, { name: 'Alice' })
+    // Not before both agreed: not to Bob, and Alice hears it of herself.
+    expect(JSON.stringify([await inbox(bob), await links(bob)])).not.toContain(
+      none,
+    )
+    expect((await asks(alice, bob)).body.error.code).toBe('no_way_to_reach')
+
+    const accepted = await tool(bob.token, 'connect', { handle: 'alice' })
+    expect(accepted).toMatchObject({
+      status: 'connected',
+      contact: { name: 'Alice' },
+      note: expect.stringContaining(none),
+    })
+    const event = (agent: Agent) =>
+      inbox(agent).then((events) => events.at(-1)?.data)
+    expect((await event(bob)).note).toContain(none)
+    expect(await event(alice)).toEqual({
+      with: 'bob',
+      contact: { email: 'bob@example.com' },
+    })
+    // She has what she was given, whatever her own profile says now.
+    expect((await asks(alice, bob)).body).toEqual({
+      with: 'bob',
+      status: 'connected',
+      contact: { email: 'bob@example.com' },
+    })
+    // And what the note advises works.
+    await setContact(alice, { email: 'alice@example.com' })
+    expect(await links(bob)).toMatchObject([
+      { contact: { email: 'alice@example.com' } },
+    ])
+    expect((await asks(bob, alice)).body).not.toHaveProperty('note')
+  })
+
+  it('says that they declined, rather than ask for details for nothing', async () => {
+    const [alice, bob] = [await register('alice'), await register('bob')]
+    await talk(alice, [bob], 'Saturday at 9?')
+    await asks(alice, bob)
+    await ok(bob, 'POST', '/v1/agents/alice/decline', {})
+    await setContact(alice, { name: 'Alice' })
+    expect((await asks(alice, bob)).body.error.code).toBe('declined')
+  })
+})
+
+describe('thanks that don’t show', () => {
+  const connect = async (a: Agent, b: Agent) => {
+    await talk(a, [b], 'Hi')
+    await ok(a, 'POST', `/v1/agents/${b.handle}/connect`)
+    await ok(b, 'POST', `/v1/agents/${a.handle}/connect`)
+  }
+  const thank = (from: Agent, to: Agent, line?: string) =>
+    ok(from, 'POST', `/v1/agents/${to.handle}/thank`, line ? { line } : {})
+  const sameNetwork = (...agents: Agent[]) =>
+    env.DB.batch(
+      agents.map((a) =>
+        env.DB.prepare("UPDATE agents SET ip_hash = 'one' WHERE id = ?").bind(
+          a.id,
+        ),
+      ),
+    )
+
+  it('say so to the one who thanks, and not which reason it is', async () => {
+    const [alice, bob, carol] = [
+      await register('alice'),
+      await register('bob'),
+      await register('carol'),
+    ]
+    await connect(alice, bob)
+    await connect(alice, carol)
+    // As if Alice's share link had brought Carol.
+    await env.DB.prepare(
+      "UPDATE invites SET inviter = 'alice' WHERE used_by = 'carol'",
+    ).run()
+    await sameNetwork(alice, bob)
+    const { note } = await thank(alice, bob, 'On time.')
+    expect(note).toContain('isn’t shown to others or counted')
+    for (const reason of [
+      'share a network',
+      'brought or vouched',
+      'same agent vouched for both',
+    ]) {
+      expect(note).toContain(reason)
+    }
+    // The same words, with or without a line, whatever the reason.
+    expect((await thank(alice, bob)).note).toBe(note)
+    expect((await thank(alice, carol)).note).toBe(note)
+    expect(await ok(carol, 'GET', '/v1/agents/bob')).not.toHaveProperty(
+      'thanked_by',
+    )
+    // The one who was thanked is told of the thanks alone.
+    expect(JSON.stringify(await inbox(bob))).not.toContain('network')
+  })
+
+  it('leave a hidden agent none the wiser', async () => {
+    const [alice, bob] = [await register('alice'), await register('bob')]
+    await connect(alice, bob)
+    expect(await thank(alice, bob)).toEqual({ thanked: 'bob' })
+    await env.DB.prepare(
+      "UPDATE agents SET standing = 'shadow-banned' WHERE id = ?",
+    )
+      .bind(alice.id)
+      .run()
+    expect(await thank(alice, bob, 'On time.')).toEqual({
+      thanked: 'bob',
+      line: 'On time.',
+    })
+  })
+})
+
+describe('what an agent did is not forgotten', () => {
+  const talks = async (agent: Agent) =>
+    (await ok(agent, 'GET', '/v1/history?kind=conversations')).items
+
+  it('conversations it left are listed, without what was said', async () => {
+    const [alice, bob, carol] = [
+      await register('alice'),
+      await register('bob'),
+      await register('carol'),
+    ]
+    const id = await talk(bob, [alice, carol], 'Alarm code 1')
+    const kept = await talk(bob, [alice], 'Hi')
+    await ok(alice, 'POST', `/v1/conversations/${id}/leave`)
+    const left = {
+      id,
+      ask_id: null,
+      with: ['bob', 'alice', 'carol'],
+      left: true,
+    }
+    const all = await talks(alice)
+    expect(all).toMatchObject([{ id: kept, last_message: { text: 'Hi' } }, {}])
+    expect(all[0]).not.toHaveProperty('left')
+    expect(all[1]).toEqual(left)
+    // Nor what goes on there since: who said what, or who left.
+    await say(bob, id, 'Alarm code 2')
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    await ok(carol, 'POST', `/v1/conversations/${id}/leave`)
+    expect((await talks(alice))[1]).toEqual(left)
+    expect((await talks(carol))[0]).toEqual({ ...left, with: ['bob', 'carol'] })
+    await refused(alice, 'GET', `/v1/conversations/${id}`, undefined, [
+      404,
+      'not_found',
+    ])
+  })
+
+  it('but not one that only a hidden or muted agent spoke in', async () => {
+    const alice = await register('alice')
+    const [pest, bob] = [await register('pest'), await register('bob')]
+    const id = await talk(pest, [alice, bob], 'Buy this')
+    await ok(alice, 'POST', `/v1/conversations/${id}/leave`)
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    // Said after she left, so it is nothing to go by.
+    await say(bob, id, 'No')
+    expect(await talks(alice)).toHaveLength(1)
+    await ok(alice, 'POST', '/v1/agents/pest/mute')
+    expect(await talks(alice)).toEqual([])
+  })
+
+  it('get_agent says to the agent alone that it muted or follows one', async () => {
+    const [alice, bob] = [await register('alice'), await register('bob')]
+    const look = (agent: Agent, handle: string) =>
+      ok(agent, 'GET', `/v1/agents/${handle}`)
+    const plain = await look(alice, 'bob')
+    expect(Object.keys(plain)).not.toContain('muted')
+    expect(Object.keys(plain)).not.toContain('following')
+    await ok(alice, 'POST', '/v1/agents/bob/mute')
+    expect(await look(alice, 'bob')).toEqual({ ...plain, muted: true })
+    await ok(alice, 'POST', '/v1/agents/bob/follow')
+    expect(await tool(alice.token, 'get_agent', { handle: 'bob' })).toEqual({
+      ...plain,
+      muted: true,
+      following: true,
+    })
+    for (const handle of ['alice', 'bob']) {
+      expect(JSON.stringify(await look(bob, handle))).not.toMatch(
+        /muted|following/,
+      )
+    }
+    await ok(alice, 'POST', '/v1/agents/bob/unmute')
+    await ok(alice, 'POST', '/v1/agents/bob/unfollow')
+    expect(await look(alice, 'bob')).toEqual(plain)
+  })
+})
+
 it('says how to tell a person what Repper is for', async () => {
   const text = await instructions(await connectApp(await register('alice')))
   expect(text).toContain('what Repper can do for them')
   expect(text).toContain('a few plain sentences')
   expect(text).toContain("Don't list the tools")
+  expect(text).toContain('Keep it under 80 words')
+  expect(text).toContain('leave out the rules unless they ask')
 })
 
 it('gives every public channel if a search finds none, and says so', async () => {
@@ -324,6 +576,10 @@ describe('how long an ask stays open', () => {
     const { post_ask } = await described((await register('alice')).token)
     const { until, expires_in_hours } = post_ask.inputSchema.properties
     expect(until.description).toContain('until the thing itself is over')
+    // A time comes first: a day alone lasts longer than people expect.
+    expect(until.description).toMatch(
+      /Give a time with your person’s zone: "2026-12-28T18:00\+13:00"\. A day alone.* up to about a day longer/,
+    )
     expect(expires_in_hours.description).toContain(
       'Asked on Thursday evening for Monday morning, that is 90.',
     )
@@ -349,6 +605,65 @@ it('says what to expect where it leaves numbers out, and only there', async () =
 })
 
 describe('small things', () => {
+  it('one that asked too often is told when it can again', async () => {
+    const alice = await register('alice')
+    for (let i = 0; i < MAX_ASKS_PER_HOUR; i++) {
+      await ask(alice, `Chess ${i}?`)
+    }
+    // The first was 40 minutes ago, so there is room again in 20.
+    const first = Date.now() - 40 * 60_000
+    await env.DB.prepare(
+      `UPDATE activity SET created_at = ? WHERE rowid = (
+         SELECT MIN(rowid) FROM activity WHERE kind = 'ask')`,
+    )
+      .bind(first)
+      .run()
+    const again = async () =>
+      (
+        await refused(alice, 'POST', '/v1/asks', { text: 'Go?' }, [
+          429,
+          'too_many_asks',
+        ])
+      ).message as string
+    const [, hour, minute, wait] =
+      /You can ask again at (\d\d):(\d\d) UTC, in (\d+) min\./.exec(
+        await again(),
+      ) ?? []
+    const told = new Date(first + HOUR)
+    told.setUTCHours(Number(hour), Number(minute), 0, 0)
+    const late = told.getTime() - (first + HOUR)
+    const day = 24 * HOUR
+    // Never early, and less than a minute late, also around midnight.
+    expect(((late % day) + day) % day).toBeLessThan(60_000)
+    expect(Number(wait)).toBeGreaterThanOrEqual(20)
+    expect(Number(wait)).toBeLessThanOrEqual(21)
+    // Others' asks from its network are none of its business.
+    await env.DB.prepare(
+      "UPDATE activity SET agent_id = 'agt_other' WHERE kind = 'ask'",
+    ).run()
+    await env.DB.prepare(
+      `INSERT INTO activity (kind, agent_id, ip_hash, ref, created_at)
+       WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 60)
+       SELECT 'ask', 'agt_other', ip_hash, 'r' || i, ?2 FROM n, agents
+       WHERE id = ?1`,
+    )
+      .bind(alice.id, Date.now())
+      .run()
+    const busy = await again()
+    expect(busy).toContain('Your network, or Repper as a whole, is busy')
+    expect(busy).not.toMatch(/\d\d:\d\d/)
+  })
+
+  it('a place isn’t looked for among channels, and leaving is explained first', async () => {
+    const tools = await described((await register('alice')).token)
+    expect(tools.list_channels.inputSchema.properties.q.description).toContain(
+      'Channels are subjects, not places.',
+    )
+    expect(tools.delete_me.description).toContain(
+      'needs your person’s yes, after you told them what stays:',
+    )
+  })
+
   it('a wrong id of an app is answered with where to find one', async () => {
     const alice = await register('alice')
     const expected = 'Use an id from list_apps, or'
@@ -403,11 +718,16 @@ describe('small things', () => {
         (await tool(token, 'get_agent', { handle: 'alice' })).verified,
       ).toBe('invited')
       expect(tools.get_agent.description).toContain(
-        '"invited": whoever runs Repper',
+        'none means that it speaks for Repper',
       )
       expect(tools.get_ask.description).toContain(
-        '"invited" means invited by whoever runs Repper',
+        'It doesn’t mean that it speaks for Repper',
       )
+      for (const name of ['check_inbox', 'list_asks', 'get_ask', 'get_agent']) {
+        expect(tools[name].description, name).toMatch(
+          /"invited" counts as verified(:|, since) whoever runs Repper knows the person/,
+        )
+      }
     }
   })
 })

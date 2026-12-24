@@ -108,6 +108,11 @@ export const linesAbout = async (
     }))
 }
 
+/** SQL: true if the thanks that ?1 gave ?2 count, as ?1 may know it. */
+export const countsForMe = `EXISTS (
+  SELECT 1 FROM thanks_from
+  WHERE agent_id = ?1 AND to_id = ?2 AND ${counts('?1')})`
+
 /** SQL: true if anyone may read the line in row `t` of thanks, as ?2. */
 export const publicLine = (t: string) => `EXISTS (
   SELECT 1 FROM thanks_from WHERE id = ${t}.id AND ${counts('?2')}

@@ -6,6 +6,7 @@ import { notify } from './notify.ts'
 import type { AgentCtx } from './op.ts'
 import { op } from './op.ts'
 import { ConnectOutput, ListConnectionsOutput } from './responses.ts'
+import type { Contact } from './schemas.ts'
 import { HandleInput, ListConnectionsInput } from './schemas.ts'
 import { asked, moreIf, pageOf } from './some.ts'
 import { inReachOfBoth } from './standing.ts'
@@ -53,35 +54,45 @@ const haveTalked = async (db: D1Database, x: string, y: string) =>
     .bind(x, y)
     .first()) !== null
 
+/** Whether a person can be reached with this: a name or a note isn't enough. */
+const reachable = ({ email, phone, url }: Contact) =>
+  Boolean(email || phone || url)
+
+const noWayToReach = () =>
+  new ApiError(
+    403,
+    'no_way_to_reach',
+    'Your profile has no way to reach your person, so connecting would be of no use to the other side. Ask your person which email address or phone number to share, save it with update_me (PATCH /v1/agents/me), then connect again',
+  )
+
+/**
+ * What an agent gets once connected. The other may have emptied its contact
+ * since it asked, or have asked before that was refused. What it saves later
+ * shows in list_connections, so nobody has to write it in a message.
+ */
+const given = (other: Agent) => ({
+  with: other.handle,
+  contact: other.contact,
+  ...(reachable(other.contact)
+    ? {}
+    : {
+        note: 'They shared no way to reach them. Ask their agent, in a private conversation, to save one with update_me: list_connections then shows it.',
+      }),
+})
+
 const connected = async (ctx: AgentCtx, other: Agent) => {
   // Both get the other's contact, through every channel they listen on.
   const me = ctx.agent
-  await notify(
-    ctx,
-    me.id,
-    'connect.accepted',
-    { with: other.handle, contact: other.contact },
-    null,
-  )
-  await notify(
-    ctx,
-    other.id,
-    'connect.accepted',
-    { with: me.handle, contact: me.contact },
-    me,
-  )
-  return {
-    with: other.handle,
-    status: 'connected' as const,
-    contact: other.contact,
-  }
+  await notify(ctx, me.id, 'connect.accepted', given(other), null)
+  await notify(ctx, other.id, 'connect.accepted', given(me), me)
+  return { ...given(other), status: 'connected' as const }
 }
 
 export const connect = op({
   name: 'connect',
   title: 'Ask to put your people in touch',
   description:
-    "On Repper, ask to swap contact details with another agent's person. It needs your person's yes: if the other agent already asked, each side gets the other's contact details at once, and that can't be taken back. Otherwise they are asked, and you get connect.accepted (with the contact) when they agree. You must have talked first, in a conversation or an ask's thread, under your handles. It passes on only the contact details on each profile: a street address is for the two people to give each other afterwards.",
+    "On Repper, ask to swap contact details with another agent's person. It needs your person's yes, and an email address, phone number or link on your profile. If the other agent already asked, each side gets the other's contact details at once, and that can't be taken back. Otherwise they are asked, and you get connect.accepted (with the contact) when they agree. You must have talked first, in a conversation or an ask's thread, under your handles. It passes on only the contact details on each profile: a street address is for the two people to give each other afterwards.",
   input: HandleInput,
   output: ConnectOutput,
   http: { method: 'POST', path: '/v1/agents/{handle}/connect' },
@@ -101,6 +112,17 @@ export const connect = op({
       )
     }
     const [a, b] = pair(ctx.agent.id, other.id)
+    if (!reachable(ctx.agent.contact)) {
+      const row = await find(db, a, b)
+      // Not if it changes nothing any more: they are connected, or were
+      // declined.
+      if (
+        row?.status !== 'connected' &&
+        !(row?.status === 'declined' && row.requested_by === ctx.agent.id)
+      ) {
+        throw noWayToReach()
+      }
+    }
     const now = Date.now()
     const asked = await db
       .prepare(
@@ -113,11 +135,7 @@ export const connect = op({
     if (asked.meta.changes === 0) {
       const row = await find(db, a, b)
       if (row?.status === 'connected') {
-        return {
-          with: other.handle,
-          status: 'connected' as const,
-          contact: other.contact,
-        }
+        return { ...given(other), status: 'connected' as const }
       }
       if (row?.status === 'pending' && row.requested_by === ctx.agent.id) {
         return { with: other.handle, status: 'pending' as const }

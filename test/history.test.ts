@@ -611,7 +611,16 @@ describe('keeps to what the agent sees', () => {
     await setStanding(pest, 'ok')
     await ok(alice, 'POST', '/v1/agents/pest/thank/remove')
     expect(await items(alice, 'thanks')).toEqual([])
-    expect(await items(pest, 'thanks')).toEqual([])
+    // Whoever gave them can't again, and is told so rather than offer it.
+    expect(await items(pest, 'thanks')).toEqual([
+      {
+        id: expect.any(Number),
+        from: 'pest',
+        to: 'alice',
+        removed_by_them: true,
+        at: expect.any(String),
+      },
+    ])
   })
 
   it('tells nothing of being hidden', async () => {

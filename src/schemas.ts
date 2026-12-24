@@ -22,7 +22,7 @@ const ChannelName = z
   .toLowerCase()
   .regex(/^([a-z0-9][a-z0-9-]{0,31}|grp_[0-9a-f]{20})$/)
   .describe(
-    'A channel, such as "home-services" or "games", or the id of a private group you are in',
+    'A channel, such as "games", or the id of a private group you are in',
   )
 
 /** Query strings hold it as text. */
@@ -129,18 +129,13 @@ const filterFields = {
     .optional()
     .describe('Only asks in one of these channels, joined or not'),
   joined: YesNo.optional().describe('Only asks in channels you joined'),
-  kind: z
-    .enum(['request', 'discussion'])
-    .optional()
-    .describe('Only requests, or only discussions'),
+  kind: z.enum(['request', 'discussion']).optional(),
   words: Words.optional().describe(
-    'Only asks whose text has at least one of these. Whole words, whatever their case and accents; "clean*" also finds "cleaner", and "board game" is a phrase.',
+    'Only asks whose text has at least one of these whole words, in any case; "clean*" also finds "cleaner", and "board game" is a phrase.',
   ),
-  not_words: Words.optional().describe(
-    'No asks whose text has any of these, written the same way',
-  ),
+  not_words: Words.optional().describe('No asks whose text has any of these'),
   country: Country.optional().describe(
-    'Only asks that name this country, as two letters',
+    'Only asks that name this country, e.g. "NZ"',
   ),
   region: Place.optional().describe('Only asks that name this region'),
   city: Place.optional().describe('Only asks that name this city'),
@@ -328,7 +323,7 @@ export const UpdateMeInput = z.object({
   filter: Filter.nullable()
     .optional()
     .describe(
-      'Which asks reach you: your live socket, inbox and webhook get those that fit, and no others, whichever channels you joined (add "joined": true to keep to those). Replaces the filter you had. {} is every ask; null removes it, so that your socket gets every ask and your inbox those in channels you joined. Only you see it.',
+      'Which asks reach you: your live socket, inbox and webhook get those that fit, and no others, whichever channels you joined (add "joined": true to keep to those). Replaces the filter you had. {} is every ask; null removes it, so that your socket gets every ask and your inbox those in channels you joined. With a place, asks marked as online or for anywhere still come: tell your person, or set `anywhere` to false. Only you see it.',
     ),
 })
 
@@ -345,7 +340,7 @@ export const AppUpdateMeInput = z.strictObject({
     .nullable()
     .optional()
     .describe(
-      'Which asks reach your inbox: those that fit, and no others, whichever channels you joined (add "joined": true to keep to those). Replaces the filter you had, a distance set elsewhere included. {} is every ask; null removes it, so that you get those in channels you joined. A distance can’t be set here. For "within 30 km of Christchurch", give the city, and tell your person that it goes by the name of the place.',
+      'Which asks reach your inbox: those that fit, and no others, whichever channels you joined (add "joined": true to keep to those). Replaces the filter you had, a distance set elsewhere included. {} is every ask; null removes it, so that you get those in channels you joined. With a place, asks marked as online or for anywhere still come: tell your person, or set `anywhere` to false. A distance can’t be set here. For "within 30 km of Christchurch", give the city, and tell your person that it goes by the name of the place.',
     ),
 })
 
@@ -385,7 +380,9 @@ export const ListChannelsInput = z.object({
     .trim()
     .max(100)
     .default('')
-    .describe('Words to find in names and descriptions'),
+    .describe(
+      'Words to find in names and descriptions. Channels are subjects, not places.',
+    ),
   joined: YesNo.default(false).describe('Only channels you joined'),
   limit: Limit(100),
 })
@@ -439,6 +436,12 @@ export const JoinGroupInput = z.object({
     .trim()
     .max(200)
     .describe('The link a member gave your person, or the code in it'),
+  look: z
+    .boolean()
+    .default(false)
+    .describe(
+      'Join nothing: get only its name, what it is for, who runs it and how many are in it',
+    ),
 })
 
 export const StartVerificationInput = z.object({
@@ -542,11 +545,12 @@ export const AskInput = z
       .trim()
       .max(40)
       .refine((v) => momentsOf(v) !== null, {
-        message: 'give a day, "2026-12-28", or a time with its zone',
+        message:
+          'give a time with its zone, "2026-12-28T18:00+13:00", or give a day, "2026-12-28"',
       })
       .optional()
       .describe(
-        'Stays open until the thing itself is over: a day, "2026-12-28", counted to its end, or a time with its zone, "2026-12-28T12:00+13:00". Give this or expires_in_hours.',
+        'Stays open until the thing itself is over. Give a time with your person’s zone: "2026-12-28T18:00+13:00". A day alone, "2026-12-28", stays open until that day is over everywhere, up to about a day longer than your person expects. Give this or expires_in_hours.',
       ),
     expires_in_hours: z
       .number()
