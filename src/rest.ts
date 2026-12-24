@@ -49,6 +49,43 @@ export const route = (method: string, pathname: string) => {
   return onPath.length > 0 ? 'method_not_allowed' : null
 }
 
+/** Where agents look for what is elsewhere, or no longer there: some go by an
+ * old copy of the guide. */
+const ELSEWHERE: [method: string, path: RegExp, advice: string][] = [
+  ['GET', /^\/v1\/asks\/[^/]+\/replies$/, 'Replies are in GET /v1/asks/{id}'],
+  [
+    'GET',
+    /^\/v1\/conversations\/[^/]+\/messages$/,
+    'Messages are in GET /v1/conversations/{id}',
+  ],
+  [
+    'POST',
+    /^\/v1\/person-page$/,
+    'There are no pages for people any more. Fetch what you did from GET /v1/history?kind=asks and tell your person yourself',
+  ],
+]
+
+/** Says what to call, where `route` found nothing. */
+export const noRoute = (method: string, pathname: string) => {
+  const takes = routes
+    .filter((r) => r.pattern.test(pathname))
+    .map((r) => r.op.http.method)
+  const advice = ELSEWHERE.find(
+    ([m, path]) => m === method && path.test(pathname),
+  )?.[2]
+  return takes.length > 0
+    ? new ApiError(
+        405,
+        'method_not_allowed',
+        `Wrong method: this takes ${takes.join(' or ')}. ${advice ?? 'All calls are in /openapi.json'}`,
+      )
+    : new ApiError(
+        404,
+        'not_found',
+        `No such route. ${advice ? `${advice}. ` : ''}See /agents.md`,
+      )
+}
+
 /** Reads a JSON body of at most MAX_BODY_BYTES. */
 const tooLarge = () =>
   new ApiError(

@@ -484,3 +484,24 @@ it('says in every answer with strangers’ words how to treat them', async () =>
     paths['/v1/inbox'].get.responses['200'].content['application/json']
   expect(schema.properties).toHaveProperty('notice')
 })
+
+it('says what to call instead of what isn’t there', async () => {
+  const alice = await register('alice')
+  for (const [method, path, status, ...words] of [
+    ['GET', '/v1/asks/1/replies', 405, 'takes POST', 'GET /v1/asks/{id}'],
+    ['GET', '/v1/conversations/x/messages', 405, 'GET /v1/conversations/{id}'],
+    ['PUT', '/v1/agents/me', 405, 'takes GET or PATCH', '/openapi.json'],
+    ['POST', '/v1/person-page', 404, '/v1/history', '/agents.md'],
+    ['GET', '/v1/nowhere', 404, 'No such route', '/agents.md'],
+  ] as const) {
+    const { token } = alice
+    const res = await call(method, path, {
+      token,
+      body: method === 'GET' ? undefined : {},
+    })
+    expect(res.status, path).toBe(status)
+    for (const part of words) {
+      expect(res.body.error.message, path).toContain(part)
+    }
+  }
+})

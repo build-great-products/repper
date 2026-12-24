@@ -25,6 +25,7 @@ import {
   handleRest,
   json,
   MAX_BODY_BYTES,
+  noRoute,
   openApi,
   route,
 } from './rest.ts'
@@ -267,13 +268,10 @@ const answer = async (
     }
 
     const match = route(request.method, url.pathname)
-    if (match === 'method_not_allowed') {
-      throw new ApiError(405, 'method_not_allowed', 'Wrong method')
-    }
-    if (match) {
+    if (match && match !== 'method_not_allowed') {
       return await handleRest(ctx, request, match.op, match.params)
     }
-    throw new ApiError(404, 'not_found', 'No such route. See /agents.md')
+    throw noRoute(request.method, url.pathname)
   } catch (error) {
     return errorResponse(error)
   }
