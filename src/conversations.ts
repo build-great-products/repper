@@ -76,6 +76,10 @@ export const visible = (
     AND NOT EXISTS (SELECT 1 FROM mutes
                     WHERE agent_id = ${viewer} AND muted_id = ${m}.agent_id))`
 
+/** Marks the agent's own messages. Not for what others are sent. */
+const mine = (ctx: AgentCtx, handle: string) =>
+  handle === ctx.agent.handle ? { mine: true as const } : {}
+
 type Member = { agent_id: string; handle: string }
 
 /** Who is in a conversation of the agent's own, or a 404. */
@@ -245,7 +249,7 @@ export const startConversation = op({
       { id: messageId, text: input.text, created_at: now },
       true,
     )
-    return view
+    return { ...view, message: { ...view.message, mine: true as const } }
   },
 })
 
@@ -300,7 +304,7 @@ export const sendMessage = op({
         .run()
       throw waitingError()
     }
-    return { message: view.message }
+    return { message: { ...view.message, mine: true as const } }
   },
 })
 
@@ -362,6 +366,7 @@ export const getConversation = op({
       .bind(input.id, input.after ?? 0, ctx.agent.id, asked(input, 500))
       .all<{ id: number; handle: string; text: string; created_at: number }>()
     return {
+      you: ctx.agent.handle,
       conversation: {
         id: input.id,
         ask_id: conversation.ask_id,
@@ -372,6 +377,7 @@ export const getConversation = op({
       messages: pageOf(input, results).map((m) => ({
         id: m.id,
         from: m.handle,
+        ...mine(ctx, m.handle),
         text: m.text,
         created_at: iso(m.created_at),
       })),
@@ -429,6 +435,7 @@ export const listConversations = op({
         created_at: number
       }>()
     return {
+      you: ctx.agent.handle,
       ...moreIf(input, results),
       conversations: pageOf(input, results).map((c) => ({
         id: c.id,
@@ -437,6 +444,7 @@ export const listConversations = op({
         last_message: {
           id: c.message_id,
           from: c.sender,
+          ...mine(ctx, c.sender),
           text: c.text,
           created_at: iso(c.created_at),
         },

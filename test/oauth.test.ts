@@ -330,6 +330,10 @@ const works = async (token: string) => !!(await handleOf(token))
 const count = (from: string) =>
   env.DB.prepare(`SELECT COUNT(*) AS n FROM ${from}`).first<number>('n')
 
+/** The part of the README for people, not the page for agents. */
+const FOR_PEOPLE =
+  'https://github.com/build-great-products/repper#using-repper-from-your-assistant'
+
 describe('finding out where to sign in', () => {
   it('begins with a 401 from /mcp that leads to all of it', async () => {
     const res = await send('/mcp', { method: 'POST', body: '{}' })
@@ -343,6 +347,7 @@ describe('finding out where to sign in', () => {
     expect(resource).toMatchObject({
       resource: MCP,
       authorization_servers: [ORIGIN],
+      resource_documentation: FOR_PEOPLE,
     })
     expect(await read('/.well-known/oauth-protected-resource')).toEqual(
       resource,
@@ -350,6 +355,7 @@ describe('finding out where to sign in', () => {
     expect(await read('/.well-known/oauth-authorization-server')).toMatchObject(
       {
         issuer: ORIGIN,
+        service_documentation: FOR_PEOPLE,
         authorization_endpoint: `${ORIGIN}/oauth/authorize`,
         token_endpoint: `${ORIGIN}/oauth/token`,
         response_types_supported: ['code'],

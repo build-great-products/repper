@@ -355,13 +355,19 @@ describe('a short list', () => {
     const { asks, cursor } = await ok(alice, 'GET', '/v1/asks?brief=true')
     expect(cursor).toBe(second.id)
     const { starts, ...rest } = asks[0]
-    expect(rest).toEqual({ id: first.id, channel: 'general', location })
+    expect(rest).toEqual({
+      id: first.id,
+      channel: 'general',
+      location,
+      mine: true,
+    })
     expect(starts).toMatch(/^Is anyone up for a very .*very\.\.\.$/)
     expect(starts.length).toBeLessThanOrEqual(83)
     expect(asks[1]).toEqual({
       id: second.id,
       channel: 'games',
       anywhere: true,
+      mine: true,
       starts: 'Chess?',
     })
   })

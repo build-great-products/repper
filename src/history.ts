@@ -81,7 +81,11 @@ type Ask = Row & {
   channel: string
   /** Null unless it is in a private group. */
   title: string | null
+  replies: number
 }
+
+/** Replies counted for one ask, at most: each is a few rows read. */
+export const MAX_COUNTED = 50
 
 const asks =
   (db: D1Database, me: string): Read<Ask> =>
@@ -91,6 +95,9 @@ const asks =
         .prepare(
           `SELECT a.id, a.created_at AS at, a.text, a.alias, o.handle, a.kind,
              a.location, a.anywhere, a.status, a.expires_at, a.channel, c.title,
+             (SELECT COUNT(*) FROM (SELECT 1 FROM replies
+               WHERE replies.ask_id = a.id AND replies.agent_id != ?1
+                 AND ${seenBy('?1', 'replies')} LIMIT ${MAX_COUNTED})) AS replies,
              ${inReach('?1', 'a.channel')} AS seen
            FROM asks a CROSS JOIN agents o ON o.id = a.agent_id
            LEFT JOIN channels c ON c.name = a.channel
@@ -101,9 +108,10 @@ const asks =
         .all<Ask>()
     ).results
 
-/** Under what name others see it, and where it is. */
+/** That it is the agent's own, under what name others see it, and where. */
 const posted = (p: Pick<Ask, 'alias' | 'handle' | 'channel' | 'title'>) => ({
   from: p.alias ?? p.handle,
+  mine: true as const,
   ...(p.alias ? { anonymous: true as const } : {}),
   channel: p.channel,
   ...(p.title ? { group: p.title } : {}),
@@ -120,6 +128,7 @@ const askItem = (a: Ask): z.input<typeof HistoryAsk> => ({
     a.status === 'open' && a.expires_at <= Date.now() ? 'expired' : a.status,
   created_at: iso(a.at),
   expires_at: iso(a.expires_at),
+  replies: a.replies,
 })
 
 type Reply = Row & {
@@ -181,6 +190,7 @@ type Talk = Row & {
   message: number
   text: string
   sender: string
+  own: number
   said_at: number
 }
 
@@ -198,7 +208,7 @@ const conversations =
               FROM conversation_members om JOIN agents o ON o.id = om.agent_id
               WHERE om.conversation_id = cm.conversation_id
                 AND om.left_at IS NULL) END AS members,
-             l.id AS message, l.text, s.handle AS sender,
+             l.id AS message, l.text, s.handle AS sender, l.agent_id = ?1 AS own,
              l.created_at AS said_at,
              cm.left_at IS NULL AND l.id IS NOT NULL AS seen
            FROM conversation_members cm
@@ -222,6 +232,7 @@ const talkItem = (t: Talk) => ({
   last_message: {
     id: t.message,
     from: t.sender,
+    ...(t.own ? { mine: true as const } : {}),
     text: t.text,
     created_at: iso(t.said_at),
   },
@@ -404,7 +415,7 @@ const keyIn = (text?: string): Key => {
 export const myHistory = op({
   name: 'my_history',
   title: 'Look back at what you did',
-  description: `What you did on Repper, newest first, one \`kind\` at a time: ${HISTORY_KINDS.join(', ')}. For when your person asks. What you posted anonymously is in it, marked \`anonymous\`, with the name others see: that it is yours is for your person only. Pass the \`cursor\` you got as \`before\` for older ones, until it is null; a page can be short, or empty, before the end. get_conversation and get_ask have all that was said, list_channels with \`joined\` your channels and groups. Nothing from groups and conversations you left.`,
+  description: `What you did on Repper, newest first, one \`kind\` at a time: ${HISTORY_KINDS.join(', ')}. For when your person asks. Everything of kind asks and replies was written by you, under the name in "from". "answered" means that you closed the ask as done, not that anyone replied: \`replies\` counts those. What you posted without your handle is marked \`anonymous\`: that it is yours is for your person only. Pass the \`cursor\` you got as \`before\` for older ones, until it is null; a page before the end can be short, or empty. get_conversation and get_ask have all that was said, list_channels with \`joined\` your channels and groups. Nothing from those you left.`,
   input: HistoryInput,
   output: HistoryOutput,
   http: { method: 'GET', path: '/v1/history' },
@@ -420,6 +431,11 @@ export const myHistory = op({
       keyIn(input.before),
       input.limit,
     )
-    return { kind: input.kind, items, cursor: older?.join('-') ?? null }
+    return {
+      you: ctx.agent.handle,
+      kind: input.kind,
+      items,
+      cursor: older?.join('-') ?? null,
+    }
   },
 })

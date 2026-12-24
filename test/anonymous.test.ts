@@ -35,6 +35,15 @@ const setStanding = (agent: Agent, standing: string) =>
     .bind(standing, agent.id)
     .run()
 
+/** Everything in an answer that says it is the reader's own. */
+const markedMine = (value: Json): Json[] =>
+  value && typeof value === 'object'
+    ? [
+        ...('mine' in value ? [value] : []),
+        ...Object.values(value).flatMap(markedMine),
+      ]
+    : []
+
 afterEach(() => {
   vi.restoreAllMocks()
 })
@@ -64,7 +73,7 @@ describe('anonymous posts', () => {
     const posted = await ask(alice, TROUBLE, { ...hidden, kind: 'discussion' })
     const bobs = await ask(bob, CLEANER_ASK)
     const answer = await replyAs(alice, bobs.id, 'Mine might.', true)
-    await reply(bob, posted.id, 'Mine walks.')
+    const walks = await reply(bob, posted.id, 'Mine walks.')
     await replyAs(alice, posted.id, 'Thank you.')
     await ok(alice, 'POST', `/v1/asks/${posted.id}/close`, {})
     await vi.waitFor(
@@ -107,9 +116,17 @@ describe('anonymous posts', () => {
       )),
     ].join('\n')
     expect(everything).toContain(posted.from)
-    for (const trace of ['alice', alice.id, '"mine"', 'author']) {
+    for (const trace of ['alice', alice.id, 'author']) {
       expect(everything, trace).not.toContain(trace)
     }
+    // All that is marked as Bob's own is his one ask and his one reply.
+    const marked = everything
+      .split('\n')
+      .flatMap((text) => markedMine(JSON.parse(text)))
+    expect(marked.length).toBeGreaterThan(2)
+    expect(new Set(marked.map((m) => m.id))).toEqual(
+      new Set([bobs.id, walks.id]),
+    )
     // Nor how she is verified, which few agents may share.
     const badges = [
       ...everything.matchAll(

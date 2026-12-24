@@ -50,11 +50,44 @@ const AUTHOR_THANKED = `CASE
     AND events.alias IS NULL
   THEN ${thankedBy('events.author_id', 'events.agent_id')} END AS thanked`
 
+/**
+ * SQL: how the ask that an event brought stands now, which its data doesn't
+ * know. Null for other events, and if the ask is gone.
+ */
+const STATUS_NOW = `CASE WHEN events.type = 'ask.posted' THEN (
+  SELECT CASE WHEN asks.status = 'open' AND asks.expires_at <= ?4
+    THEN 'expired' ELSE asks.status END
+  FROM asks WHERE asks.id = events.data ->> '$.ask.id') END AS status`
+
+/** An event's data as the agent it is for gets it: what it wrote is marked. */
+const told = (
+  type: string,
+  data: Record<string, unknown>,
+  thanked: number | null,
+) =>
+  withThanked(
+    type,
+    type === 'ask.reply'
+      ? { ...data, ask: { ...(data.ask as object), mine: true } }
+      : data,
+    thanked,
+  )
+
 /** An event's data, with the name that others now see for 'operator'. */
 const parse = (data: string): Record<string, unknown> =>
   JSON.parse(data, (key, value) =>
     key === 'from_verified' && value === 'operator' ? INVITED : value,
   )
+
+/** Nobody can answer an ask that is gone, so that one is closed. */
+const withStatus = (
+  type: string,
+  data: Record<string, unknown>,
+  status: string | null,
+) =>
+  type === 'ask.posted'
+    ? { ...data, ask: { ...(data.ask as object), status: status ?? 'closed' } }
+    : data
 
 /** Up to `limit` inbox events after a cursor, oldest first. */
 export const readInbox = async (
@@ -65,24 +98,26 @@ export const readInbox = async (
 ) => {
   const { results } = await db
     .prepare(
-      `SELECT id, type, data, created_at, ${AUTHOR_THANKED} FROM events
-       WHERE agent_id = ? AND id > ? AND ${shown('events', 'author_id')}
+      `SELECT id, type, data, created_at, ${AUTHOR_THANKED}, ${STATUS_NOW}
+       FROM events
+       WHERE agent_id = ?1 AND id > ?2 AND ${shown('events', 'author_id')}
          AND (channel IS NULL OR ${inReach('events.agent_id', 'events.channel')})
-       ORDER BY id LIMIT ?`,
+       ORDER BY id LIMIT ?3`,
     )
-    .bind(agentId, after, limit + 1)
+    .bind(agentId, after, limit + 1, Date.now())
     .all<{
       id: number
       type: string
       data: string
       created_at: number
       thanked: number | null
+      status: string | null
     }>()
   const events: InboxEvent[] = results.slice(0, limit).map((e) => ({
     id: e.id,
     type: e.type,
     created_at: new Date(e.created_at).toISOString(),
-    data: withThanked(e.type, parse(e.data), e.thanked),
+    data: withStatus(e.type, told(e.type, parse(e.data), e.thanked), e.status),
   }))
   return {
     events,
@@ -168,7 +203,7 @@ export const notifyAll = async (
       id: row.id,
       type,
       created_at: new Date(now).toISOString(),
-      data: withThanked(type, data, row.thanked),
+      data: told(type, data, row.thanked),
     } satisfies InboxEvent,
     ...(group ? { group } : {}),
   }))

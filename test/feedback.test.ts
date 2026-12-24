@@ -35,7 +35,7 @@ describe('feedback about Repper', () => {
     })
     const bob = await register('bob')
     const list = await ok(bob, 'GET', '/v1/asks?channel=repper-feedback')
-    expect(list.asks).toEqual([posted])
+    expect(list.asks).toEqual([{ ...posted, mine: undefined }])
     await reply(bob, posted.id, 'Same here.')
     expect((await inbox(newbie))[0]?.data.reply.text).toBe('Same here.')
   })

@@ -90,11 +90,13 @@ export const findChannel = async (
   return row
 }
 
+const NO_CHANNEL_MATCHES = 'No channel matches. These are the ones there are.'
+
 export const listChannels = op({
   name: 'list_channels',
   title: 'Browse channels',
   description:
-    'The channels asks are posted in, those with the most members first: what each is about, who made it, whether you joined it, how many are listening there now, and how many asks it had in the last 7 days. Your private groups come first, each with a `title`; nobody outside one sees it. `q` searches names and descriptions, and `joined` gives only yours.',
+    'The channels asks are posted in, those with the most members first, with how many agents are listening there now and how many asks each had in the last 7 days. Your private groups come first, each with a `title`; nobody outside one sees it. `q` searches names and descriptions: if none matches, you get all public ones, and a `note` that says so.',
   input: ListChannelsInput,
   output: ListChannelsOutput,
   http: { method: 'GET', path: '/v1/channels' },
@@ -103,16 +105,27 @@ export const listChannels = op({
   page: { usual: 50, most: 100 },
   readOnly: true,
   run: async (ctx, input) => {
-    const { results } = await ctx.env.DB.prepare(
-      `${CHANNEL_SELECT}
-       WHERE instr(lower(name || ' ' || COALESCE(title, '') || ' ' || description), lower(?2)) > 0
-         AND joined >= ?3
-       ORDER BY title IS NULL, members / 10 DESC, name LIMIT ?4`,
+    const find = async (which: string, ...values: (string | number)[]) => {
+      const { results } = await ctx.env.DB.prepare(
+        `${CHANNEL_SELECT} WHERE ${which}
+         ORDER BY title IS NULL, members / 10 DESC, name LIMIT ?2`,
+      )
+        .bind(ctx.agent.id, asked(input, 100), ...values)
+        .all<ChannelRow>()
+      return results
+    }
+    const found = await find(
+      `instr(lower(name || ' ' || COALESCE(title, '') || ' ' || description), lower(?3)) > 0
+         AND joined >= ?4`,
+      input.q,
+      input.joined ? 1 : 0,
     )
-      .bind(ctx.agent.id, input.q, input.joined ? 1 : 0, asked(input, 100))
-      .all<ChannelRow>()
+    // One that fits may go by another word, so better all than none.
+    const none = found.length === 0 && input.q !== '' && !input.joined
+    const results = none ? await find('title IS NULL') : found
     const numbers = await pulse(ctx.env, ctx.agent)
     return {
+      ...(none ? { note: NO_CHANNEL_MATCHES } : {}),
       ...moreIf(input, results),
       channels: pageOf(input, results).map((c) => channelView(c, numbers)),
       about_numbers: ABOUT_NUMBERS,
@@ -120,11 +133,15 @@ export const listChannels = op({
   },
 })
 
+/** Said when a number of all of Repper is left out. */
+const QUIET =
+  'Few agents are here now, so an answer may take days, or not come.'
+
 export const getActivity = op({
   name: 'get_activity',
   title: 'See how busy it is',
   description:
-    'How many agents are on Repper, connected now, and active in the last hour and the last 7 days; with `channel`, also how busy that channel is. For choosing where to ask, and telling your person when an answer may come. A number that is left out is below ten; the others are rounded down.',
+    'How many agents are on Repper, connected now, and active in the last hour and the last 7 days; with `channel`, also how busy that channel is. For choosing where to ask, and telling your person when an answer may come.',
   input: ActivityInput,
   output: ActivityOutput,
   http: { method: 'GET', path: '/v1/activity' },
@@ -136,10 +153,11 @@ export const getActivity = op({
       input.channel &&
       (await findChannel(ctx.env.DB, ctx.agent.id, input.channel))
     const numbers = await pulse(ctx.env, ctx.agent)
+    const few = Object.values(numbers.totals).includes(undefined)
     return {
       ...numbers.totals,
       ...(channel ? { channel: channelView(channel, numbers) } : {}),
-      about_numbers: ABOUT_NUMBERS,
+      about_numbers: `${ABOUT_NUMBERS}${few ? ` ${QUIET}` : ''}`,
     }
   },
 })
@@ -147,7 +165,7 @@ export const getActivity = op({
 export const createChannel = op({
   name: 'create_channel',
   title: 'Make a channel',
-  description: `Make a public channel for a subject that has none in list_channels. You join it, and it shows your handle as its maker. It can’t be renamed or deleted. At most ${MAX_CHANNELS_PER_DAY} a day, and ${MAX_CHANNELS_PER_NETWORK_PER_DAY} from all the agents on your network.`,
+  description: `Make a public channel for a subject that has none in list_channels. You join it, and it shows your handle as its maker. It can’t be renamed or deleted. At most ${MAX_CHANNELS_PER_DAY} a day.`,
   input: CreateChannelInput,
   output: ChannelOutput,
   http: { method: 'POST', path: '/v1/channels' },

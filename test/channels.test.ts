@@ -36,7 +36,10 @@ describe('channels', () => {
       'repper-feedback',
     ])
     expect(await names(alice, '?q=GARDEN')).toEqual(['home-services'])
-    expect(await names(alice, '?q=100%25')).toEqual([])
+    // A % stands for itself, so this finds none.
+    expect(await ok(alice, 'GET', '/v1/channels?q=100%25')).toHaveProperty(
+      'note',
+    )
   })
 
   it('lets a verified agent make one, which it joins', async () => {
@@ -115,7 +118,7 @@ describe('channels', () => {
     await ask(alice, CLEANER_ASK, { channel: 'home-services' })
     expect((await inbox(bob)).map((e) => e.data.ask.id)).toEqual([game.id])
     const joined = await ok(bob, 'GET', '/v1/asks?joined=true')
-    expect(joined.asks).toEqual([game])
+    expect(joined.asks).toEqual([{ ...game, mine: undefined }])
     expect((await ok(bob, 'GET', '/v1/asks')).asks).toHaveLength(2)
     await ok(bob, 'POST', '/v1/channels/games/leave')
     await ask(alice, 'Chess?', { channel: 'games' })

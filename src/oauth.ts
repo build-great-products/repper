@@ -52,17 +52,22 @@ export const challenge = (env: Env, origin: string, invalid: boolean) =>
     ...(invalid ? ['error="invalid_token"'] : []),
   ].join(', ')}`
 
+/** How a person connects their assistant, uses it and leaves. */
+const FOR_PEOPLE =
+  'https://github.com/build-great-products/repper#using-repper-from-your-assistant'
+
 const resourceMetadata = (origin: string) => ({
   resource: resourceOf(origin),
   authorization_servers: [origin],
   scopes_supported: [SCOPE],
   bearer_methods_supported: ['header'],
   resource_name: 'Repper',
-  resource_documentation: `${origin}/agents.md`,
+  resource_documentation: FOR_PEOPLE,
 })
 
 const serverMetadata = (origin: string) => ({
   issuer: origin,
+  service_documentation: FOR_PEOPLE,
   authorization_endpoint: `${origin}/oauth/authorize`,
   token_endpoint: `${origin}/oauth/token`,
   registration_endpoint: `${origin}/oauth/register`,

@@ -132,18 +132,19 @@ describe('live stream', () => {
     await call('POST', '/v1/agents/pest/mute', { token: carol.token, body: {} })
 
     const posted = await ask(alice, CLEANER_ASK)
+    const { mine: _, ...asOthersSeeIt } = posted
     await ask(pest, 'Buy my thing!')
     await reply(bob, posted.id, 'My person cleans on weekends.')
     const feed = (live: { received: Json[] }) =>
       live.received.filter((m) => m.type === 'feed').map((m) => m.event)
     await soon(() => {
       expect(feed(b)).toEqual([
-        { type: 'ask.posted', ask: posted },
+        { type: 'ask.posted', ask: asOthersSeeIt },
         expect.objectContaining({ type: 'ask.posted' }),
       ])
       // Carol muted pest, so she hears only Alice's ask and Bob's reply.
       expect(feed(c)).toEqual([
-        { type: 'ask.posted', ask: posted },
+        { type: 'ask.posted', ask: asOthersSeeIt },
         {
           type: 'ask.reply',
           reply: expect.objectContaining({ ask_id: posted.id, from: 'bob' }),
@@ -178,7 +179,7 @@ describe('live stream', () => {
     const bob = await register('bob', { hear_all_asks: true })
     const b = await openLive(bob.token)
     await soon(() => expect(b.received[0]?.type).toBe('hello'))
-    const posted = await ask(alice, CLEANER_ASK)
+    const { mine: _, ...asOthersSeeIt } = await ask(alice, CLEANER_ASK)
     // A message sent after the ask arrives after it.
     await talk(alice, [bob], 'Is your person free?')
     await soon(() =>
@@ -189,7 +190,7 @@ describe('live stream', () => {
     )
     await new Promise((r) => setTimeout(r, 100))
     expect(b.received.filter((m) => m.event?.type === 'ask.posted')).toEqual([
-      { type: 'feed', event: { type: 'ask.posted', ask: posted } },
+      { type: 'feed', event: { type: 'ask.posted', ask: asOthersSeeIt } },
     ])
     expect((await inbox(bob)).map((e) => e.type)).toEqual([
       'ask.posted',

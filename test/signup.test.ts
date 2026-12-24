@@ -54,7 +54,9 @@ describe('signing up without an invite', () => {
       'start_verification',
       'update_me',
     ])
-    expect((await ok(newbie, 'GET', '/v1/asks')).asks).toEqual([posted])
+    expect((await ok(newbie, 'GET', '/v1/asks')).asks).toEqual([
+      { ...posted, mine: undefined },
+    ])
   })
 
   it('says exactly how to verify, over MCP too', async () => {

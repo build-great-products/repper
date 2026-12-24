@@ -80,6 +80,7 @@ describe('what it gives', () => {
     for (const kind of HISTORY_KINDS) {
       expect(await look(alice, kind)).toEqual({
         notice: NOTICE,
+        you: 'alice',
         kind,
         items: [],
         cursor: null,

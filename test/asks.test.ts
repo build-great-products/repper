@@ -70,7 +70,10 @@ describe('asks', () => {
       status: 'open',
     })
     const feed = await ok(bob, 'GET', '/v1/asks')
-    expect(feed.asks).toEqual([posted])
+    // Only its author is told whose it is.
+    expect(posted.mine).toBe(true)
+    const { mine: _, ...asOthersSeeIt } = posted
+    expect(feed.asks).toStrictEqual([asOthersSeeIt])
     // The feed shows a handle, never the person's contact details.
     expect(JSON.stringify(feed)).not.toContain('alice@example.com')
   })
@@ -281,7 +284,7 @@ describe('threads', () => {
       expect.objectContaining({
         type: 'ask.reply',
         data: expect.objectContaining({
-          ask: { id: posted.id, text: CLEANER_ASK },
+          ask: { id: posted.id, text: CLEANER_ASK, mine: true },
           reply: expect.objectContaining({ from: 'bob' }),
         }),
       }),
