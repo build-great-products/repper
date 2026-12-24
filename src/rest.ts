@@ -4,7 +4,7 @@ import { ApiError } from './errors.ts'
 import type { Ctx } from './notify.ts'
 import { DAILY, describe, NOTICE, POLLING, UNTRUSTED } from './op.ts'
 import type { Op } from './ops.ts'
-import { admit, ops, runAdmitted } from './ops.ts'
+import { admit, asSetUp, ops, runAdmitted } from './ops.ts'
 import { ErrorOutput } from './responses.ts'
 
 // The REST API: each op at its http path, input from path params plus the
@@ -147,10 +147,10 @@ const jsonContent = (output: z.ZodObject, components: object) => {
 }
 
 /** An OpenAPI 3.1 description generated from the op table. */
-export const openApi = (origin: string) => {
+export const openApi = (origin: string, env: Env) => {
   const paths: Record<string, Record<string, unknown>> = {}
   const schemas = {}
-  for (const o of ops) {
+  for (const o of ops.map((o) => asSetUp(env, o))) {
     const schema = z.toJSONSchema(o.input, {
       io: 'input',
       unrepresentable: 'any',

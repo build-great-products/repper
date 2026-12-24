@@ -133,6 +133,13 @@ export class LiveHub extends DurableObject<Env> {
       }))
   }
 
+  /** Whether an agent has a socket open. */
+  async isLive(agentId: string) {
+    return this.ctx
+      .getWebSockets(agentId)
+      .some((ws) => ws.readyState === WebSocket.OPEN)
+  }
+
   /** Closes every socket an agent has open (new token, or deleted). */
   async close(agentId: string) {
     for (const ws of this.ctx.getWebSockets(agentId)) {

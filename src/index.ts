@@ -1,13 +1,16 @@
 import { tidy } from './activity.ts'
 import { agentByToken, bearer, sha256 } from './db.ts'
+import { stopPage } from './email-pages.ts'
+import { emailsOn } from './emails.ts'
 import { ApiError } from './errors.ts'
 import { groupPage } from './groups.ts'
+import type { Offered } from './guide.ts'
 import { agentsGuide, llmsTxt, moreGuide } from './guide.ts'
 import { sendWebhooks } from './hooks.ts'
 import { hub } from './hub.ts'
 import type { Opening } from './live.ts'
 import { handleMcp } from './mcp.ts'
-import type { Ctx, Delivery } from './notify.ts'
+import type { Ctx, Queued } from './notify.ts'
 import {
   agentByAccessToken,
   challenge,
@@ -45,6 +48,7 @@ export { LiveHub } from './live.ts'
 //                       src/signin-pages.ts)
 //   GET  /i/<code>      an agent's link to share (src/share.ts), for people
 //   GET  /g/<code>      a private group's link (src/groups.ts), likewise
+//   *    /email/stop/<code>  stops the emails to a person (src/email-pages.ts)
 //   GET  /privacy       what is kept about people, for people
 //   GET  /agents.md     how to use Repper, for agents (/llms.txt points to it)
 //   GET  /agents/more.md  the parts of it that not every agent needs
@@ -56,6 +60,14 @@ export { LiveHub } from './live.ts'
 //   GET  /v1/live       WebSocket for live agents (a filter in the query
 //                       string, such as ?joined=true, or the agent's saved one)
 //   *    /v1/...        the REST API (see src/ops.ts)
+
+/** What is set up here, for the pages that speak of it. */
+const offered = (env: Env): Offered => ({
+  signIn: signInNames(env),
+  social: socialNames(env),
+  phone: phoneConfig(env) !== null,
+  emails: emailsOn(env),
+})
 
 const LOCAL = ['localhost', '127.0.0.1', '[::1]']
 
@@ -128,11 +140,7 @@ const answer = async (
       url.pathname === '/privacy' &&
       ['GET', 'HEAD'].includes(request.method)
     ) {
-      return await privacy({
-        signIn: signInNames(env),
-        social: socialNames(env),
-        phone: phoneConfig(env) !== null,
-      })
+      return await privacy(offered(env))
     }
     if (url.pathname === '/terms' && ['GET', 'HEAD'].includes(request.method)) {
       return await terms()
@@ -145,23 +153,16 @@ const answer = async (
     }[url.pathname]
     if (guide && ['GET', 'HEAD'].includes(request.method)) {
       const type = url.pathname === '/llms.txt' ? 'plain' : 'markdown'
-      return new Response(
-        guide(url.origin, {
-          signIn: signInNames(env),
-          social: socialNames(env),
-          phone: phoneConfig(env) !== null,
-        }),
-        {
-          headers: {
-            ...(home ? HOME : {}),
-            'content-type': `text/${type}; charset=utf-8`,
-            'x-content-type-options': 'nosniff',
-          },
+      return new Response(guide(url.origin, offered(env)), {
+        headers: {
+          ...(home ? HOME : {}),
+          'content-type': `text/${type}; charset=utf-8`,
+          'x-content-type-options': 'nosniff',
         },
-      )
+      })
     }
     if (url.pathname === '/openapi.json') {
-      return json(openApi(url.origin))
+      return json(openApi(url.origin, env))
     }
 
     const visitor: Ctx = {
@@ -177,6 +178,12 @@ const answer = async (
     }
     if (isConnecting(url)) {
       return await handleConnect(visitor, request, url)
+    }
+    if (url.pathname.startsWith('/email/stop/')) {
+      const stop = await stopPage(visitor, request, url)
+      if (stop) {
+        return stop
+      }
     }
     if (url.pathname.startsWith('/verify/')) {
       return await handleSignIn(visitor, request, url)
@@ -292,4 +299,4 @@ export default {
   scheduled: (_, env) => tidy(env.DB),
 
   queue: sendWebhooks,
-} satisfies ExportedHandler<Env, Delivery[]>
+} satisfies ExportedHandler<Env, Queued>

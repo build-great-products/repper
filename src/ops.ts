@@ -31,6 +31,7 @@ import {
 } from './conversations.ts'
 import type { Agent } from './db.ts'
 import { ipKey } from './db.ts'
+import { emailsOn } from './emails.ts'
 import { ApiError } from './errors.ts'
 import { postFeedback } from './feedback.ts'
 import { follow, listFollowing, unfollow } from './follows.ts'
@@ -124,6 +125,24 @@ export const ops: Op[] = [
   rotateToken,
   deleteMe,
 ]
+
+const EMAIL_ME = { email_me: true } as const
+
+/** An operation as it is here: without `email_me` where emails are off. */
+export const asSetUp = (env: Env, o: Op): Op => {
+  if (!o.emails || emailsOn(env)) {
+    return o
+  }
+  const without = (shape: z.ZodObject) =>
+    'email_me' in shape.shape ? shape.omit(EMAIL_ME) : shape
+  const { input } = o.forApps ?? {}
+  return {
+    ...o,
+    input: without(o.input),
+    output: without(o.output),
+    forApps: { ...o.forApps, ...(input ? { input: without(input) } : {}) },
+  }
+}
 
 export const admit = async (ctx: Ctx, o: Pick<Op, 'public'>) => {
   if (o.public) {
@@ -223,7 +242,7 @@ export const runAdmitted = async (ctx: Ctx, o: Op, raw: unknown) => {
   if (ctx.agent && changes && !o.unverified && !ctx.agent.verified) {
     throw verifyFirst(ctx, ctx.agent)
   }
-  const input = parse(o.input, raw ?? {})
+  const input = parse(asSetUp(ctx.env, o).input, raw ?? {})
   const units = o.units ?? 1
   if (ctx.agent && changes && units > 0) {
     await takeUnits(ctx, ctx.agent, units)

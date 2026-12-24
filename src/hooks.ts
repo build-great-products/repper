@@ -1,7 +1,8 @@
 import type { Agent } from './db.ts'
 import { newId } from './db.ts'
+import { sendEmail } from './emails.ts'
 import { ApiError } from './errors.ts'
-import type { Ctx, Delivery } from './notify.ts'
+import type { Ctx, Queued } from './notify.ts'
 import { MAX_WEBHOOK_FAILURES, notify, toOccurrence } from './notify.ts'
 import { inReach } from './standing.ts'
 import { deliver, newWebhookSecret, verifyEndpoint } from './webhooks.ts'
@@ -132,13 +133,16 @@ export const tellOfWebhook = async (
  * The queue consumer. Each message holds up to WEBHOOKS_PER_MESSAGE calls,
  * and each invocation takes one message: one D1 read, at most one write
  * and three attempts per call, inside the free plan's per-invocation limits.
+ * Emails wait on the same queue (src/emails.ts).
  */
-export const sendWebhooks = async (
-  batch: MessageBatch<Delivery[]>,
-  env: Env,
-) => {
+export const sendWebhooks = async (batch: MessageBatch<Queued>, env: Env) => {
   for (const message of batch.messages) {
     const deliveries = message.body
+    if (!Array.isArray(deliveries)) {
+      await sendEmail(env, deliveries)
+      message.ack()
+      continue
+    }
     const { results } = await env.DB.prepare(
       `SELECT id, webhook_url, webhook_secret, webhook_subscription_id,
          webhook_failures FROM agents

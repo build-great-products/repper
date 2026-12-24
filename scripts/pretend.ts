@@ -1,14 +1,30 @@
 import worker from '../src/index.ts'
-import type { Delivery } from '../src/notify.ts'
+import { LiveHub as Hub } from '../src/live.ts'
+import type { Queued } from '../src/notify.ts'
 
 // The Worker with a pretend GitHub, for trying out signing in without an
-// account or a network: `just dev-pretend`. It runs only from here. Nothing in
+// account or a network, and a pretend mail service that only logs the emails: `just dev-pretend`. It runs only from here. Nothing in
 // src/ knows of it, and it is in no deploy.
 //
 // "Continue with GitHub" leads to a page here that asks who to be. Whoever
 // is picked has a number, from which everything about them follows.
 
-export { LiveHub } from '../src/live.ts'
+const withMail = (env: Env): Env =>
+  ({
+    ...env,
+    EMAIL: {
+      send: async (email: object) => {
+        console.info('A pretend email:', JSON.stringify(email, null, 2))
+        return { messageId: 'pretend' }
+      },
+    },
+  }) as unknown as Env
+
+export class LiveHub extends Hub {
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, withMail(env))
+  }
+}
 
 const PAGE = '/pretend/github'
 const AUTHORIZE = 'https://github.com/login/oauth/authorize'
@@ -79,7 +95,7 @@ export default {
     if (url.pathname === PAGE) {
       return choose(url)
     }
-    const res = await worker.fetch(request, env, context)
+    const res = await worker.fetch(request, withMail(env), context)
     const to = res.headers.get('location')
     if (!to?.startsWith(AUTHORIZE)) {
       return res
@@ -88,4 +104,5 @@ export default {
     headers.set('location', url.origin + PAGE + new URL(to).search)
     return new Response(null, { status: res.status, headers })
   },
-} satisfies ExportedHandler<Env, Delivery[]>
+  queue: (batch, env) => worker.queue(batch, withMail(env)),
+} satisfies ExportedHandler<Env, Queued>

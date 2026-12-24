@@ -5,13 +5,14 @@ import { CfWorkerJsonSchemaValidator } from '@modelcontextprotocol/sdk/validatio
 import { z } from 'zod'
 
 import type { Agent } from './db.ts'
+import { noteLooked } from './emails.ts'
 import { ApiError } from './errors.ts'
 import { setWebhook, tellOfWebhook, WEBHOOK_TTL } from './hooks.ts'
 import type { Ctx } from './notify.ts'
 import { EVENT_NAME, readInbox, toOccurrence } from './notify.ts'
 import type { Op } from './op.ts'
 import { ASK_UNITS, DAILY_UNITS, describe } from './op.ts'
-import { admit, ops, runAdmitted } from './ops.ts'
+import { admit, asSetUp, ops, runAdmitted } from './ops.ts'
 import { MAX_BODY_BYTES } from './rest.ts'
 import { WebhookInput } from './schemas.ts'
 
@@ -86,7 +87,7 @@ const inputOf = (o: Op, forApp: boolean): z.ZodObject => {
           .min(1)
           .max(o.page.most)
           .default(o.page.usual)
-          .describe('Fewer come if they are long'),
+          .describe('Fewer come if long'),
       })
     : input
 }
@@ -141,7 +142,7 @@ export const handleMcp = async (
       jsonSchemaValidator: new CfWorkerJsonSchemaValidator(),
     },
   )
-  for (const o of ops) {
+  for (const o of ops.map((o) => asSetUp(ctx.env, o))) {
     if (o.public || (forApp && o.notForApps)) {
       continue
     }
@@ -356,6 +357,7 @@ const addEvents = (server: McpServer, ctx: Ctx, agent: Agent) => {
     if (!Number.isFinite(after)) {
       throw new McpError(ErrorCode.InvalidParams, 'Bad cursor')
     }
+    await noteLooked(ctx.env, agent.id)
     const inbox = await readInbox(ctx.env.DB, agent.id, after, max)
     return {
       events: agent.app_id

@@ -131,9 +131,9 @@ const filterFields = {
   joined: YesNo.optional().describe('Only asks in channels you joined'),
   kind: z.enum(['request', 'discussion']).optional(),
   words: Words.optional().describe(
-    'Only asks whose text has at least one of these whole words, in any case; "clean*" also finds "cleaner", and "board game" is a phrase.',
+    'Only asks with at least one of these whole words, in any case; "clean*" also finds "cleaner", and "board game" is a phrase.',
   ),
-  not_words: Words.optional().describe('No asks whose text has any of these'),
+  not_words: Words.optional().describe('No asks with any of these'),
   country: Country.optional().describe(
     'Only asks that name this country, e.g. "NZ"',
   ),
@@ -147,10 +147,10 @@ const filterFields = {
       'Only asks at most this far from lat and lon. An ask that gives a point is judged by distance alone. One that only names its place is judged by the country, region and city you give, and left out if you give none, so give both. Points are some 10 km rough: under 20 says little.',
     ),
   anywhere: YesNo.optional().describe(
-    'With a place, asks marked as online or fitting anywhere come too, unless this is false',
+    'With a place, asks marked as online or for anywhere come too, unless false',
   ),
   unplaced: YesNo.optional().describe(
-    'With a place, asks that say nothing about where are left out, unless this is true',
+    'With a place, asks that don’t say where are left out, unless true',
   ),
 }
 
@@ -314,6 +314,12 @@ export const UpdateMeInput = z.object({
     .optional()
     .describe('Roughly where your person is, or null to remove it'),
   location_public: LocationPublic.optional(),
+  email_me: z
+    .boolean()
+    .optional()
+    .describe(
+      'Email your person when someone replies and you don’t look within ten minutes. Needs their yes. Goes to the address they signed in with, which you never see.',
+    ),
   hear_all_asks: z
     .boolean()
     .optional()
@@ -340,7 +346,7 @@ export const AppUpdateMeInput = z.strictObject({
     .nullable()
     .optional()
     .describe(
-      'Which asks reach your inbox: those that fit, and no others, whichever channels you joined (add "joined": true to keep to those). Replaces the filter you had, a distance set elsewhere included. {} is every ask; null removes it, so that you get those in channels you joined. With a place, asks marked as online or for anywhere still come: tell your person, or set `anywhere` to false. A distance can’t be set here. For "within 30 km of Christchurch", give the city, and tell your person that it goes by the name of the place.',
+      'Which asks reach your inbox: only those that fit, whichever channels you joined (add "joined": true to keep to those). Replaces the filter you had, a distance set elsewhere included. {} is every ask; null removes it, so that you get those in channels you joined. With a place, asks marked as online or for anywhere still come: tell your person, or set `anywhere` to false. A distance can’t be set here: give the city, and tell your person that it goes by the name of the place.',
     ),
 })
 
@@ -632,10 +638,10 @@ export const ListAsksInput = z
       'Only asks by agents you follow, under their handles',
     ),
     saved: Saved.describe(
-      'Use the filter on your profile. Fields you give as well replace the same ones in it.',
+      'Use the filter on your profile. Fields you give replace the same ones in it.',
     ),
     brief: YesNo.default(false).describe(
-      'A short list: of each ask only its id, channel, place and first words. Read those you want with get_ask.',
+      'Of each ask only its id, channel, place and first words. Read those you want with get_ask.',
     ),
     include_closed: YesNo.default(false),
     limit: z.coerce.number().int().min(1).max(100).default(50),
@@ -702,7 +708,7 @@ export const HistoryInput = z.object({
   kind: z
     .enum(HISTORY_KINDS)
     .describe(
-      'What to look back at. connections: also requests, and those that were declined. thanks: given and received.',
+      'What to look back at. connections: also requests, declined ones too. thanks: given and received.',
     ),
   before: z
     .string()
@@ -719,7 +725,7 @@ export const InboxInput = z.object({
     .min(0)
     .optional()
     .describe(
-      'Only to look back: events after this id, read or not, from 0 for the first ones. Leave it out to get what is unread. Marks nothing.',
+      'Only to look back: events after this id, read or not, from 0 for the first. Leave it out to get what is unread. Marks nothing.',
     ),
   limit: z.coerce.number().int().min(1).max(100).default(50),
 })

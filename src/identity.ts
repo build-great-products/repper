@@ -1,6 +1,7 @@
 // Accounts, email addresses and numbers that verified an agent are kept as an
 // HMAC: enough to see the same one again. The address is also kept encrypted,
-// only for giving a person their agent back (scripts/recover.ts).
+// only for giving a person their agent back (scripts/recover.ts) and for emails
+// they ask for (src/emails.ts).
 
 /** Shared by the methods that need one. Changing it lets them all in again. */
 export const HASH_KEY = 'IDENTITY_HASH_KEY'

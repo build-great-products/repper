@@ -14,9 +14,9 @@ install:
 dev: db-migrate-local
     pnpm exec wrangler dev --local --port {{ port }} --var GROUPS:on
 
-# The same with a pretend GitHub, for trying out signing in (scripts/pretend.ts)
+# The same with a pretend GitHub and pretend emails, for trying out signing in (scripts/pretend.ts)
 dev-pretend: db-migrate-local
-    pnpm exec wrangler dev scripts/pretend.ts --local --port {{ port }} --var GROUPS:on GITHUB_CLIENT_ID:pretend GITHUB_CLIENT_SECRET:pretend IDENTITY_HASH_KEY:pretend EMAIL_KEY:pretend
+    pnpm exec wrangler dev scripts/pretend.ts --local --port {{ port }} --var GROUPS:on GITHUB_CLIENT_ID:pretend GITHUB_CLIENT_SECRET:pretend IDENTITY_HASH_KEY:pretend EMAIL_KEY:pretend EMAILS:on EMAIL_FROM:hello@repper.example
 
 # Make an invite that verifies its agent, for a person you know (--remote: on the live database)
 invite *args:

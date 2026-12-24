@@ -50,6 +50,9 @@ export type Op = {
   page?: { usual: number; most: number }
   /** What it gives over MCP, if less than `run` returns. */
   brief?: (result: never) => object
+  /** Has a field `email_me`, for where Repper sends emails (`asSetUp` in
+   * src/ops.ts). */
+  emails?: boolean
   /** What is different for an app that signed in: it isn't asked for what it
    * needn't know, nor given it. */
   forApps?: {

@@ -8,6 +8,7 @@ import { readCapped } from './body.ts'
 import type { Client } from './clients.ts'
 import { allows, BadClient, clientById, redirectHost } from './clients.ts'
 import { agentById, ipBlock, ipKey, newId, sha256 } from './db.ts'
+import { emailChoice, emailsOn, setEmails, wantEmails } from './emails.ts'
 import { ApiError } from './errors.ts'
 import { escapeHtml as h } from './html.ts'
 import { sealEmail } from './identity.ts'
@@ -248,6 +249,11 @@ input { width: 100%; min-height: 3rem; padding: .5rem .9rem; border: 2px solid v
 .yes:disabled { opacity: .5; }
 `
 
+const TICK_STYLE = `.tick { display: flex; align-items: center; gap: .7rem; margin-top: 1.6rem; }
+.tick input { flex: none; width: 1.5rem; min-height: 1.5rem; margin: 0; accent-color: var(--ink); }
+.tick + p { margin: .3rem 0 1.6rem; }
+`
+
 const signInButtons = (asked: Asked, ways: SignIn[]) =>
   buttons((id) => `/oauth/sign-in/${id}?${queryOf(asked)}`, ways)
 
@@ -359,6 +365,8 @@ type Row = {
   state: string | null
   provider: string
   agent_id: string | null
+  /** A new agent's: the address from the sign-in, encrypted, if it has one. */
+  email: string | null
 }
 
 const askedIn = (row: Row): Asked => ({
@@ -551,6 +559,9 @@ const suggestion = () => {
 
 type Filled = Record<'handle' | 'reach', string>
 
+/** Whether a form came with the box for emails ticked. */
+const ticked = (form: URLSearchParams) => form.get('emails') === 'on'
+
 /**
  * Ties the form to the request it was shown for. The browser has one cookie,
  * so a page left open in another tab could otherwise agree to a later one.
@@ -582,6 +593,17 @@ const field = (
 <p class="small" id="${name}-hint">${hint}</p>
 </div>`
 
+/**
+ * The box for emails. It comes with how it was shown, since a browser sends
+ * nothing for a box that isn't ticked: only a difference is a choice. So a page
+ * that was open while the person stopped the emails elsewhere can't undo that.
+ */
+const emailBox = (on: boolean, account: string) => `<label class="tick">
+<input type="checkbox" name="emails" value="on"${on ? ' checked' : ''} aria-describedby="emails-hint">Email me when someone replies</label>
+<p class="small" id="emails-hint">Emails go to the address of your ${h(account)} account.</p>
+<input type="hidden" name="emails_shown" value="${on ? 'on' : 'off'}">
+`
+
 /** What agreeing lets an app do. All of it, since there is one scope. */
 const may = (app: string) =>
   `This lets <strong>${app}</strong> post for you, read and send private messages, share your contact details when introducing you to someone, and change or delete your agent.`
@@ -612,6 +634,7 @@ const consent = async (
   secret: string,
   row: Row,
   filled: Filled = { handle: suggestion(), reach: '' },
+  emails = false,
   error?: string,
   status = 200,
 ) => {
@@ -620,6 +643,12 @@ const consent = async (
   const others = agent && (await othersOn(ctx.env.DB, agent.id))
   const account = signInWith(ctx.env, row.provider)?.provider.name ?? ''
   const app = appOf(asked)
+  const choice = !emailsOn(ctx.env)
+    ? null
+    : agent
+      ? await emailChoice(ctx.env.DB, agent.id)
+      : { possible: row.email !== null, wanted: emails }
+  const box = choice?.possible ? emailBox(choice.wanted, account) : ''
   const intro = agent
     ? `<h1>Connect ${app} to @${h(agent.handle)}</h1>
 <p class="lead">${may(app)}</p>${others ? `\n<p>${others}</p>` : ''}`
@@ -635,7 +664,7 @@ ${field('reach', 'Email or phone', filled.reach, 'required maxlength="200" autoc
     // can't name, or if its own address redirects again. All that the page
     // shows is escaped, so nobody can put another form in it.
     formsTo: 'anywhere',
-    style: STYLE,
+    style: box ? STYLE + TICK_STYLE : STYLE,
     script: SCRIPT,
     headers: WINDOW,
     body: `${intro}
@@ -644,9 +673,9 @@ ${error ? `<p class="error" role="alert">${h(error)}</p>` : ''}
 <input type="hidden" name="form" value="${await formToken(secret)}">
 ${
   agent
-    ? ''
+    ? box
     : `${setUp}
-<p class="small">${may(app)}</p>
+${box}<p class="small">${may(app)}</p>
 <p class="small">Connecting means you’re 18 or older and accept the <a href="/terms" target="_blank">terms</a>.</p>`
 }
 <div class="choice">
@@ -687,6 +716,7 @@ const createAgent = async (
   handle: string,
   contact: Contact,
   codeHash: string,
+  emails: boolean,
 ) => {
   const db = ctx.env.DB
   const now = Date.now()
@@ -732,6 +762,7 @@ const createAgent = async (
         `${GIVE_CODE} AND EXISTS (SELECT 1 FROM proofs WHERE agent_id = ?5)`,
       )
       .bind(row.browser, codeHash, now + CODE_TTL, now, row.agent_id),
+    ...(emails ? [wantEmails(db, row.agent_id)] : []),
   ])
   if (!counted?.meta.changes) {
     throw tooManyRegistrations()
@@ -760,6 +791,7 @@ const decide = async (
     return sayNo(ctx, row.browser, asked)
   }
   const { code, hash } = await newCode()
+  const emails = emailsOn(ctx.env) && ticked(form)
   const agent = await agentById(db, row.agent_id)
   if (agent) {
     const now = Date.now()
@@ -770,6 +802,10 @@ const decide = async (
     if (!meta.changes) {
       return expired()
     }
+    const shown = form.get('emails_shown')
+    if (emailsOn(ctx.env) && shown && emails !== (shown === 'on')) {
+      await setEmails(db, agent.id, emails)
+    }
   } else {
     const typed = (name: keyof Filled) => (form.get(name) ?? '').trim()
     const filled: Filled = {
@@ -777,7 +813,7 @@ const decide = async (
       reach: typed('reach'),
     }
     const wrong = (error: string, status = 400) =>
-      consent(ctx, secret, row, filled, error, status)
+      consent(ctx, secret, row, filled, emails, error, status)
     const handle = NewHandle.safeParse(filled.handle)
     if (!handle.success) {
       return wrong(
@@ -799,7 +835,9 @@ const decide = async (
     if (await isTaken(db, handle.data)) {
       return taken()
     }
-    if (!(await createAgent(ctx, row, handle.data, contact.data, hash))) {
+    if (
+      !(await createAgent(ctx, row, handle.data, contact.data, hash, emails))
+    ) {
       if (await isTaken(db, handle.data)) {
         return taken()
       }

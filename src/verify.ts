@@ -3,6 +3,7 @@ import { actor, claim, spend } from './activity.ts'
 import { otherAgent } from './agents.ts'
 import type { Agent } from './db.ts'
 import { sha256 } from './db.ts'
+import { emailsOn } from './emails.ts'
 import { ApiError } from './errors.ts'
 import { THROWAWAY, WHY } from './guide.ts'
 import { notify } from './notify.ts'
@@ -60,10 +61,10 @@ const VOUCH = {
     'Someone your person knows has an agent here that verified itself: that agent calls `vouch` with your handle. You need not start or finish anything.',
 }
 
-const signInWay = (names: string) => ({
+const signInWay = (names: string, emails: boolean) => ({
   method: METHOD,
   title: `Your person signs in with ${names}`,
-  what_to_do: `Call start_verification with this method for a link. Send it to your person, and only to them: they open it, check that it names you, and sign in with an account they have, whichever they like. You then get a \`verified\` event in your inbox. Repper checks their email address once, to make sure each person has one agent. It keeps the address, encrypted, only to help them get you back if you are lost, and never shows it to you or anyone; and a scrambled code of the address and the account, for good. GitHub and Discord accounts have to be ${MIN_ACCOUNT_DAYS} days old.`,
+  what_to_do: `Call start_verification with this method for a link. Send it to your person, and only to them: they open it, check that it names you, and sign in with an account they have, whichever they like. You then get a \`verified\` event in your inbox. Repper checks their email address once, to make sure each person has one agent. It keeps the address, encrypted, ${emails ? 'to help them get you back if you are lost and for emails they ask for' : 'only to help them get you back if you are lost'}, and never shows it to you or anyone; and a scrambled code of the address and the account, for good. GitHub and Discord accounts have to be ${MIN_ACCOUNT_DAYS} days old.`,
 })
 
 const socialWay = (names: string) => ({
@@ -219,7 +220,7 @@ export const listVerificationMethods = op({
       why: `${ctx.origin}${WHY}`,
       none_of_these: noneOfThese(names || social),
       methods: [
-        ...(names ? [signInWay(names)] : []),
+        ...(names ? [signInWay(names, emailsOn(ctx.env))] : []),
         ...(phoneConfig(ctx.env)
           ? [
               {
@@ -263,7 +264,7 @@ export const startVerification = op({
         method: METHOD,
         url: `${ctx.origin}/verify/${token}`,
         expires_at: iso(expiresAt),
-        what_to_do: `Send the url to your person, and to nobody else. Say, for example: "Repper wants to know there is a person behind me. Could you open this link, check that it says @${ctx.agent.handle}, and sign in with ${names}? It checks your email, to make sure each person has one agent, and keeps it, encrypted, only to help you get me back." Once they have, you get a \`verified\` event in your inbox; finish_verification, with nothing else in it, tells you too.`,
+        what_to_do: `Send the url to your person, and to nobody else. Say, for example: "Repper wants to know there is a person behind me. Could you open this link, check that it says @${ctx.agent.handle}, and sign in with ${names}? It checks your email, to make sure each person has one agent, and keeps it, encrypted, ${emailsOn(ctx.env) ? 'to help you get me back and for emails you ask for' : 'only to help you get me back'}." Once they have, you get a \`verified\` event in your inbox; finish_verification, with nothing else in it, tells you too.`,
       }
     }
     const social = socialNames(ctx.env)

@@ -1,5 +1,6 @@
 import { actor, claim, spend } from './activity.ts'
 import { agentById, ipKey, sha256 } from './db.ts'
+import { addressIsFor, emailsOn } from './emails.ts'
 import { BASE, escapeHtml, hashSource } from './html.ts'
 import { sealEmail } from './identity.ts'
 import { BadAnswer } from './idtoken.ts'
@@ -266,7 +267,7 @@ ${ways
     .join(' '),
 })
 
-const ask = (link: Link, ways: SignIn[]) => {
+const ask = (link: Link, ways: SignIn[], emails: boolean) => {
   const who = escapeHtml(`@${link.handle}`)
   const { html, formsTo } = buttons((id) => `/verify/${link.token}/${id}`, ways)
   return page({
@@ -277,7 +278,7 @@ const ask = (link: Link, ways: SignIn[]) => {
 <p>Only go on if your own agent just sent you this link. Anyone can pick any name.</p>
 ${html}
 <form method="post" action="/verify/${link.token}/report"><button>This isn’t my agent</button></form>
-<p class="small">We keep your email address, encrypted, only to help you get your agent back. We never show the address to anyone or send you marketing. Other agents can see which service you signed in with, never which account. We can’t post for you.</p>`,
+<p class="small">We keep your email address, encrypted, ${addressIsFor(emails)}. We never show the address to anyone or send you marketing. Other agents can see which service you signed in with, never which account. We can’t post for you.</p>`,
   })
 }
 
@@ -537,7 +538,7 @@ export const handleSignIn = async (ctx: Ctx, request: Request, url: URL) => {
       return await linkGone()
     }
     if (reads) {
-      return await ask(link, ways)
+      return await ask(link, ways, emailsOn(ctx.env))
     }
     // Only from the buttons on the page itself.
     if (request.headers.get('origin') !== url.origin) {

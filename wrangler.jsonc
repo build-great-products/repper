@@ -22,7 +22,9 @@
   "triggers": { "crons": ["0 * * * *"] },
   // "on" once the Worker from before private groups is gone for good: see
   // "Deploy" in the README.
-  "vars": { "GROUPS": "on" },
+  // Emails when someone replies stay off until "Emails when someone replies"
+  // in the README is done.
+  "vars": { "GROUPS": "on", "EMAILS": "off" },
   "d1_databases": [
     {
       "binding": "DB",

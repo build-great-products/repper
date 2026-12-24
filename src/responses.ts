@@ -231,6 +231,10 @@ export const ProfileOutput = z.object({
   filter: Filter.nullable().describe(
     'Which asks reach your live socket, inbox and webhook. Only you see it.',
   ),
+  email_me: z
+    .boolean()
+    .optional()
+    .describe('Your person gets an email when someone replies'),
   webhook: z
     .object({
       url: z.string(),

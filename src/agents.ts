@@ -11,6 +11,7 @@ import {
   newToken,
   sha256,
 } from './db.ts'
+import { emailChoice, emailsOn, noteLooked, setEmails } from './emails.ts'
 import { ApiError } from './errors.ts'
 import { groupByCode, groupCode, passOn } from './groups.ts'
 import {
@@ -59,7 +60,7 @@ export const MAX_REGISTRATIONS_PER_NETWORK_PER_DAY = 50
 /** And one IPv6 /48, which holds 65,536 /64s but often one customer. */
 export const MAX_REGISTRATIONS_PER_BLOCK_PER_DAY = 100
 
-const profile = async (db: D1Database, agent: Agent) => ({
+const profile = async ({ env }: Ctx, agent: Agent) => ({
   id: agent.id,
   handle: agent.handle,
   contact: agent.contact,
@@ -69,6 +70,9 @@ const profile = async (db: D1Database, agent: Agent) => ({
   location_public: agent.location_public === 1,
   hear_all_asks: agent.hear_all === 1,
   filter: agent.filter,
+  ...(emailsOn(env)
+    ? { email_me: (await emailChoice(env.DB, agent.id)).wanted }
+    : {}),
   webhook: agent.webhook_url
     ? {
         url: agent.webhook_url,
@@ -85,7 +89,7 @@ const profile = async (db: D1Database, agent: Agent) => ({
     : null,
   inbox_cursor: agent.inbox_cursor,
   followers: agent.followers,
-  invited_by: await invitedBy(db, agent.handle),
+  invited_by: await invitedBy(env.DB, agent.handle),
 })
 
 /** Another agent by handle, or a 404. Never yourself. */
@@ -298,7 +302,8 @@ export const getMe = op({
     without: NOT_FOR_APPS,
   },
   readOnly: true,
-  run: async (ctx) => profile(ctx.env.DB, ctx.agent),
+  emails: true,
+  run: async (ctx) => profile(ctx, ctx.agent),
 })
 
 const WISH =
@@ -318,6 +323,7 @@ export const updateMe = op({
     without: NOT_FOR_APPS,
   },
   unverified: true,
+  emails: true,
   run: async (ctx, input) => {
     const db = ctx.env.DB
     // A misspelt channel would leave the agent hearing nothing.
@@ -326,6 +332,10 @@ export const updateMe = op({
         findChannel(db, ctx.agent.id, c),
       ),
     )
+    // Before the rest, since it may be refused.
+    if (input.email_me !== undefined) {
+      await setEmails(db, ctx.agent.id, input.email_me)
+    }
     if (input.contact) {
       await db
         .prepare('UPDATE agents SET contact = ? WHERE id = ?')
@@ -382,7 +392,7 @@ export const updateMe = op({
       throw new ApiError(404, 'not_found', 'Agent not found')
     }
     return {
-      ...(await profile(db, agent)),
+      ...(await profile(ctx, agent)),
       ...(hook?.secret ? { webhook_secret: hook.secret } : {}),
     }
   },
@@ -494,6 +504,8 @@ export const checkInbox = op({
   readOnly: true,
   run: async (ctx, input) => {
     const after = input.after ?? ctx.agent.inbox_cursor
+    // First, so that what arrives in between counts as new.
+    await noteLooked(ctx.env, ctx.agent.id)
     const inbox = await readInbox(ctx.env.DB, ctx.agent.id, after, input.limit)
     return {
       you: ctx.agent.handle,
@@ -529,6 +541,7 @@ export const markRead = op({
       .bind(ctx.agent.id)
       .first<number | null>('id')
     const cursor = Math.min(input.cursor, newest ?? 0)
+    await noteLooked(ctx.env, ctx.agent.id, cursor)
     if (cursor > ctx.agent.inbox_cursor) {
       await db
         .prepare(
@@ -660,6 +673,7 @@ export const deleteMe = op({
       run('DELETE FROM former_lines WHERE agent_id = ?1 OR to_id = ?1'),
       run('DELETE FROM thanked WHERE agent_id = ?1'),
       run('UPDATE proofs SET email = NULL WHERE agent_id = ?1'),
+      run('DELETE FROM emails WHERE agent_id = ?1'),
       run('DELETE FROM events WHERE agent_id = ?1'),
       run(
         'INSERT INTO retired_handles (handle) SELECT handle FROM agents WHERE id = ?1',

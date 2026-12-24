@@ -6,6 +6,7 @@ export const reset = async () => {
     env.DB.prepare('PRAGMA defer_foreign_keys = ON'),
     ...[
       'events',
+      'emails',
       'moderation_log',
       'reports',
       'cases',

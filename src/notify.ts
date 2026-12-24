@@ -1,5 +1,7 @@
 import type { Agent } from './db.ts'
 import { nextEventId } from './db.ts'
+import type { EmailDue } from './emails.ts'
+import { expectEmails } from './emails.ts'
 import type { Subject } from './filter.ts'
 import { hub } from './hub.ts'
 import { INVITED, inReach, isGroup, shown } from './standing.ts'
@@ -31,6 +33,9 @@ export type InboxEvent = {
 
 /** `group`: the one it is from, if any. */
 export type Delivery = { agentId: string; event: InboxEvent; group?: string }
+
+/** What a message on the queue holds: webhook calls, or an email. */
+export type Queued = Delivery[] | EmailDue
 
 /** The single MCP Events event type Repper publishes. */
 export const EVENT_NAME = 'repper.inbox'
@@ -212,6 +217,10 @@ export const notifyAll = async (
     ctx.waitUntil(hub(ctx.env).pushMany(deliveries))
   }
   ctx.waitUntil(enqueueWebhooks(ctx.env, deliveries))
+  // Without an author it is the agent's own doing, such as accepting.
+  if (by) {
+    ctx.waitUntil(expectEmails(ctx, type, deliveries))
+  }
 }
 
 /** Webhook calls one queue message carries; the consumer makes them. */
