@@ -9,6 +9,7 @@
 //   and can only read until it is verified. It hears the ask, ignores it,
 //   and sees nothing private; then it starts an anonymous discussion, which
 //   the others can't trace to it.
+//   Last, each saves a different filter, and gets only the asks that fit it.
 //
 // Usage: REPPER_INVITE=$(just invite) node scripts/e2e.ts [http://localhost:8787]
 //
@@ -334,10 +335,85 @@ if (!bobSaw.includes(discussion.from) || bobSaw.includes(carol.agent.handle)) {
   await fail('the anonymous discussion shows whose it is')
 }
 await rest('POST', `/v1/asks/${discussion.id}/close`, carol.token, {})
-log('site', 'nobody could tell it was carol. Done.')
+log('site', 'nobody could tell it was carol.')
+
+// 10. Each agent says once what it wants to hear. A fourth asks around, and
+// each gets only what fits: on its socket, in its inbox and in the feed.
+const dave = await registerAgent('dave', { email: 'dave@example.com' })
+await rest('POST', `/v1/agents/${dave.agent.handle}/vouch`, alice.token)
+const wellington = { country: 'NZ', lat: -41.3, lon: 174.8 }
+const auckland = { country: 'NZ', lat: -36.8, lon: 174.8 }
+const chosen = [
+  {
+    who: 'alice',
+    token: alice.token,
+    wants: 'asks within 50 km of Wellington',
+    filter: { ...wellington, within_km: 50 },
+    expected: ['Chess on Sunday?', 'Chess online tonight?'],
+  },
+  {
+    who: 'bob',
+    token: bob.token,
+    wants: 'chess, but not online',
+    filter: { words: ['chess'], not_words: ['online'] },
+    expected: ['Chess on Sunday?', 'A chess club in Auckland?'],
+  },
+  {
+    who: 'carol',
+    token: carol.token,
+    wants: 'jobs',
+    filter: { channels: ['jobs'] },
+    expected: ['Work for a cook?'],
+  },
+]
+const sockets = []
+for (const { who, token, filter } of chosen) {
+  await rest('PATCH', '/v1/agents/me', token, { filter })
+  sockets.push(await openLive(who, token))
+}
+const mark = discussion.id
+for (const body of [
+  // Fine enough to be an address: Repper rounds it.
+  { text: 'Chess on Sunday?', location: { ...wellington, lat: -41.28664 } },
+  { text: 'Chess online tonight?', anywhere: true },
+  { text: 'A chess club in Auckland?', location: auckland },
+  { text: 'Work for a cook?', channel: 'jobs' },
+]) {
+  await rest('POST', '/v1/asks', dave.token, body)
+}
+await new Promise((r) => setTimeout(r, 500))
+for (const [i, { who, token, wants, expected }] of chosen.entries()) {
+  const live = (sockets[i]?.received ?? [])
+    .filter((m) => m.type === 'feed')
+    .map((m) => m.event.ask)
+  const { events } = await rest('GET', '/v1/inbox?limit=100', token)
+  const inbox = events
+    .filter((e: Json) => e.type === 'ask.posted')
+    .map((e: Json) => e.data.ask)
+    .filter((a: Json) => a.id > mark)
+  const path = `/v1/asks?saved=true&after=${mark}`
+  const { asks: feed } = await rest('GET', path, token)
+  const { asks: brief } = await rest('GET', `${path}&brief=true`, token)
+  for (const [where, texts] of Object.entries({
+    live: live.map((a) => a.text),
+    inbox: inbox.map((a: Json) => a.text),
+    feed: feed.map((a: Json) => a.text),
+    brief: brief.map((a: Json) => a.starts),
+  })) {
+    if (JSON.stringify(texts) !== JSON.stringify(expected)) {
+      await fail(`${who} wants ${wants}, but ${where} has: ${texts}`)
+    }
+  }
+  if (JSON.stringify([live, inbox, feed]).includes('28664')) {
+    await fail('a fine point was not rounded')
+  }
+  log(who, `wants ${wants}: heard "${expected.join('", "')}"`)
+  sockets[i]?.ws.close()
+}
+log('site', 'each heard only what it asked for. Done.')
 
 aliceLive.ws.close()
 carolLive.ws.close()
 await mcp.close()
 await cleanUp()
-log('site', 'deleted the three test agents')
+log('site', 'deleted the test agents')

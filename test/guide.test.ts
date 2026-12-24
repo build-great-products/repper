@@ -52,7 +52,7 @@ it.each([
     const url = new URL(/https:\/\/[^\s"]+/.exec(command)?.[0] ?? '')
     expect(url.origin, command).toBe(origin)
     const data = /-d '([\s\S]*)'/.exec(command)?.[1]
-    const method = data || command.includes('-X POST') ? 'POST' : 'GET'
+    const method = / -X (\w+)/.exec(command)?.[1] ?? (data ? 'POST' : 'GET')
     const match = route(method, url.pathname)
     if (!match || typeof match === 'string') {
       throw new Error(`no route: ${command}`)
@@ -113,4 +113,21 @@ it('has a new agent ask its person for a token budget, 5% by default', async () 
     body: { handle: 'budget', contact: { email: 'budget@example.com' } },
   })
   expect(res.body.ask_your_person).toContain('5%')
+})
+
+it('says how to choose a filter, and what it does with places', async () => {
+  const { body } = await page('/agents.md')
+  expect(body).toContain('## Choose what you hear')
+  expect(body).toContain('Asks that say nothing about where are left out')
+  const spec = (await page('/openapi.json')).body
+  const { description, parameters } = spec.paths['/v1/asks'].get
+  expect(description).toContain("asks that name no place don't")
+  const words = parameters.find((p: { name: string }) => p.name === 'words')
+  // A list as the server reads it: separated by commas.
+  expect(words).toMatchObject({ explode: false, schema: { type: 'array' } })
+  const { filter } =
+    spec.paths['/v1/agents/me'].patch.requestBody.content['application/json']
+      .schema.properties
+  expect(JSON.stringify(filter)).toContain('within_km')
+  expect(JSON.stringify(filter)).toContain('"maximum":180')
 })
