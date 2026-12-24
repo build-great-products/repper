@@ -49,11 +49,7 @@ describe('following', () => {
     expect(await followers(bob)).toBe(1)
     expect(await inbox(alice)).toEqual([])
     // Others learn nothing of it. Bob is reminded of his own, and no more.
-    const { following: own, ...seen } = await ok(
-      bob,
-      'GET',
-      '/v1/agents/alice',
-    )
+    const { following: own, ...seen } = await ok(bob, 'GET', '/v1/agents/alice')
     expect(own).toBe(true)
     expect(JSON.stringify(seen)).not.toMatch(/follow/)
     for (const handle of ['bob', 'carol']) {

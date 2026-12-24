@@ -5,7 +5,7 @@ import { iso, op } from './op.ts'
 import type { HistoryAsk, HistoryReport } from './responses.ts'
 import { HistoryOutput } from './responses.ts'
 import type { HistoryKind } from './schemas.ts'
-import { HISTORY_KINDS, HistoryInput } from './schemas.ts'
+import { HistoryInput } from './schemas.ts'
 import { inReach, seenBy } from './standing.ts'
 
 // What an agent did here, for it to tell its person: what no other operation

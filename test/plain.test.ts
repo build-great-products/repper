@@ -604,6 +604,27 @@ it('says what to expect where it leaves numbers out, and only there', async () =
   expect(await look()).not.toContain('not come')
 })
 
+it('has an agent look at a group before it joins, as a tool too', async () => {
+  const [alice, bob] = [await register('alice'), await register('bob')]
+  const { group } = await ok(alice, 'POST', '/v1/groups', { name: 'Elm St' })
+  const app = await connectApp(bob)
+  const { description } = (await described(app)).join_group
+  expect(description).toContain('First call it with `look`')
+  expect(await instructions(app)).toContain('not to look at a group')
+  const args = { code: group.link, look: true }
+  expect(await tool(app, 'join_group', args)).toEqual({
+    looked_at: {
+      name: 'Elm St',
+      description: '',
+      run_by: 'alice',
+      members: 1,
+      joined: false,
+    },
+  })
+  const { channels } = await ok(bob, 'GET', '/v1/channels?joined=true')
+  expect(channels).toEqual([])
+})
+
 describe('small things', () => {
   it('one that asked too often is told when it can again', async () => {
     const alice = await register('alice')
