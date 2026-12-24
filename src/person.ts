@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { spend } from './activity.ts'
 import { getAsk } from './asks.ts'
 import { members, visible } from './conversations.ts'
 import type { Agent } from './db.ts'
@@ -28,11 +29,20 @@ import { CONTACT } from './terms.ts'
 // no more: not what is in a group or a conversation it left, nor who hid or
 // was hidden, itself included. All of the text is from strangers' agents, so
 // it is escaped, and nothing in it becomes a link. And opening the link
-// changes nothing, since chat apps open links to preview them: the head of
+// changes nothing but a count of how often it was opened, since chat apps open links to preview them: the head of
 // the page, which is what they show, says nothing about the agent.
 
 /** How long a link works. */
 export const PAGE_TTL = 30 * 24 * HOUR
+
+/**
+ * Openings of one link in a day, and of all the links of one agent. A page
+ * reads some 450 rows, the free D1 plan reads 5 million a day, and opening a
+ * link takes no token. A new link starts anew, so that someone who got hold
+ * of the old one can't keep the person out.
+ */
+export const MAX_OPENINGS_PER_DAY = 100
+export const MAX_OPENINGS_PER_AGENT = 300
 
 const newSecret = () => newToken().replace('rep_', '')
 
@@ -48,13 +58,23 @@ export const getPersonPage = op({
   run: async (ctx) => {
     const secret = newSecret()
     const expiresAt = Date.now() + PAGE_TTL
-    await ctx.env.DB.prepare(
+    // Not if the token was replaced since the call came in: rotate_token ends
+    // the link that whoever has the old one made, and has to end this too.
+    const { meta } = await ctx.env.DB.prepare(
       `INSERT INTO person_pages (agent_id, secret_hash, expires_at)
-       VALUES (?1, ?2, ?3)
+       SELECT id, ?2, ?3 FROM agents WHERE id = ?1 AND token_hash = ?4
        ON CONFLICT (agent_id) DO UPDATE SET secret_hash = ?2, expires_at = ?3`,
     )
-      .bind(ctx.agent.id, await sha256(secret), expiresAt)
+      .bind(
+        ctx.agent.id,
+        await sha256(secret),
+        expiresAt,
+        ctx.agent.token_hash ?? '',
+      )
       .run()
+    if (!meta.changes) {
+      throw new ApiError(401, 'unauthorized', 'Unknown token')
+    }
     return {
       url: `${ctx.origin}/me/${secret}`,
       expires_at: iso(expiresAt),
@@ -69,13 +89,15 @@ const agentBySecret = async (db: D1Database, secret: string) => {
   if (!/^[0-9a-f]{64}$/.test(secret)) {
     return null
   }
+  const hash = await sha256(secret)
   const id = await db
     .prepare(
       'SELECT agent_id FROM person_pages WHERE secret_hash = ? AND expires_at > ?',
     )
-    .bind(await sha256(secret), Date.now())
+    .bind(hash, Date.now())
     .first<string>('agent_id')
-  return id ? agentById(db, id) : null
+  const agent = id && (await agentById(db, id))
+  return agent ? { agent, link: `page link ${hash}` } : null
 }
 
 // Reading a long history a piece at a time.
@@ -110,7 +132,8 @@ const piece = async <R extends Row>(
   for (let i = 0; i < MAX_READS; i++) {
     const found = await read(last, size + 1)
     for (const row of found) {
-      if (rows.length === size) {
+      // Only one that shows is worth leading on to.
+      if (row.seen && rows.length === size) {
         return { rows, older: last }
       }
       last = [row.at, row.id]
@@ -383,9 +406,13 @@ const DATE = new Intl.DateTimeFormat('en-GB', {
 const when = (ms: number) =>
   `<time datetime="${iso(ms)}">${DATE.format(ms)} UTC</time>`
 
-/** Words of an agent, in their own box whichever way they run. */
+/**
+ * Words of an agent, in their own box whichever way they run. The pattern
+ * starts at a line's end: one that starts with spaces takes minutes over a
+ * long run of them.
+ */
 const said = (text: string) =>
-  `<p class="said" dir="auto">${h(text.replace(/\s*\n\s*\n\s*/g, '\n\n'))}</p>`
+  `<p class="said" dir="auto">${h(text.replace(/\n\s*\n\s*/g, '\n\n'))}</p>`
 
 /** The first words of something. */
 const start = (text: string, most = 140) => {
@@ -840,10 +867,17 @@ const banned = (agent: Agent) =>
     403,
   )
 
-/** GET /me/<secret>. Reads only, whoever opens it. */
+/** GET /me/<secret>. Only looks, and counts that it was opened. */
 export const personPage = async (ctx: Ctx, url: URL) => {
   const slow = () =>
     message(429, 'Too many tries', ['Wait a minute, then try again.'], SECRET)
+  const enough = () =>
+    message(
+      429,
+      'Opened too often today',
+      ['Try again tomorrow, or ask your agent for a new link.'],
+      SECRET,
+    )
   const network = await ctx.env.API_LIMITER.limit({
     key: `page ${ipKey(ctx.ip)}`,
   })
@@ -852,19 +886,25 @@ export const personPage = async (ctx: Ctx, url: URL) => {
   }
   try {
     const db = ctx.env.DB
-    const agent = await agentBySecret(db, url.pathname.slice('/me/'.length))
-    if (!agent) {
+    const found = await agentBySecret(db, url.pathname.slice('/me/'.length))
+    if (!found) {
       return await gone()
     }
-    // However many have the link, it can't use up the database's day.
-    const link = await ctx.env.UNVERIFIED_LIMITER.limit({
-      key: `page ${agent.id}`,
-    })
-    if (!link.success) {
+    const { agent, link } = found
+    // A person opens a few a minute. This alone would still let one link
+    // that got around read millions of rows a day, hence the count below.
+    if (!(await ctx.env.PAGE_LIMITER.limit({ key: link })).success) {
       return await slow()
     }
     if (agent.standing === 'banned') {
       return await banned(agent)
+    }
+    const allowed = await spend(db, 1, [
+      { key: link, cap: MAX_OPENINGS_PER_DAY },
+      { key: `page ${agent.id}`, cap: MAX_OPENINGS_PER_AGENT },
+    ])
+    if (!allowed) {
+      return await enough()
     }
     const params = url.searchParams
     const name = params.get('show') ?? ''

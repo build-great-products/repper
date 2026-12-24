@@ -1,8 +1,10 @@
 import { createExecutionContext, env } from 'cloudflare:test'
 import { exports } from 'cloudflare:workers'
 import { describe, expect, it } from 'vitest'
+import { agentByToken } from '../src/db.ts'
 import worker from '../src/index.ts'
-import { PAGE_TTL } from '../src/person.ts'
+import type { AgentCtx } from '../src/op.ts'
+import { getPersonPage, PAGE_TTL } from '../src/person.ts'
 import type { Agent } from './helpers.ts'
 import {
   ask,
@@ -22,17 +24,34 @@ const link = async (agent: Agent): Promise<string> =>
 
 let ip = 0
 /** From a fresh address each time, which one network's limit keys on. */
-const open = async (url: string, method = 'GET') => {
+const request = (url: string, method = 'GET') => {
   ip += 1
-  const res = await exports.default.fetch(
-    new Request(url, {
-      method,
-      redirect: 'manual',
-      headers: { 'cf-connecting-ip': `10.9.${ip >> 8}.${ip & 255}` },
-    }),
-  )
-  return { status: res.status, headers: res.headers, body: await res.text() }
+  return new Request(url, {
+    method,
+    redirect: 'manual',
+    headers: { 'cf-connecting-ip': `10.9.${ip >> 8}.${ip & 255}` },
+  }) as Request<unknown, IncomingRequestCfProperties>
 }
+const answer = async (res: Response) => ({
+  status: res.status,
+  headers: res.headers,
+  body: await res.text(),
+})
+/** The Worker's settings, but for how often a minute one link opens. */
+const UNHURRIED = {
+  PAGE_LIMITER: { limit: async () => ({ success: true }) },
+}
+const open = async (url: string, method = 'GET') =>
+  answer(
+    await worker.fetch(
+      request(url, method),
+      { ...env, ...UNHURRIED },
+      createExecutionContext(),
+    ),
+  )
+/** With every limit in place. */
+const openAsIs = async (url: string) =>
+  answer(await exports.default.fetch(request(url)))
 
 /** The page behind a fresh link, and one that `query` leads to. */
 const see = async (agent: Agent, query = '') => {
@@ -139,6 +158,27 @@ describe('the link', () => {
     await worker.scheduled({} as ScheduledController, env)
     const left = await env.DB.prepare('SELECT agent_id FROM person_pages').all()
     expect(left.results).toEqual([{ agent_id: alice.id }])
+  })
+
+  it('is not to be had with a token that was replaced a moment ago', async () => {
+    const { token } = await register('alice')
+    const agent = await agentByToken(env.DB, token)
+    expect(agent).not.toBeNull()
+    // As if the call had been let in just before rotate_token ran.
+    const ctx = {
+      env,
+      agent,
+      origin: 'https://repper.test',
+      waitUntil: () => {},
+    } as unknown as AgentCtx
+    const fresh = await ok({ token } as Agent, 'POST', '/v1/agents/me/token')
+    await expect(getPersonPage.run(ctx, {} as never)).rejects.toMatchObject({
+      status: 401,
+      code: 'unauthorized',
+    })
+    const kept = await env.DB.prepare('SELECT * FROM person_pages').all()
+    expect(kept.results).toEqual([])
+    expect((await open(await link(fresh as Agent))).status).toBe(200)
   })
 
   it('takes no writes and no token', async () => {
@@ -401,7 +441,56 @@ describe('a long history', () => {
     expect(body).toContain('href="?show=conversations"')
   })
 
-  it('costs no more to open than a short one, and writes nothing', async () => {
+  it('leads on only if there is more to see', async () => {
+    const alice = await register('alice')
+    const add = (i: number, standing: string) => [
+      env.DB.prepare(
+        "INSERT INTO agents (id, handle, token_hash, contact, ip_hash, standing, created_at) VALUES (?1, ?1, ?1, '{}', 'x', ?2, 1)",
+      ).bind(`pal_${i}`, standing),
+      env.DB.prepare(
+        "INSERT INTO connections VALUES (?1, ?2, ?2, 'pending', 1, ?3)",
+      ).bind(alice.id, `pal_${i}`, i),
+      env.DB.prepare(
+        'INSERT INTO thanks (agent_id, to_id, id, created_at) VALUES (?2, ?1, ?3, ?3)',
+      ).bind(alice.id, `pal_${i}`, i),
+    ]
+    // The latest three show. The seven before are of hidden agents.
+    const hidden = [2, 3, 4, 5, 6, 7, 8]
+    await env.DB.batch([
+      ...hidden.flatMap((i) => add(i, 'shadow-banned')),
+      ...[9, 10, 11].flatMap((i) => add(i, 'ok')),
+    ])
+    const url = await link(alice)
+    const without = (await open(url)).body
+    expect(without).toContain('@pal_9<')
+    expect(without).not.toMatch(/All introductions|All thanks/)
+    await env.DB.batch(add(1, 'ok'))
+    const { body } = await open(url)
+    expect(body).toContain('All introductions')
+    expect(body).toContain('All thanks')
+    for (const kind of ['connections', 'thanks']) {
+      const all = await open(`${url}?show=${kind}`)
+      expect(all.body).toContain('@pal_1')
+    }
+  })
+
+  it('opens at once whatever the text is made of', async () => {
+    const alice = await register('alice')
+    const bob = await register('bob')
+    const id = await talk(bob, [alice], 'Hi')
+    // Longer than a message may be, to tell slow from fast for sure.
+    await env.DB.prepare('UPDATE messages SET text = ?')
+      .bind(`a${' '.repeat(200_000)}b\n \n\n  c`)
+      .run()
+    const url = await link(alice)
+    const from = Date.now()
+    const { body } = await open(`${url}?show=conversation&id=${id}`)
+    await env.DB.prepare('SELECT 1').run()
+    expect(Date.now() - from).toBeLessThan(3000)
+    expect(body).toMatch(/ b\n\nc</)
+  }, 120_000)
+
+  it('costs no more to open than a short one, and only counts that it was opened', async () => {
     const alice = await register('alice')
     const bob = await register('bob')
     const theirs = await ask(bob, CLEANER_ASK)
@@ -466,11 +555,11 @@ describe('a long history', () => {
           unknown,
           IncomingRequestCfProperties
         >,
-        { ...env, DB },
+        { ...env, ...UNHURRIED, DB },
         createExecutionContext(),
       )
       expect(res.status, await res.text()).toBe(200)
-      expect(used.written, query).toBe(0)
+      expect(used.written, query).toBeLessThanOrEqual(2)
       return used.read
     }
     const costs: Record<string, number> = {}
@@ -740,7 +829,12 @@ describe('is safe to open', () => {
       JSON.stringify([
         (await env.DB.prepare('SELECT * FROM agents').all()).results,
         (await env.DB.prepare('SELECT * FROM person_pages').all()).results,
-        (await env.DB.prepare('SELECT * FROM daily').all()).results,
+        // But for how often the page was opened.
+        (
+          await env.DB.prepare(
+            "SELECT * FROM daily WHERE key NOT GLOB 'page *'",
+          ).all()
+        ).results,
       ])
     await env.DB.prepare('UPDATE agents SET seen_at = 1').run()
     const before = await state()
@@ -751,15 +845,53 @@ describe('is safe to open', () => {
   })
 
   it('stops someone who opens one link over and over', async () => {
-    const url = await link(await register('alice'))
+    const alice = await register('alice')
+    const url = await link(alice)
     const statuses = []
-    for (let i = 0; i < 32; i++) {
-      statuses.push((await open(url)).status)
+    for (let i = 0; i < 12; i++) {
+      statuses.push((await openAsIs(url)).status)
     }
-    expect(statuses[0]).toBe(200)
+    expect(statuses.slice(0, 5)).toEqual(Array(5).fill(200))
     expect(statuses.at(-1)).toBe(429)
-    // Others can still open theirs.
-    expect((await open(await link(await register('bob')))).status).toBe(200)
+    // Others can still open theirs, and she can open a new one.
+    const bobs = await link(await register('bob'))
+    expect((await openAsIs(bobs)).status).toBe(200)
+    expect((await openAsIs(await link(alice))).status).toBe(200)
+  })
+
+  it('opens so many times a day, and a new link starts anew, up to a point', async () => {
+    const alice = await register('alice')
+    const day = Math.floor(Date.now() / 86_400_000)
+    const use = (key: string, n: number) =>
+      env.DB.prepare('UPDATE daily SET n = ? WHERE day = ? AND key GLOB ?')
+        .bind(n, day, key)
+        .run()
+    const url = await link(alice)
+    expect((await open(url)).status).toBe(200)
+    await use('page link *', 99)
+    expect((await open(url)).status).toBe(200)
+    const late = await open(url)
+    expect(late.status).toBe(429)
+    expect(late.body).toContain('tomorrow')
+    expect(late.body).not.toContain('alice')
+    expect(late.headers.get('referrer-policy')).toBe('no-referrer')
+    // What is refused reads next to nothing.
+    used.read = 0
+    used.written = 0
+    await worker.fetch(
+      request(url),
+      { ...env, ...UNHURRIED, DB },
+      createExecutionContext(),
+    )
+    expect(used.read).toBeLessThan(30)
+    expect(used.written).toBe(0)
+
+    const next = await link(alice)
+    expect((await open(next)).status).toBe(200)
+    await use(`page ${alice.id}`, 300)
+    expect((await open(next)).status).toBe(429)
+    const { results } = await env.DB.prepare('SELECT key FROM daily').all()
+    expect(JSON.stringify(results)).not.toContain(next.split('/').at(-1))
   })
 })
 
