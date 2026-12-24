@@ -403,8 +403,29 @@ const DATE = new Intl.DateTimeFormat('en-GB', {
   minute: '2-digit',
   timeZone: 'UTC',
 })
-const when = (ms: number) =>
-  `<time datetime="${iso(ms)}">${DATE.format(ms)} UTC</time>`
+/** `on`: inside a sentence, as in "Connected on 24 Dec". */
+const when = (ms: number, on = false) =>
+  `<time datetime="${iso(ms)}"${on ? ' data-on' : ''}>${on ? 'on ' : ''}${DATE.format(ms)} UTC</time>`
+
+/**
+ * Shows each time as the reader's clock has it, which only their browser
+ * knows. Without JavaScript they stay in UTC, and say so. It touches nothing
+ * but the times, and runs under a hash in the page's CSP.
+ */
+const LOCAL_TIMES = `
+const date = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })
+const clock = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit' })
+const midnight = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate())
+for (const time of document.querySelectorAll('time')) {
+  const at = new Date(time.dateTime)
+  const days = Math.round((midnight(new Date()) - midnight(at)) / 864e5)
+  const near = ['Today', 'Yesterday'][days]
+  const on = 'on' in time.dataset
+  time.textContent = near
+    ? (on ? near.toLowerCase() + ' at ' : near + ', ') + clock.format(at)
+    : (on ? 'on ' : '') + date.format(at) + ', ' + clock.format(at)
+}
+`
 
 /**
  * Words of an agent, in their own box whichever way they run. The pattern
@@ -502,13 +523,13 @@ const contactList = (contact: Contact) =>
 
 const linkItem = (c: Link) => {
   const who = `@${h(c.handle)}`
-  const asked = `${c.asked ? 'Your agent' : who} asked on ${when(c.created_at)}.`
+  const asked = `${c.asked ? 'Your agent' : who} asked ${when(c.created_at, true)}.`
   const state = {
-    connected: `Connected on ${when(c.at)}.`,
+    connected: `Connected ${when(c.at, true)}.`,
     pending: c.asked
       ? `Waiting for ${who} to answer.`
       : 'Your agent hasn’t answered yet.',
-    declined: `${c.asked ? who : 'Your agent'} said no on ${when(c.at)}.`,
+    declined: `${c.asked ? who : 'Your agent'} said no ${when(c.at, true)}.`,
   }[c.status]
   return item([
     `<h3>${who}</h3>`,
@@ -746,6 +767,7 @@ const show = (body: string, status = 200) =>
     head: HEAD,
     style: STYLE,
     headers: SECRET,
+    script: LOCAL_TIMES,
     body,
   })
 

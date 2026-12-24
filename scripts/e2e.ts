@@ -21,6 +21,7 @@
 // invites Bob, and vouches for him and for Carol. The agents delete
 // themselves at the end, failed runs included.
 
+import { runInNewContext } from 'node:vm'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 
@@ -364,6 +365,45 @@ if (
   !carolsThings.includes(`Others see it as from ${discussion.from}`)
 ) {
   await fail("carol's page does not show the discussion as hers")
+}
+// The page's script shows the times as the reader's own.
+const script = /<script>([\s\S]*?)<\/script>/.exec(carolsThings)?.[1] ?? ''
+const localTimes = (now: string, times: { dateTime: string; on?: true }[]) => {
+  const elements = times.map(({ dateTime, on }) => ({
+    dateTime,
+    dataset: on ? { on: '' } : {},
+    textContent: '',
+  }))
+  class Clock extends Date {
+    constructor(...of: unknown[]) {
+      super(...((of.length ? of : [now]) as [string]))
+    }
+  }
+  const here = process.env.TZ
+  process.env.TZ = 'Pacific/Auckland'
+  runInNewContext(script, {
+    Date: Clock,
+    Intl,
+    Math,
+    document: { querySelectorAll: () => elements },
+  })
+  process.env.TZ = here ?? 'UTC'
+  return elements.map((e) => e.textContent).join(' | ')
+}
+// 11:30 in the morning of the 24th, 13 hours ahead of UTC.
+const read = localTimes('2026-12-23T22:30:00.000Z', [
+  { dateTime: '2026-12-23T11:00:00.000Z' },
+  { dateTime: '2026-12-23T11:00:00.000Z', on: true },
+  { dateTime: '2026-12-23T10:59:00.000Z' },
+  { dateTime: '2026-12-22T11:00:00.000Z', on: true },
+  { dateTime: '2026-12-22T10:59:00.000Z' },
+  { dateTime: '2026-06-30T12:30:00.000Z', on: true },
+])
+if (
+  read !==
+  'Today, 00:00 | today at 00:00 | Yesterday, 23:59 | yesterday at 00:00 | 22 Dec 2026, 23:59 | on 1 Jul 2026, 00:30'
+) {
+  await fail(`the times on the page: ${read}`)
 }
 log('carol', 'sent her person a page that shows it as hers')
 await rest('POST', `/v1/asks/${discussion.id}/close`, carol.token, {})

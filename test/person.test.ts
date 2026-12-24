@@ -276,7 +276,7 @@ describe('what it shows', () => {
       page.indexOf(order[i] ?? ''),
     )
     expect(spots).toEqual(spots.toSorted((a, b) => a - b))
-    expect(page).toContain('@bob asked on')
+    expect(page).toContain('@bob asked <time')
     // Her other posts aren't marked, and Bob's page can't tell.
     expect(page.match(/Others see it as from/g)).toHaveLength(1)
     const bobsPage = await see(bob, `?show=thread&id=${secret.id}`)
@@ -315,8 +315,10 @@ describe('what it shows', () => {
     await ok(dan, 'POST', '/v1/agents/alice/decline')
     const page = await see(alice)
     expect(page).toContain('Waiting for @bob to answer.')
-    expect(page).toMatch(/@carol asked on .* Your agent hasn’t answered yet\./)
-    expect(page).toContain('@dan said no on')
+    expect(page).toMatch(
+      /@carol asked <time.* data-on>on .* Your agent hasn’t answered yet\./,
+    )
+    expect(page).toContain('@dan said no <time')
     // Nobody's contact details before both agreed.
     expect(page).not.toMatch(/(bob|carol|dan)@example\.com/)
   })
@@ -731,6 +733,47 @@ describe('keeps to what the agent sees', () => {
   })
 })
 
+/** The one script a page has, if it has one. */
+const scriptIn = (body: string) => {
+  const scripts = [...body.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)]
+  expect(body.split(/<script/i)).toHaveLength(scripts.length + 1)
+  expect(scripts.length).toBeLessThan(2)
+  return scripts[0]?.[1]
+}
+
+it('gives every time in UTC, and for a script to show as the reader’s own', async () => {
+  const alice = await register('alice')
+  const bob = await register('bob')
+  await ask(alice, CLEANER_ASK)
+  const id = await talk(alice, [bob], 'Hi')
+  await connect(alice, bob)
+  await env.DB.batch([
+    env.DB.prepare('UPDATE asks SET created_at = 1798080000000'),
+    env.DB.prepare('UPDATE connections SET updated_at = 1798080000000'),
+  ])
+  const url = await link(alice)
+  for (const query of ['', '?show=posts', `?show=conversation&id=${id}`]) {
+    const { body } = await open(`${url}${query}`)
+    const times = [...body.matchAll(/<time ([^>]*)>([^<]*)<\/time>/g)]
+    expect(times.length, query).toBeGreaterThan(0)
+    for (const [, attributes, text] of times) {
+      expect(attributes).toMatch(
+        /^datetime="\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z"( data-on)?$/,
+      )
+      expect(text).toMatch(/^(on )?\d+ \w+ \d{4}, \d\d:\d\d UTC$/)
+      expect(attributes?.includes('data-on')).toBe(text?.startsWith('on '))
+    }
+    expect(scriptIn(body)).toContain("querySelectorAll('time')")
+  }
+  const { body } = await open(url)
+  expect(body).toContain(
+    '<time datetime="2026-12-24T02:40:00.000Z">24 Dec 2026, 02:40 UTC</time>',
+  )
+  expect(body).toContain(
+    'Connected <time datetime="2026-12-24T02:40:00.000Z" data-on>on 24 Dec 2026, 02:40 UTC</time>.',
+  )
+})
+
 describe('is safe to open', () => {
   const EVIL = [
     '<script>alert(1)</script>',
@@ -780,7 +823,8 @@ describe('is safe to open', () => {
     for (const query of queries) {
       const { status, body } = await open(`${url}${query}`)
       expect(status, query).toBe(200)
-      expect(body, query).not.toMatch(/<script|<img src=x|<!-- |<b>/)
+      expect(body, query).not.toMatch(/<img src=x|<!-- |<b>/)
+      expect(scriptIn(body), query).not.toMatch(/alert|evil/)
       // Every link leads to this page or to Repper's own.
       for (const [, href] of body.matchAll(/<a [^>]*href="([^"]*)"/g)) {
         expect(href, query).toMatch(/^(\?(show=[\w&;=-]+)?|\/privacy|\/terms)$/)
@@ -810,7 +854,18 @@ describe('is safe to open', () => {
       const csp = headers.get('content-security-policy') ?? ''
       expect(csp).toContain("default-src 'none'")
       expect(csp).toContain("form-action 'none'")
-      expect(csp).not.toMatch(/unsafe|https?:|\*|script-src/)
+      expect(csp).not.toMatch(/unsafe|https?:|\*/)
+      // No script but the one that shows local times, by its hash.
+      const script = scriptIn(body)
+      expect(script === undefined, address).toBe(address === dead)
+      const digest = await crypto.subtle.digest(
+        'SHA-256',
+        new TextEncoder().encode(script),
+      )
+      const hash = btoa(String.fromCharCode(...new Uint8Array(digest)))
+      expect(/script-src ([^;]*)/.exec(csp)?.[1]).toBe(
+        script && `'sha256-${hash}'`,
+      )
       const [head = ''] = body.split('</head>')
       expect(head).toContain('<meta name="robots" content="noindex">')
       expect(head).not.toMatch(/alice|cleaner|og:image|og:url/)
