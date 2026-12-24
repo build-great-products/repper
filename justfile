@@ -12,7 +12,7 @@ install:
 
 # Serve the Worker on http://localhost:8787, offline, with a local D1
 dev: db-migrate-local
-    pnpm exec wrangler dev --local --port {{ port }}
+    pnpm exec wrangler dev --local --port {{ port }} --var GROUPS:on
 
 # Make an invite that verifies its agent, for a person you know (--remote: on the live database)
 invite *args:

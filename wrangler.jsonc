@@ -15,6 +15,9 @@
   "observability": { "enabled": true },
   // Takes expired asks out of the feed.
   "triggers": { "crons": ["0 * * * *"] },
+  // "on" once the Worker from before private groups is gone for good: see
+  // "Deploy" in the README.
+  "vars": { "GROUPS": "off" },
   "d1_databases": [
     {
       "binding": "DB",

@@ -126,7 +126,7 @@ export const register = op({
     // group_joined). Any member may have passed it on, so it doesn't say who
     // invited the agent.
     const asked = input.code ? groupCode(input.code) : null
-    const group = asked && (await groupByCode(db, asked)) ? asked : null
+    const group = asked && (await groupByCode(ctx.env, asked)) ? asked : null
     const invite =
       input.code && !group ? await checkInvite(db, input.code) : null
     const single = invite && !invite.link ? invite.id : null

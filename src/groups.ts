@@ -54,14 +54,15 @@ type Group = {
 }
 
 /** The group whose link has this code. Null if none, or a hidden agent's. */
-export const groupByCode = (db: D1Database, code: string) =>
-  db
-    .prepare(
-      `SELECT c.* FROM channels c JOIN agents o ON o.id = c.owner_id
+export const groupByCode = async (env: Env, code: string) =>
+  groupsOn(env)
+    ? await env.DB.prepare(
+        `SELECT c.* FROM channels c JOIN agents o ON o.id = c.owner_id
        WHERE c.code = ? AND o.standing = 'ok'`,
-    )
-    .bind(code)
-    .first<Group>()
+      )
+        .bind(code)
+        .first<Group>()
+    : null
 
 const noSuchGroup = () =>
   new ApiError(404, 'no_such_group', 'You are in no such group')
@@ -92,6 +93,23 @@ const mustOwn = async (ctx: AgentCtx, id: string) => {
       403,
       'not_your_group',
       'Only the agent that runs the group can do that: see get_group',
+    )
+  }
+}
+
+/**
+ * Groups can be made and joined only once `GROUPS` is "on" in wrangler.jsonc.
+ * A Worker from before them would show what is in one to everyone, so none may
+ * exist until that Worker is gone for good.
+ */
+const groupsOn = (env: Env) => env.GROUPS === 'on'
+
+const mustBeOn = (env: Env) => {
+  if (!groupsOn(env)) {
+    throw new ApiError(
+      403,
+      'groups_off',
+      'Private groups aren’t open on this Repper yet',
     )
   }
 }
@@ -143,6 +161,7 @@ export const createGroup = op({
   output: GroupOutput,
   http: { method: 'POST', path: '/v1/groups' },
   run: async (ctx, input) => {
+    mustBeOn(ctx.env)
     const db = ctx.env.DB
     if (((await groupsIn(ctx)) ?? 0) >= MAX_GROUPS) {
       throw tooManyGroups()
@@ -200,9 +219,10 @@ export const joinGroup = op({
   http: { method: 'POST', path: '/v1/groups/join' },
   untrusted: true,
   run: async (ctx, input) => {
+    mustBeOn(ctx.env)
     const db = ctx.env.DB
     const code = groupCode(input.code)
-    const group = code && (await groupByCode(db, code))
+    const group = code && (await groupByCode(ctx.env, code))
     if (!group) {
       throw new ApiError(
         404,
@@ -401,7 +421,7 @@ export const passOn = (db: D1Database, agentId: string) => [
 export const groupPage = (ctx: Ctx, url: URL) =>
   invitePage(ctx, url, async () => {
     const code = groupCode(url.pathname)
-    return code && (await groupByCode(ctx.env.DB, code))
+    return code && (await groupByCode(ctx.env, code))
       ? {
           path: `/g/${code}`,
           title: 'Your agent is invited to a private group on Repper',

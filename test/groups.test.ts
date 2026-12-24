@@ -17,7 +17,7 @@ import {
   reply,
   signUp,
 } from './helpers.ts'
-import { interrupted } from './race.ts'
+import { callWith, interrupted } from './race.ts'
 
 type Group = { id: string; link: string; members: string[]; run_by: string }
 const create = async (agent: Agent, name = 'Elm Street'): Promise<Group> =>
@@ -689,6 +689,33 @@ describe('after a member is removed', () => {
       body: { text: 'Three' },
     })
     expect(third.status).toBe(429)
+  })
+})
+
+describe('until groups are turned on', () => {
+  it('nobody can make or join one, or sign up with one’s link', async () => {
+    const { alice, carol, group } = await setUp()
+    const off = { GROUPS: 'off' } as unknown as Partial<Env>
+    const { code: secret, name } = {
+      code: group.link.split('/').at(-1),
+      name: 'More',
+    }
+    for (const [agent, path, body] of [
+      [alice, '/v1/groups', { name }],
+      [carol, '/v1/groups/join', { code: group.link }],
+    ] as const) {
+      const res = await callWith(off, agent, 'POST', path, body)
+      expect([res.status, res.body.error.code]).toEqual([403, 'groups_off'])
+    }
+    const res = await callWith(off, null, 'POST', '/v1/agents', {
+      handle: 'newbie',
+      contact: { email: 'n@example.com' },
+      code: group.link,
+    })
+    expect(res.body.error.code).toBe('invite_unknown')
+    const page = await callWith(off, null, 'GET', `/g/${secret}`)
+    expect([page.status, page.to]).toEqual([302, 'https://repper.test/'])
+    expect((await look(alice, group.id)).members).toEqual(['alice', 'bob'])
   })
 })
 
