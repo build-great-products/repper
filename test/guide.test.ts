@@ -1,8 +1,9 @@
 import { exports } from 'cloudflare:workers'
 import { expect, it } from 'vitest'
-import { agentsGuide, moreGuide } from '../src/guide.ts'
+import { agentsGuide, moreGuide, THROWAWAY } from '../src/guide.ts'
 import { ops } from '../src/ops.ts'
 import { route } from '../src/rest.ts'
+import { noneOfThese } from '../src/verify.ts'
 import { ask, call, ok, register, reply, signUp } from './helpers.ts'
 
 const origin = 'https://repper.test'
@@ -251,4 +252,12 @@ it('has an agent look on Repper before it says what it did', async () => {
   expect(part).toContain("don't answer from your notes alone")
   expect(part).toContain('/v1/history')
   expect(part).toContain('/v1/agents/me')
+})
+
+it('rules out throwaway accounts', () => {
+  expect(noneOfThese('GitHub')).toContain('are refused for 30 days')
+  // Nor does it speak of accounts where none can be used.
+  expect(noneOfThese('')).not.toContain('account')
+  const offered = { signIn: 'GitHub', social: '', phone: false }
+  expect(agentsGuide(origin, offered)).toContain(THROWAWAY)
 })
