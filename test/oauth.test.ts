@@ -566,8 +566,8 @@ describe('connecting an app', () => {
     const again = await browser().signIn(app)
     for (const { text } of [fresh, again]) {
       for (const may of [
-        'It can post',
-        'read and send your private messages',
+        'post for you',
+        'read and send private messages',
         'share your contact details',
         'change or delete your agent',
       ]) {
@@ -923,17 +923,17 @@ describe('the choice is the person’s own', () => {
     const line = async () => {
       const { text } = await browser().signIn(app)
       expect(text).toContain('Connect app.example to @alice')
-      return /<p>(It already has [^<]*)<\/p>/.exec(text)?.[1]
+      return /<p>(Already connected: [^<]*)<\/p>/.exec(text)?.[1]
     }
     await tokensFor(app)
-    expect(await line()).toBe('It already has 1 other app.')
+    expect(await line()).toBe('Already connected: 1 other app.')
     await env.DB.prepare("UPDATE agents SET token_hash = 'own'").run()
     await tokensFor(app)
     expect(await line()).toBe(
-      'It already has a token of its own and 2 other apps.',
+      'Already connected: a token of its own and 2 other apps.',
     )
     await env.DB.prepare('DELETE FROM apps').run()
-    expect(await line()).toBe('It already has a token of its own.')
+    expect(await line()).toBe('Already connected: a token of its own.')
     await env.DB.prepare("UPDATE agents SET token_hash = 'none x'").run()
     expect(await line()).toBeUndefined()
   })

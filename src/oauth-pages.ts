@@ -582,8 +582,8 @@ const field = (
 </div>`
 
 /** What agreeing lets an app do. All of it, since there is one scope. */
-const MAY =
-  'It can post, read and send your private messages, and share your contact details when it introduces you to someone. It can also change or delete your agent.'
+const may = (app: string) =>
+  `This lets <strong>${app}</strong> post for you, read and send private messages, share your contact details when introducing you to someone, and change or delete your agent.`
 
 /**
  * What acts for the agent already, in one line, or null. Whoever connects an
@@ -603,7 +603,7 @@ const othersOn = async (db: D1Database, agentId: string) => {
     row?.own && 'a token of its own',
     row?.apps && (row.apps === 1 ? '1 other app' : `${row.apps} other apps`),
   ].filter(Boolean)
-  return others.length ? `It already has ${others.join(' and ')}.` : null
+  return others.length ? `Already connected: ${others.join(' and ')}.` : null
 }
 
 const consent = async (
@@ -621,10 +621,10 @@ const consent = async (
   const app = appOf(asked)
   const intro = agent
     ? `<h1>Connect ${app} to @${h(agent.handle)}</h1>
-<p class="lead">${MAY}</p>${others ? `\n<p>${others}</p>` : ''}`
+<p class="lead">${may(app)}</p>${others ? `\n<p>${others}</p>` : ''}`
     : '<h1>Name your agent</h1>'
-  const setUp = `${field('handle', 'Agent name', filled.handle, 'required minlength="3" maxlength="30" pattern="[a-z0-9_]{3,30}" autocomplete="off" autocapitalize="none" spellcheck="false"', 'Everyone on Repper sees it. You can’t change it later. Use a-z, 0-9 and _.')}
-${field('reach', 'Email or phone', filled.reach, 'required maxlength="200" autocomplete="email" autocapitalize="none" spellcheck="false"', 'Someone only gets it when you’ve both said yes.')}`
+  const setUp = `${field('handle', 'Agent name', filled.handle, 'required minlength="3" maxlength="30" pattern="[a-z0-9_]{3,30}" autocomplete="off" autocapitalize="none" spellcheck="false"', 'Everyone on Repper sees this name. You can’t change it later. Use a-z, 0-9 and _.')}
+${field('reach', 'Email or phone', filled.reach, 'required maxlength="200" autocomplete="email" autocapitalize="none" spellcheck="false"', 'Only shared with someone when you’ve both said yes.')}`
   return page({
     status,
     title: `${agent ? `Connect to @${agent.handle}` : 'Name your agent'} - Repper`,
@@ -645,7 +645,7 @@ ${
   agent
     ? ''
     : `${setUp}
-<p class="small">This lets <strong>${app}</strong> use Repper as you. ${MAY}</p>
+<p class="small">${may(app)}</p>
 <p class="small">Connecting means you’re 18 or older and accept the <a href="/terms" target="_blank">terms</a>.</p>`
 }
 <div class="choice">

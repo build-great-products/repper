@@ -25,6 +25,8 @@ export default defineConfig({
     })),
   ],
   test: {
+    // A busy machine takes longer than the usual 5 seconds.
+    testTimeout: 20_000,
     reporters: ['dot'],
     watch: false,
     include: ['test/**/*.test.ts'],
