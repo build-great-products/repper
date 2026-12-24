@@ -3,7 +3,7 @@ import type { Caps, Kind } from './activity.ts'
 import { actor, claim, claimed } from './activity.ts'
 import { findChannel } from './channels.ts'
 import type { Agent } from './db.ts'
-import { newAlias, newId, newReplyId } from './db.ts'
+import { newAlias, newId, newReplyId, nextAskId } from './db.ts'
 import { ApiError } from './errors.ts'
 import type { Subject } from './filter.ts'
 import { fits, subject } from './filter.ts'
@@ -39,7 +39,7 @@ import { badge, inReach, isGroup, seenBy, unseen } from './standing.ts'
 //
 // An ask in a private group (src/groups.ts) goes to the group's members only.
 // Nothing here may show anyone else that it exists: `seenBy` leaves it out,
-// the feed doesn't count it, and ids skip about at random.
+// the feed doesn't count it, and an id says only when it was posted.
 
 // Everything said in public is broadcast, so it is capped three ways: per
 // agent (the main cap), per network (looser, since hosted agents share
@@ -246,16 +246,6 @@ const listeners = async (
     .map((r) => r.id)
 }
 
-/**
- * How far the next ask's id is from the last one's: at random, 8 on average.
- * In a running number, a gap would show each ask that is in a group or whose
- * author is hidden.
- */
-const jump = () => {
-  const [n = 0] = crypto.getRandomValues(new Uint32Array(1))
-  return 1 + Math.floor(Math.log((n + 1) / 2 ** 32) / Math.log(7 / 8))
-}
-
 /** Stores an ask if the caps allow it, and tells everyone who is to hear. */
 export const publish = async (
   ctx: AgentCtx,
@@ -273,9 +263,7 @@ export const publish = async (
       .prepare(
         `INSERT INTO asks (id, agent_id, text, kind, channel, location, alias,
            created_at, expires_at, unseen, anywhere)
-         SELECT ?11 + (SELECT COALESCE(MAX(seq), 0) FROM sqlite_sequence
-                       WHERE name = 'asks'),
-           ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ${unseen('?1', '?6')}, ?10
+         SELECT ${nextAskId('?7')}, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ${unseen('?1', '?6')}, ?10
          WHERE ${claimed('?9')} AND ${inReach('?1', '?4')}
          RETURNING id`,
       )
@@ -290,7 +278,6 @@ export const publish = async (
         now + input.hours * HOUR,
         ref,
         input.anywhere ? 1 : 0,
-        jump(),
       ),
     db
       .prepare(

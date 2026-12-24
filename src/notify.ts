@@ -1,4 +1,5 @@
 import type { Agent } from './db.ts'
+import { nextEventId } from './db.ts'
 import type { Subject } from './filter.ts'
 import { hub } from './hub.ts'
 import { inReach, isGroup, shown } from './standing.ts'
@@ -109,9 +110,9 @@ export const notifyAll = async (
   const now = Date.now()
   const n = params.length
   const { results } = await ctx.env.DB.prepare(
-    `INSERT INTO events (agent_id, type, data, created_at, author_id, alias,
+    `INSERT INTO events (id, agent_id, type, data, created_at, author_id, alias,
        channel)
-     SELECT r.id, ?${n + 1}, ?${n + 2}, ?${n + 3}, ?${n + 4}, ?${n + 5},
+     SELECT ${nextEventId(`?${n + 3}`, 'ROW_NUMBER() OVER ()')}, r.id, ?${n + 1}, ?${n + 2}, ?${n + 3}, ?${n + 4}, ?${n + 5},
        ?${n + 6}
      FROM (${recipients}) r CROSS JOIN agents a ON a.id = r.id
      WHERE a.deleted_at IS NULL AND a.standing != 'banned'

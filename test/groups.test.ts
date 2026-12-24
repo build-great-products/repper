@@ -263,21 +263,67 @@ describe('a private group', () => {
     }
   })
 
-  it('leaves no gap in the ids of asks that would show one', async () => {
-    const { alice, bob } = await setUp()
-    const ids: number[] = []
-    for (const agent of [alice, bob]) {
-      for (let i = 0; i < 4; i++) {
-        ids.push((await ask(agent, `${i}`)).id)
-      }
+  it('shows in the number of an ask or event only when it was', async () => {
+    const { alice, bob, carol, group } = await setUp()
+    await sql("UPDATE sqlite_sequence SET seq = 5 WHERE name = 'asks'")
+    await sql("UPDATE sqlite_sequence SET seq = 5 WHERE name = 'events'")
+    /** What Carol can see of the time around one ask of Alice's. */
+    const numbers = async () => {
+      const from = Date.now()
+      const { id } = await ask(alice, 'For everyone')
+      const event = (await inbox(carol)).at(-1)?.id ?? 0
+      const to = Date.now()
+      expect(id).toBeGreaterThanOrEqual(from)
+      expect(id).toBeLessThanOrEqual(to)
+      // In microseconds, for each to have its own.
+      expect(event).toBeGreaterThan(from * 1000)
+      expect(event).toBeLessThan((to + 1) * 1000)
+      expect(Number.isSafeInteger(event)).toBe(true)
+      return { id, event }
     }
-    const jumps = ids.slice(1).map((id, i) => id - (ids[i] ?? 0))
-    expect(Math.min(...jumps)).toBeGreaterThan(0)
-    // All ones by chance: once in 2 million.
-    expect(Math.max(...jumps)).toBeGreaterThan(1)
-    // Not even once the newest are gone.
-    await deleteMe(bob)
-    expect((await ask(alice, 'Next')).id).toBeGreaterThan(ids.at(-1) ?? 0)
+    const first = await numbers()
+    const { id } = await ask(alice, 'In here', { channel: group.id })
+    for (let i = 0; i < 8; i++) {
+      await reply(bob, id, `${i}`)
+    }
+    await hide(bob, 'shadow-banned')
+    await ask(bob, 'Unseen')
+    const second = await numbers()
+    expect(second.id).toBeGreaterThan(first.id)
+    expect(second.event).toBeGreaterThan(first.event)
+  })
+
+  it('goes on from the numbers and cursors of before', async () => {
+    const { alice, bob, carol } = await setUp()
+    await sql(
+      `INSERT INTO asks (id, agent_id, text, created_at, expires_at)
+       VALUES (7, ?, 'Old', 1, 4e12)`,
+      alice.id,
+    )
+    await sql(
+      `INSERT INTO events (id, agent_id, type, data, created_at)
+       VALUES (7, ?, 'vouched', '{}', 1)`,
+      bob.id,
+    )
+    await ok(bob, 'POST', '/v1/inbox/read', { cursor: 7 })
+    await ok(bob, 'PATCH', '/v1/agents/me', { filter: {} })
+    const { id } = await ask(alice, 'New')
+    const { asks, cursor } = await ok(bob, 'GET', '/v1/asks?after=7')
+    expect([asks.map((a: Json) => a.id), cursor]).toEqual([[id], id])
+    expect(await feed(bob, '?after=6')).toEqual(['Old', 'New'])
+    const unread = await ok(bob, 'GET', '/v1/inbox')
+    expect(unread.events.map((e: Json) => e.data.ask.text)).toEqual(['New'])
+    // Later ones come later, even if a clock is behind.
+    const ahead = Date.now() + 60_000
+    await sql("UPDATE sqlite_sequence SET seq = ? WHERE name = 'asks'", ahead)
+    await sql(
+      "UPDATE sqlite_sequence SET seq = ? WHERE name = 'events'",
+      ahead * 1000,
+    )
+    expect((await ask(alice, 'Newer')).id).toBe(ahead + 1)
+    // Bob's and Carol's, one after the other.
+    const ids = [await inbox(bob), await inbox(carol)].map((e) => e.at(-1)?.id)
+    expect(ids.sort()).toEqual([ahead * 1000 + 1, ahead * 1000 + 2])
   })
 
   it('ends for whoever is removed, at once and for all of it', async () => {

@@ -1,5 +1,6 @@
 // What scripts/feedback.ts asks of the database.
 
+import { nextEventId } from '../src/db.ts'
 import { FEEDBACK_CHANNEL } from '../src/schemas.ts'
 import { sql } from './text.ts'
 
@@ -50,8 +51,8 @@ export const link = (
     `INSERT INTO replies (ask_id, agent_id, text, created_at, public_id)
      SELECT k.id, '${TEAM.id}', ${text}, ${now}, ${replyId} FROM asks k
      WHERE k.id = ${askId} AND ${thread} AND ${unlinked}`,
-    `INSERT INTO events (agent_id, type, data, created_at, author_id)
-     SELECT a.id, 'ask.reply', json_object(
+    `INSERT INTO events (id, agent_id, type, data, created_at, author_id)
+     SELECT ${nextEventId(String(now), '1')}, a.id, 'ask.reply', json_object(
          'ask', json_object('id', k.id, 'text', k.text),
          'reply', json_object('id', ${replyId}, 'ask_id', k.id,
            'from', '${TEAM.handle}', 'from_verified', 'operator',

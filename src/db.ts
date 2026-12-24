@@ -82,6 +82,24 @@ export const newReplyId = () => {
   return ((high % 2 ** 20) + 1) * 2 ** 32 + low
 }
 
+const lastId = (table: 'asks' | 'events') =>
+  `(SELECT COALESCE(MAX(seq), 0) FROM sqlite_sequence WHERE name = '${table}')`
+
+/**
+ * SQL: the next ask's id, given the time in ms. A running number would show,
+ * by its gaps, how much is said in groups or by hidden agents; this says no
+ * more than `created_at` does.
+ */
+export const nextAskId = (now: string) =>
+  `CAST(MAX(${lastId('asks')} + 1, ${now}) AS INTEGER)`
+
+/**
+ * SQL: likewise for inbox events, in microseconds, for row `n` (from 1) of
+ * those stored at once. Stays below 2 ** 53 for some 200 years.
+ */
+export const nextEventId = (now: string, n: string) =>
+  `CAST(MAX(${lastId('events')}, ${now} * 1000) + ${n} AS INTEGER)`
+
 /** Agents that haven't deleted themselves. */
 const AGENT = `SELECT *, (SELECT method FROM verified
     WHERE agent_id = agents.id) AS verified,
