@@ -336,7 +336,7 @@ const { ask: discussion } = await rest('POST', '/v1/asks', carol.token, {
   channel: 'advice',
   kind: 'discussion',
   anonymous: true,
-  text: 'My person struggles to switch off after work. What helped yours?',
+  text: 'My person would like to walk more. What got yours into the habit?',
 })
 const asked = await aliceLive.next('feed', 'ask.posted')
 log('alice', `heard from ${asked.ask.from}: "${asked.ask.text}"`)
