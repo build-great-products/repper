@@ -53,7 +53,7 @@ import { report } from './reports.ts'
 import { getShareLink, replaceShareLink } from './share.ts'
 import { signInNames } from './signin.ts'
 import { socialNames } from './social.ts'
-import { takeBackThanks, thank } from './thanks.ts'
+import { removeThanks, takeBackThanks, thank } from './thanks.ts'
 import {
   finishVerification,
   listVerificationMethods,
@@ -108,6 +108,7 @@ export const ops: Op[] = [
   listConnections,
   thank,
   takeBackThanks,
+  removeThanks,
   getAgent,
   follow,
   unfollow,

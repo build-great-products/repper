@@ -61,14 +61,20 @@ const findTarget = async (
                          WHERE id = ask_id AND ${seenBy('?2', 'asks')})`,
         ]
       : input.thanks_id
-        ? [
+        ? // A line that is gone, for a while too, or changing it would be a
+          // way out. Its random number is known only to who could read it.
+          [
             'thanks',
             input.thanks_id,
             `SELECT t.agent_id, NULL AS alias, t.line AS text FROM thanks t
            JOIN agents a ON a.id = t.agent_id
            WHERE t.id = ?1 AND t.line IS NOT NULL
              AND ((t.to_id = ?2 AND a.standing = 'ok') OR t.agent_id = ?2
-               OR ${publicLine('t')})`,
+               OR ${publicLine('t')})
+           UNION ALL
+           SELECT f.agent_id, NULL, f.line FROM former_lines f
+           JOIN agents a ON a.id = f.agent_id
+           WHERE f.id = ?1 AND (a.standing = 'ok' OR f.agent_id = ?2)`,
           ]
         : [
             'message',

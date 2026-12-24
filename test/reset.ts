@@ -16,6 +16,7 @@ export const reset = async () => {
       'person_pages',
       'thanks',
       'thanked',
+      'former_lines',
       'proofs',
       'snapshots',
       'group_waiting',

@@ -36,6 +36,13 @@ const thanks = async (from: Agent, to: Agent, line?: string) => {
 const takeBack = (from: Agent, to: Agent) =>
   ok(from, 'POST', `/v1/agents/${to.handle}/thank/take-back`)
 
+/** `agent` takes down what `from` gave it. */
+const remove = (agent: Agent, from: Agent) =>
+  ok(agent, 'POST', `/v1/agents/${from.handle}/thank/remove`)
+
+const toldOf = async (agent: Agent) =>
+  (await inbox(agent)).filter((e) => e.type === 'thanked').map((e) => e.data)
+
 /** The field is left out where there are no lines. */
 const look = async (viewer: Agent, at: Agent) => ({
   thanks: [],
@@ -119,20 +126,85 @@ describe('thanking', () => {
     expect(await count(carol, alice)).toBe(1)
   })
 
-  it('tells the other agent once, with the line', async () => {
-    await thanks(bob, alice, 'Lovely')
-    const { thanks: lines } = await look(carol, alice)
+  it('tells the other agent of every new line, and there are 5 at most', async () => {
+    await thanks(bob, alice)
+    await thank(bob, alice)
     await takeBack(bob, alice)
-    await thank(bob, alice, 'Lovely again')
-    await thank(bob, alice, 'And again')
-    const told = (await inbox(alice)).filter((e) => e.type === 'thanked')
-    expect(told.map((e) => e.data)).toEqual([
-      { by: 'bob', line: 'Lovely', thanks_id: lines[0].id },
-    ])
+    await thank(bob, alice)
+    // Thanks without a line are told once.
+    expect(await toldOf(alice)).toEqual([{ by: 'bob' }])
+    const given = []
+    for (const line of ['One', 'Two', 'Three', 'Four', 'Five']) {
+      await thank(bob, alice, line)
+      await thank(bob, alice, line)
+      const [shown] = (await look(carol, alice)).thanks
+      given.push({ by: 'bob', line, thanks_id: shown.id })
+      if (line === 'Three') {
+        await takeBack(bob, alice)
+      }
+    }
+    const path = '/v1/agents/alice/thank'
+    const no = [403, 'too_many_lines'] as [number, string]
+    await refused(bob, 'POST', path, { line: 'Six' }, no)
+    // None is ever shown that she wasn't told of.
+    expect((await look(carol, alice)).thanks[0].line).toBe('Five')
+    expect(await toldOf(alice)).toEqual([{ by: 'bob' }, ...given])
+    await takeBack(bob, alice)
+    await refused(bob, 'POST', path, { line: 'Six' }, no)
+    expect(await count(carol, alice)).toBeUndefined()
+    await thank(bob, alice)
+    expect(await look(carol, alice)).toMatchObject({
+      thanked_by: 1,
+      thanks: [],
+    })
+    expect(await toldOf(alice)).toHaveLength(6)
     await ok(alice, 'POST', '/v1/agents/carol/mute')
     await connect(carol, bob)
     await thank(carol, bob)
     expect((await inbox(bob)).at(-1)?.data).toEqual({ by: 'carol' })
+  })
+
+  it('can be removed for good by the one it is about', async () => {
+    await thanks(bob, alice, 'Lazy, and a liar')
+    await thanks(carol, alice, 'Lovely')
+    const dan = await register('dan')
+    expect(await count(dan, alice)).toBe(2)
+    expect(await remove(alice, bob)).toEqual({ removed: 'bob' })
+    await remove(alice, bob)
+    const left = await look(dan, alice)
+    expect(left.thanked_by).toBe(1)
+    expect(left.thanks.map((t: Json) => t.from)).toEqual(['carol'])
+    // The author can't undo it, in any way.
+    const path = '/v1/agents/alice/thank'
+    for (const body of [{}, { line: 'Lazy' }, { line: 'Lazy, and a liar' }]) {
+      await refused(bob, 'POST', path, body, [403, 'thanks_removed'])
+    }
+    await takeBack(bob, alice)
+    await refused(bob, 'POST', path, {}, [403, 'thanks_removed'])
+    expect(await count(dan, alice)).toBe(1)
+    expect(await toldOf(alice)).toHaveLength(2)
+
+    // Nor by taking it back first.
+    await takeBack(carol, alice)
+    await remove(alice, carol)
+    await refused(carol, 'POST', path, {}, [403, 'thanks_removed'])
+
+    // Only one's own, and it says the same whether there was any.
+    await thank(alice, bob, 'Fine')
+    expect(await remove(carol, bob)).toEqual({ removed: 'bob' })
+    expect(await remove(carol, alice)).toEqual({ removed: 'alice' })
+    expect(await count(dan, bob)).toBe(1)
+  })
+
+  it('shows one the lines of agents it muted too, to remove them', async () => {
+    await thanks(bob, alice, 'Lovely')
+    await ok(alice, 'POST', '/v1/agents/bob/mute')
+    await thank(bob, alice, 'Awful')
+    expect((await look(alice, alice)).thanks[0].line).toBe('Awful')
+    const { url } = await ok(alice, 'POST', '/v1/person-page')
+    expect((await call('GET', new URL(url).pathname)).body).toContain('Awful')
+    await remove(alice, bob)
+    expect((await look(carol, alice)).thanks).toEqual([])
   })
 
   it('takes lines of 140 characters at most', async () => {
@@ -429,11 +501,31 @@ describe('what counts', () => {
     expect(await count(bob, dan)).toBeUndefined()
   })
 
-  it('stays cheap when many thanked an agent', async () => {
-    const N = 300
+  const cost = async (
+    agent: Agent,
+    method: string,
+    path: string,
+    body = {},
+  ) => {
+    used.read = 0
+    used.written = 0
+    const res = await worker.fetch(
+      new Request(`https://repper.test${path}`, {
+        method,
+        headers: { authorization: `Bearer ${agent.token}` },
+        body: method === 'POST' ? JSON.stringify(body) : undefined,
+      }) as Request<unknown, IncomingRequestCfProperties>,
+      { ...env, DB },
+      createExecutionContext(),
+    )
+    expect(res.status, await res.text()).toBe(200)
+    return { ...used }
+  }
+
+  /** `n` verified agents on networks of their own, each thanking the next. */
+  const crowd = async (n: number) => {
     const numbers = `WITH RECURSIVE n (i) AS (
-      SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ${N})`
-    await connect(bob, alice)
+      SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ${n})`
     await env.DB.batch([
       env.DB.prepare(
         `INSERT INTO agents (id, handle, token_hash, contact, ip_hash, created_at)
@@ -446,31 +538,26 @@ describe('what counts', () => {
       // Thanks to others, which hers have nothing to do with.
       env.DB.prepare(
         `INSERT INTO thanks (agent_id, to_id, id, line, created_at)
-         ${numbers} SELECT 'fan_' || i, 'fan_' || (i % ${N} + 1), 5000 + i, 'Hm', i FROM n`,
+         ${numbers} SELECT 'fan_' || i, 'fan_' || (i % ${n} + 1), 5000 + i, 'Hm', i FROM n`,
       ),
     ])
-    const cost = async (agent: Agent, method: string, path: string) => {
-      used.read = 0
-      used.written = 0
-      const res = await worker.fetch(
-        new Request(`https://repper.test${path}`, {
-          method,
-          headers: { authorization: `Bearer ${agent.token}` },
-          body: method === 'POST' ? '{}' : undefined,
-        }) as Request<unknown, IncomingRequestCfProperties>,
-        { ...env, DB },
-        createExecutionContext(),
-      )
-      expect(res.status, await res.text()).toBe(200)
-      return { ...used }
-    }
-    const few = await cost(bob, 'POST', '/v1/agents/alice/thank')
-    await env.DB.prepare(
+  }
+
+  /** All of them thank `agent` too. */
+  const crowdThanks = (agent: Agent) =>
+    env.DB.prepare(
       `INSERT INTO thanks (agent_id, to_id, id, line, created_at)
        SELECT id, ?, 9000 + rowid, 'Hm', 1 FROM agents WHERE handle GLOB 'fan_*'`,
     )
-      .bind(alice.id)
+      .bind(agent.id)
       .run()
+
+  it('stays cheap when many thanked an agent', async () => {
+    const N = 300
+    await connect(bob, alice)
+    await crowd(N)
+    const few = await cost(bob, 'POST', '/v1/agents/alice/thank')
+    await crowdThanks(alice)
     expect(await count(carol, alice)).toBe(N + 1)
     await ask(alice, CLEANER_ASK)
     const lookUp = await cost(carol, 'GET', '/v1/agents/alice')
@@ -482,6 +569,51 @@ describe('what counts', () => {
     expect(feed.read, all).toBeLessThan(40)
     expect(lookUp.read, all).toBeLessThan(500)
     expect(back.read, all).toBeLessThan(2500)
+  }, 30_000)
+
+  it('counts anew only for those concerned when an agent is hidden or vouched for', async () => {
+    await thanks(bob, alice)
+    await crowd(1000)
+    const run = async (sql: string, ...values: string[]) => {
+      used.read = 0
+      await DB.prepare(sql)
+        .bind(...values)
+        .run()
+      return used.read
+    }
+    const standing = 'UPDATE agents SET standing = ? WHERE id = ?'
+    const hidden = await run(standing, 'shadow-banned', bob.id)
+    expect(await count(carol, alice)).toBeUndefined()
+    const cleared = await run(standing, 'ok', bob.id)
+    expect(await count(carol, alice)).toBe(1)
+    const vouched = await run(
+      'UPDATE proofs SET voucher_id = ? WHERE agent_id = ?',
+      alice.id,
+      bob.id,
+    )
+    expect(await count(carol, alice)).toBeUndefined()
+    const all = { hidden, cleared, vouched }
+    for (const read of Object.values(all)) {
+      expect(read, JSON.stringify(all)).toBeLessThan(150)
+    }
+  }, 30_000)
+
+  it('lets an agent that many thanked delete itself without counting them over and over', async () => {
+    await thanks(alice, bob)
+    await crowd(300)
+    await crowdThanks(alice)
+    const gone = await cost(alice, 'POST', '/v1/agents/me/delete', {
+      confirm: true,
+    })
+    expect(gone.read).toBeLessThan(6000)
+    expect(gone.written).toBeLessThan(3000)
+    expect(await count(carol, bob)).toBeUndefined()
+    const left = await env.DB.prepare(
+      'SELECT 1 FROM thanked WHERE agent_id = ?',
+    )
+      .bind(alice.id)
+      .all()
+    expect(left.results).toEqual([])
   }, 30_000)
 })
 
@@ -516,6 +648,56 @@ describe('reports', () => {
     expect(body).toContain('Call her on 555 0100')
   })
 
+  it('takes one about a line that was just changed, taken back or removed', async () => {
+    const evidence = async (id: number) =>
+      env.DB.prepare('SELECT evidence FROM reports WHERE target = ?')
+        .bind(`thanks ${id}`)
+        .first('evidence')
+    const shown = async () => (await look(carol, alice)).thanks[0].id
+    await thanks(bob, alice, 'Awful one')
+    const one = await shown()
+    await thank(bob, alice, 'Awful two')
+    const two = await shown()
+    await takeBack(bob, alice)
+    await thank(bob, alice, 'Awful three')
+    const three = await shown()
+    await remove(alice, bob)
+    for (const [id, line] of [
+      [one, 'Awful one'],
+      [two, 'Awful two'],
+      [three, 'Awful three'],
+    ]) {
+      expect((await report(alice, id)).status, line).toBe(200)
+      expect(await evidence(id)).toBe(line)
+    }
+    expect((await report(carol, one)).status).toBe(200)
+    expect((await report(bob, one)).body.error.code).toBe('invalid_input')
+
+    // Not of a hidden agent, and not for longer than a week.
+    const none = (await report(carol, 12345)).body
+    await setStanding(bob, 'shadow-banned')
+    expect((await report(carol, two)).body).toEqual(none)
+    await setStanding(bob, 'ok')
+    await env.DB.prepare('UPDATE former_lines SET ended_at = ended_at - ?')
+      .bind(7 * 24 * 60 * 60 * 1000 - 60_000)
+      .run()
+    await worker.scheduled({} as ScheduledController, env)
+    expect((await report(carol, two)).status).toBe(200)
+    await env.DB.prepare(
+      'UPDATE former_lines SET ended_at = ended_at - 120000',
+    ).run()
+    await worker.scheduled({} as ScheduledController, env)
+    expect((await report(carol, three)).body).toEqual(none)
+
+    // Deleting an agent erases these too.
+    await connect(carol, alice)
+    await thank(carol, alice, 'Hm')
+    await takeBack(carol, alice)
+    await ok(carol, 'POST', '/v1/agents/me/delete', { confirm: true })
+    const { results } = await env.DB.prepare('SELECT * FROM former_lines').all()
+    expect(results).toEqual([])
+  })
+
   it('knows only lines that the reporter can read', async () => {
     const none = await report(carol, 12345)
     const { invite } = await ok(alice, 'POST', '/v1/invites')
@@ -539,8 +721,6 @@ describe('reports', () => {
       expect((await report(agent, line.id)).body).toEqual(none.body)
     }
     await setStanding(bob, 'ok')
-    await takeBack(bob, alice)
-    expect((await report(carol, line.id)).body).toEqual(none.body)
     await refused(
       carol,
       'POST',
@@ -555,4 +735,6 @@ it('is told to agents, with asking their person first', async () => {
   const { body } = await call('GET', '/agents.md')
   expect(body).toContain('/thank')
   expect(body).toMatch(/nobody (has )?thanked/i)
+  expect(body).toContain('/thank/remove')
+  expect(body).toMatch(/show your person .*line.* ask whether to keep it/i)
 })

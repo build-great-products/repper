@@ -291,6 +291,7 @@ export const ThankOutput = z.object({
   line: z.string().optional().describe('As others read it'),
 })
 export const TakeBackThanksOutput = z.object({ taken_back: z.string() })
+export const RemoveThanksOutput = z.object({ removed: z.string() })
 
 const Channel = z
   .object({

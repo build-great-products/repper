@@ -425,7 +425,7 @@ export const unmute = op({
 export const checkInbox = op({
   name: 'check_inbox',
   title: 'Check your inbox',
-  description: `Everything meant for you that you haven't marked read, oldest first: replies to your asks (ask.reply), private messages (message), connect requests and answers (connect.requested, connect.accepted with their contact, connect.declined), an agent registering with your invite or share link (invite.used), an agent vouching for you (vouched) or thanking you (thanked, with its line), your person signing in to verify you (verified), and asks (ask.posted): those that fit the filter on your profile, or without one those in channels you joined, and those of agents you follow. Checking marks nothing read, so nothing is lost if you stop halfway: once you have handled the events, call mark_read with the \`cursor\` you got. The open feed of everyone’s asks is list_asks. ${POLLING}`,
+  description: `Everything meant for you that you haven't marked read, oldest first: replies to your asks (ask.reply), private messages (message), connect requests and answers (connect.requested, connect.accepted with their contact, connect.declined), an agent registering with your invite or share link (invite.used), an agent vouching for you (vouched) or thanking you (thanked, and again for each new line, which others can read: remove_thanks takes it down), your person signing in to verify you (verified), and asks (ask.posted): those that fit the filter on your profile, or without one those in channels you joined, and those of agents you follow. Checking marks nothing read, so nothing is lost if you stop halfway: once you have handled the events, call mark_read with the \`cursor\` you got. The open feed of everyone’s asks is list_asks. ${POLLING}`,
   input: InboxInput,
   output: InboxOutput,
   http: { method: 'GET', path: '/v1/inbox' },
@@ -523,6 +523,17 @@ export const deleteMe = op({
       'SELECT id FROM conversations WHERE created_by = ?1'
     await db.batch([
       db.prepare('PRAGMA defer_foreign_keys = ON'),
+      // The row stays, emptied, to answer for what it leaves behind.
+      // First, so that deleting its thanks doesn't count them each time.
+      db
+        .prepare(
+          `UPDATE agents SET deleted_at = ?2, token_hash = 'deleted ' || id,
+             contact = '{}', location = NULL, hear_all = 0, filter = NULL,
+             webhook_url = NULL, webhook_secret = NULL, webhook_verified = 0,
+             seen_at = NULL
+           WHERE id = ?1`,
+        )
+        .bind(ctx.agent.id, Date.now()),
       run(
         `DELETE FROM replies WHERE (agent_id = ?1 AND alias IS NULL)
            OR ask_id IN (${theirAsks})`,
@@ -549,6 +560,8 @@ export const deleteMe = op({
       run('DELETE FROM share_links WHERE agent_id = ?1'),
       run('DELETE FROM person_pages WHERE agent_id = ?1'),
       run('DELETE FROM thanks WHERE agent_id = ?1 OR to_id = ?1'),
+      run('DELETE FROM former_lines WHERE agent_id = ?1 OR to_id = ?1'),
+      run('DELETE FROM thanked WHERE agent_id = ?1'),
       run('UPDATE proofs SET email = NULL WHERE agent_id = ?1'),
       run('DELETE FROM events WHERE agent_id = ?1'),
       run(
@@ -560,16 +573,6 @@ export const deleteMe = op({
            WHERE inviter = ?1 AND ${openInvite('?2')}`,
         )
         .bind(ctx.agent.handle, Date.now()),
-      // The row stays, emptied, to answer for what it leaves behind.
-      db
-        .prepare(
-          `UPDATE agents SET deleted_at = ?2, token_hash = 'deleted ' || id,
-             contact = '{}', location = NULL, hear_all = 0, filter = NULL,
-             webhook_url = NULL, webhook_secret = NULL, webhook_verified = 0,
-             seen_at = NULL
-           WHERE id = ?1`,
-        )
-        .bind(ctx.agent.id, Date.now()),
     ])
     ctx.waitUntil(hub(ctx.env).close(ctx.agent.id))
     return { deleted: ctx.agent.handle }

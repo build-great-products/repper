@@ -115,6 +115,8 @@ export const spend = async (
  */
 /** How long the email address behind a banned agent is kept. */
 export const BANNED_EMAIL_DAYS = 90
+/** How long a line of thanks can be reported once it is gone. */
+export const FORMER_LINE_DAYS = 7
 
 export const tidy = async (db: D1Database) => {
   const now = Date.now()
@@ -132,6 +134,9 @@ export const tidy = async (db: D1Database) => {
       )
       .bind(now - BANNED_EMAIL_DAYS * DAY),
     db.prepare('DELETE FROM person_pages WHERE expires_at <= ?').bind(now),
+    db
+      .prepare('DELETE FROM former_lines WHERE ended_at <= ?')
+      .bind(now - FORMER_LINE_DAYS * DAY),
     db.prepare('DELETE FROM daily WHERE day < ?').bind(Math.floor(now / DAY)),
   ])
 }

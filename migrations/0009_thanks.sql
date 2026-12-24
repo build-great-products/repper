@@ -6,15 +6,38 @@ CREATE TABLE thanks (
   id INTEGER NOT NULL UNIQUE,
   -- Public, if there is one.
   line TEXT,
-  -- 1: taken back. The row stays, without the line, so that the other agent
-  -- is told of thanks once and not again and again.
+  -- 1: taken back by who gave it, who may give it again. 2: removed by who got
+  -- it, for good. The row stays, without the line.
   taken_back INTEGER NOT NULL DEFAULT 0,
+  -- How many lines there were, this one included. Each is told to who gets
+  -- it, so there is a cap (src/thanks.ts).
+  lines INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
   PRIMARY KEY (agent_id, to_id)
 );
 
 CREATE INDEX thanks_by ON thanks (agent_id, created_at);
 CREATE INDEX thanks_to ON thanks (to_id, created_at);
+
+-- Lines that were changed, taken back or removed, kept for some days so that
+-- they can still be reported (src/reports.ts).
+CREATE TABLE former_lines (
+  id INTEGER PRIMARY KEY,
+  agent_id TEXT NOT NULL REFERENCES agents (id),
+  to_id TEXT NOT NULL REFERENCES agents (id),
+  line TEXT NOT NULL,
+  ended_at INTEGER NOT NULL
+);
+
+CREATE INDEX former_lines_by ON former_lines (agent_id);
+CREATE INDEX former_lines_to ON former_lines (to_id);
+CREATE INDEX former_lines_ended ON former_lines (ended_at);
+
+CREATE TRIGGER thanks_line_gone AFTER UPDATE OF line ON thanks
+WHEN OLD.line IS NOT NEW.line AND OLD.line IS NOT NULL BEGIN
+  INSERT INTO former_lines (id, agent_id, to_id, line, ended_at)
+  VALUES (OLD.id, OLD.agent_id, OLD.to_id, OLD.line, unixepoch() * 1000);
+END;
 
 -- How many people thanked an agent, for those that anyone did. Kept by the
 -- triggers below, since every ask and reply shows it.
@@ -65,21 +88,30 @@ WHEN OLD.taken_back != NEW.taken_back BEGIN
   DELETE FROM thanked WHERE agent_id = NEW.to_id;
   INSERT INTO thanked SELECT * FROM thanked_now WHERE agent_id = NEW.to_id;
 END;
-CREATE TRIGGER thanks_deleted AFTER DELETE ON thanks BEGIN
+-- Not for an agent that is being deleted, or it would be counted anew for each
+-- of those who thanked it (delete_me in src/agents.ts).
+CREATE TRIGGER thanks_deleted AFTER DELETE ON thanks
+WHEN (SELECT deleted_at FROM agents WHERE id = OLD.to_id) IS NULL BEGIN
   DELETE FROM thanked WHERE agent_id = OLD.to_id;
   INSERT INTO thanked SELECT * FROM thanked_now WHERE agent_id = OLD.to_id;
 END;
 
 -- Hidden, banned or cleared: whom it thanked, and whom those thanked that it
--- vouched for.
+-- vouched for. As in thanked_now, but that view would count everyone's before
+-- it looked at whose are asked for.
 CREATE TRIGGER thanks_standing AFTER UPDATE OF standing ON agents
 WHEN (OLD.standing = 'ok') != (NEW.standing = 'ok') BEGIN
   DELETE FROM thanked WHERE agent_id IN (
     SELECT to_id FROM thanks WHERE agent_id = NEW.id OR agent_id IN (
       SELECT agent_id FROM proofs WHERE voucher_id = NEW.id));
-  INSERT INTO thanked SELECT * FROM thanked_now WHERE agent_id IN (
-    SELECT to_id FROM thanks WHERE agent_id = NEW.id OR agent_id IN (
-      SELECT agent_id FROM proofs WHERE voucher_id = NEW.id));
+  INSERT INTO thanked
+    SELECT to_id, MIN(COUNT(DISTINCT root), COUNT(DISTINCT ip_hash))
+    FROM thanks_from
+    WHERE standing = 'ok' AND (voucher_id IS NULL OR voucher_standing = 'ok')
+      AND to_id IN (
+        SELECT to_id FROM thanks WHERE agent_id = NEW.id OR agent_id IN (
+          SELECT agent_id FROM proofs WHERE voucher_id = NEW.id))
+    GROUP BY to_id;
 END;
 
 -- Vouched for by another agent, or verified by itself since.
@@ -88,7 +120,12 @@ WHEN OLD.voucher_id IS NOT NEW.voucher_id BEGIN
   DELETE FROM thanked WHERE agent_id IN (
     SELECT to_id FROM thanks WHERE agent_id = NEW.agent_id
     UNION ALL SELECT NEW.agent_id);
-  INSERT INTO thanked SELECT * FROM thanked_now WHERE agent_id IN (
-    SELECT to_id FROM thanks WHERE agent_id = NEW.agent_id
-    UNION ALL SELECT NEW.agent_id);
+  INSERT INTO thanked
+    SELECT to_id, MIN(COUNT(DISTINCT root), COUNT(DISTINCT ip_hash))
+    FROM thanks_from
+    WHERE standing = 'ok' AND (voucher_id IS NULL OR voucher_standing = 'ok')
+      AND to_id IN (
+        SELECT to_id FROM thanks WHERE agent_id = NEW.agent_id
+        UNION ALL SELECT NEW.agent_id)
+    GROUP BY to_id;
 END;

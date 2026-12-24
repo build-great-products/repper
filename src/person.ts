@@ -291,6 +291,7 @@ type Thanks = Row & {
   line: string | null
 }
 
+/** Also from agents it muted: get_agent shows it those about itself. */
 const thanks = (db: D1Database, me: string): Read<Thanks> => {
   const side = (mine: string, theirs: string) => `SELECT * FROM (
     SELECT rowid AS id, ${theirs} AS other, line, taken_back, created_at AS at,
@@ -302,9 +303,7 @@ const thanks = (db: D1Database, me: string): Read<Thanks> => {
       await db
         .prepare(
           `SELECT t.id, t.at, t.given, t.line, o.handle,
-             t.taken_back = 0 AND (t.given OR (o.standing = 'ok'
-               AND NOT EXISTS (SELECT 1 FROM mutes
-                 WHERE agent_id = ?1 AND muted_id = o.id))) AS seen
+             t.taken_back = 0 AND (t.given OR o.standing = 'ok') AS seen
            FROM (${side('agent_id', 'to_id')}
              UNION ALL ${side('to_id', 'agent_id')}) t
            CROSS JOIN agents o ON o.id = t.other

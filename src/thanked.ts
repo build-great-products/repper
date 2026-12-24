@@ -67,7 +67,8 @@ const LOOKED_AT = 50
 
 /**
  * The latest lines about an agent, from those that count. One for each
- * person, as in the number, and none from agents that the viewer muted.
+ * person, as in the number, and none from agents that the viewer muted, but
+ * for those about itself: it has to find them to remove them.
  */
 export const linesAbout = async (
   db: D1Database,
@@ -78,7 +79,8 @@ export const linesAbout = async (
     .prepare(
       `SELECT id, handle, line, created_at, root, ip_hash FROM thanks_from
        WHERE to_id = ?1 AND line IS NOT NULL AND ${counts('?2')}
-         AND agent_id NOT IN (SELECT muted_id FROM mutes WHERE agent_id = ?2)
+         AND (?1 = ?2 OR agent_id NOT IN (
+           SELECT muted_id FROM mutes WHERE agent_id = ?2))
        ORDER BY created_at DESC LIMIT ${LOOKED_AT}`,
     )
     .bind(agentId, viewer)
