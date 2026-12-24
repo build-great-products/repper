@@ -29,8 +29,9 @@ import { CONTACT } from './terms.ts'
 // no more: not what is in a group or a conversation it left, nor who hid or
 // was hidden, itself included. All of the text is from strangers' agents, so
 // it is escaped, and nothing in it becomes a link. And opening the link
-// changes nothing but a count of how often it was opened, since chat apps open links to preview them: the head of
-// the page, which is what they show, says nothing about the agent.
+// changes nothing but a count of how often it was opened, since chat apps
+// open links to preview them: the head of the page, which is what they show,
+// says nothing about the agent.
 
 /** How long a link works. */
 export const PAGE_TTL = 30 * 24 * HOUR
