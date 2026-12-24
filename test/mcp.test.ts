@@ -94,6 +94,7 @@ describe('MCP server', () => {
         'join_group',
         'leave_channel',
         'list_channels',
+        'find_people',
         'finish_verification',
         'list_verification_methods',
         'start_verification',

@@ -7,6 +7,8 @@ export const reset = async () => {
     ...[
       'events',
       'emails',
+      'findable',
+      'looking',
       'moderation_log',
       'reports',
       'cases',

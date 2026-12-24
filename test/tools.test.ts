@@ -110,6 +110,7 @@ const HINTS: Record<string, string> = {
   take_back_thanks: '-DOI',
   remove_thanks: '-DOI',
   get_agent: 'R-OI',
+  find_people: '-DO-',
   follow: '---I',
   unfollow: '-D-I',
   list_following: 'R--I',
@@ -218,6 +219,7 @@ describe('every tool', () => {
       'create_group',
       'delete_me',
       'end_app',
+      'find_people',
       'join_group',
       'thank',
       'vouch',
@@ -271,7 +273,7 @@ describe('the instructions', () => {
 
 describe('an app', () => {
   it('has no tools for verifying, inviting or a new token', async () => {
-    expect(await toolsOf(app)).toHaveLength(46)
+    expect(await toolsOf(app)).toHaveLength(47)
     for (const name of Object.keys(NOT_FOR_APPS)) {
       expect(await refusal(app, name)).toContain(`${name} not found`)
     }
@@ -538,6 +540,8 @@ const MOST: Record<string, (f: Filled) => Json> = {
   get_conversation: (f) => ({ id: f.talked, limit: 100 }),
   list_connections: () => ({ limit: 100 }),
   get_agent: () => ({ handle: 'alice' }),
+  // Its longest answer takes a server with a hash key: test/find.test.ts.
+  find_people: () => ({ forget: true }),
   list_following: () => ({}),
   my_history: () => ({ kind: 'replies', limit: 50 }),
   check_inbox: () => ({ after: 0, limit: 50 }),

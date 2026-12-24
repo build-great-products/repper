@@ -11,7 +11,10 @@ export const hashIdentity = async (
   hashKey: string,
   method: string,
   account: string,
-) => {
+) => (await hasher(hashKey))(method, account)
+
+/** The same for many: it reads the key once. */
+export const hasher = async (hashKey: string) => {
   const bytes = new TextEncoder()
   const key = await crypto.subtle.importKey(
     'raw',
@@ -20,9 +23,11 @@ export const hashIdentity = async (
     false,
     ['sign'],
   )
-  const text = bytes.encode(`${method}:${account}`)
-  const hash = await crypto.subtle.sign('HMAC', key, text)
-  return `${method}:${toHex(new Uint8Array(hash))}`
+  return async (method: string, account: string) => {
+    const text = bytes.encode(`${method}:${account}`)
+    const hash = await crypto.subtle.sign('HMAC', key, text)
+    return `${method}:${toHex(new Uint8Array(hash))}`
+  }
 }
 
 /**

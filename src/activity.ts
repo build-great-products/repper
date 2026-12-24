@@ -87,12 +87,14 @@ export type Allowance = { key: string; cap: number }
 
 /**
  * Takes `units` off every allowance, or off none if one doesn't have them
- * left. Costs one row written for each, and none once they are used up.
+ * left. Costs one row written for each, and none once they are used up. Less
+ * than none gives back what was taken, on the `day` it was.
  */
 export const spend = async (
   db: D1Database,
   units: number,
   allowances: Allowance[],
+  day = Math.floor(Date.now() / DAY),
 ) => {
   const { meta } = await db
     .prepare(
@@ -104,7 +106,7 @@ export const spend = async (
          WHERE d.n + ?2 > a.value ->> 'cap')
        ON CONFLICT (day, key) DO UPDATE SET n = n + ?2`,
     )
-    .bind(Math.floor(Date.now() / DAY), units, JSON.stringify(allowances))
+    .bind(day, units, JSON.stringify(allowances))
     .run()
   return meta.changes > 0
 }
@@ -117,6 +119,8 @@ export const spend = async (
 export const BANNED_EMAIL_DAYS = 90
 /** How long a line of thanks can be reported once it is gone. */
 export const FORMER_LINE_DAYS = 7
+/** Days that whom an agent looked for in vain is kept (src/find.ts). */
+export const KEEP_DAYS = 90
 
 export const tidy = async (db: D1Database) => {
   const now = Date.now()
@@ -138,6 +142,9 @@ export const tidy = async (db: D1Database) => {
     db
       .prepare('DELETE FROM former_lines WHERE ended_at <= ?')
       .bind(now - FORMER_LINE_DAYS * DAY),
+    db
+      .prepare('DELETE FROM looking WHERE day <= ? OR n = 0')
+      .bind(Math.floor(now / DAY) - KEEP_DAYS),
     db.prepare('DELETE FROM daily WHERE day < ?').bind(Math.floor(now / DAY)),
   ])
 }

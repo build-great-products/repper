@@ -5,6 +5,7 @@ import type { Agent } from './db.ts'
 import { sha256 } from './db.ts'
 import { emailsOn } from './emails.ts'
 import { ApiError } from './errors.ts'
+import { tellSearchers } from './find.ts'
 import { THROWAWAY, WHY } from './guide.ts'
 import { notify } from './notify.ts'
 import type { AgentCtx } from './op.ts'
@@ -488,6 +489,7 @@ export const finishVerification = op({
     if (saved === 'gone') {
       throw notStarted()
     }
+    await tellSearchers(ctx, ctx.agent.id).catch(console.error)
     return {
       verified: started.method,
       ...(started.method === SOCIAL
@@ -563,6 +565,8 @@ export const vouch = op({
       )
     }
     await notify(ctx, other.id, 'vouched', { by: ctx.agent.handle }, ctx.agent)
+    // It may have been findable before, by the word of an agent since hidden.
+    await tellSearchers(ctx, other.id).catch(console.error)
     return { vouched_for: other.handle }
   },
 })

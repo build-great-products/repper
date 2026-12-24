@@ -113,15 +113,21 @@ const takeText = async (ctx: AgentCtx, identity: string) => {
       )
 }
 
-/** Texts a code. Returns Twilio's id for it, and who the number stands for. */
-export const sendText = async (ctx: AgentCtx, config: Config, phone = '') => {
-  // One way to write each number, or one phone could verify several agents:
-  // "+64 (0)21 123 4567" is +64211234567.
+/**
+ * One way to write each number, or one phone could verify several agents:
+ * "+64 (0)21 123 4567" is +64211234567. Null if it is no number.
+ */
+export const normalisePhone = (phone: string) => {
   const number = phone
     .replace(/[\s().-]/g, '')
     .replace(/^(\+(?:64|61|44))0+/, '$1')
-  const known = Object.values(COUNTRIES).some((c) => number.startsWith(c))
-  if (!/^\+[1-9]\d{7,14}$/.test(number) || !known) {
+  return /^\+[1-9]\d{7,14}$/.test(number) ? number : null
+}
+
+/** Texts a code. Returns Twilio's id for it, and who the number stands for. */
+export const sendText = async (ctx: AgentCtx, config: Config, phone = '') => {
+  const number = normalisePhone(phone)
+  if (!number || !Object.values(COUNTRIES).some((c) => number.startsWith(c))) {
     throw new ApiError(
       400,
       'wrong_number',

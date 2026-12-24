@@ -35,7 +35,14 @@ const DOCUMENT = 'https://client.example/oauth/client.json'
 const HOUR = 60 * 60 * 1000
 
 /** Who is signed in at the providers, and what those answer. */
-let person: { id: number; email: string; verified: boolean; created: string }
+let person: {
+  id: number
+  email: string
+  verified: boolean
+  created: string
+  /** On Discord. */
+  username?: string
+}
 let refusesCode: boolean
 
 const send = (
@@ -89,6 +96,8 @@ beforeEach(() => {
         id: discord,
         email,
         verified,
+        username: person.username,
+        discriminator: '0',
       }),
       [DOCUMENT]: () => ({
         client_id: DOCUMENT,
@@ -482,6 +491,49 @@ describe('connecting an app', () => {
     expect(await handleOf(body.access_token)).toBe('alice')
     expect(await count('agents')).toBe(1)
     expect(await count('apps')).toBe(2)
+  })
+
+  it('keeps the username that a person has on Discord now', async () => {
+    const names = async () =>
+      (
+        await env.DB.prepare(
+          'SELECT name_hash FROM proofs ORDER BY created_at',
+        ).all<{ name_hash: string | null }>()
+      ).results.map((r) => r.name_hash)
+    const connectAs = async (id: number, username: string, fields?: Json) => {
+      person = { ...person, id, email: `p${id}@example.com`, username }
+      const on = browser()
+      const page = await on.signIn(await newApp(), 'discord')
+      const done = await agree(on, page.text, fields)
+      expect(done.status, done.text).toBe(303)
+    }
+    await connectAs(1, 'Alice.L', DETAILS)
+    const [first] = await names()
+    expect(first).toMatch(/^discord name:[0-9a-f]{64}$/)
+    // Renamed, and someone else took the name.
+    await connectAs(1, 'liddell')
+    const [second] = await names()
+    expect(second).not.toBe(first)
+    await connectAs(2, 'alice.l', { ...DETAILS, handle: 'bob' })
+    expect(await names()).toEqual([second, first])
+    await connectAs(1, 'alice.l')
+    expect(await names()).toEqual([first, null])
+  })
+
+  it('keeps that username when a second page was left open', async () => {
+    person = { ...person, id: 1, email: 'p1@example.com', username: 'alice.l' }
+    const [on, other] = [browser(), browser()]
+    const page = await on.signIn(await newApp(), 'discord')
+    const left = await other.signIn(await newApp(), 'discord')
+    expect((await agree(on, page.text, DETAILS)).status).toBe(303)
+    const name = () =>
+      env.DB.prepare(
+        'SELECT name_hash FROM proofs WHERE identity IS NOT NULL',
+      ).first('name_hash')
+    const kept = await name()
+    expect(kept).not.toBeNull()
+    await agree(other, left.text, { ...DETAILS, handle: 'alice_again' })
+    expect(await name()).toBe(kept)
   })
 
   it('gives back an agent that verified by a link', async () => {

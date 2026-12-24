@@ -554,6 +554,36 @@ describe('signing in with an account', () => {
     },
   )
 
+  it('with Discord keeps the username friends know, if it is only theirs', async () => {
+    const carol = await register('carol')
+    const findable = async (handle: string, discriminator: string) => {
+      accounts.discord = {
+        id: snowflake(Date.now() - 40 * DAY - browsers * 1000),
+        username: `Liddell.${handle}`,
+        discriminator,
+      }
+      emails.discord = { address: `${handle}@example.com`, verified: true }
+      const agent = await signUp(handle)
+      const person = browser()
+      const there = await person.leave(await link(agent), 'discord')
+      expect((await person.go(signInAt(there))).status).toBe(303)
+      const res = await send('/v1/agents/me', {
+        method: 'PATCH',
+        headers: { authorization: `Bearer ${agent.token}` },
+        body: JSON.stringify({ be_found: true }),
+      })
+      expect(res.status).toBe(200)
+      const people = [`discord:liddell.${handle}`, `${handle}@example.com`]
+      const { body } = await api(carol, '/v1/find', { people })
+      return body.matches.map((m: Json) => m.by)
+    }
+    expect(await findable('alice', '0')).toEqual([
+      'Discord username',
+      'email address',
+    ])
+    expect(await findable('bob', '1234')).toEqual(['email address'])
+  })
+
   it.each(NAMES)('takes one %s account for one agent, ever', async (name) => {
     const alice = await signUp('alice')
     await signIn(await link(alice), name)

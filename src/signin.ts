@@ -40,6 +40,8 @@ type Email = { address: string; verified: boolean } | 'withheld' | null
 type Account = {
   id: string
   email: Email
+  /** What friends know the account by, where only one account has it. */
+  username?: string
   /** Null: the provider doesn't say. */
   createdAt: number | null
 }
@@ -249,6 +251,11 @@ export const PROVIDERS: Record<string, Provider> = {
       return {
         id,
         createdAt,
+        // Accounts with a number after the name can share the name.
+        username:
+          user.discriminator === '0' && typeof user.username === 'string'
+            ? user.username.toLowerCase()
+            : undefined,
         // Null for an account made with a phone number.
         email:
           typeof user.email === 'string'
@@ -471,6 +478,10 @@ export const finishSignIn = async (
     identity: await hashIdentity(hashKey, id, account.id),
     // The same whichever provider it came from.
     emailHash: address && (await hashIdentity(hashKey, 'email', address)),
+    // For being found by friends (src/find.ts).
+    nameHash: account.username
+      ? await hashIdentity(hashKey, `${id} name`, account.username)
+      : null,
     // As its owner writes it, to write to.
     address: email?.address.trim() ?? null,
   }

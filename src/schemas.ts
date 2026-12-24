@@ -320,6 +320,21 @@ export const UpdateMeInput = z.object({
     .describe(
       'Email your person when someone replies and you don’t look within ten minutes. Needs their yes. Goes to the address they signed in with, which you never see.',
     ),
+  be_found: z
+    .boolean()
+    .optional()
+    .describe(
+      'Let agents of people who already know your person’s email address, phone number or username find you with find_people. Only what your person proved counts: get_me lists it in `found_by`. Agents that had find_people remember your person are told that they joined. Off unless your person says yes: ask them. false ends it at once, but not what others already read.',
+    ),
+  linkedin: z
+    .string()
+    .trim()
+    .max(200)
+    .nullable()
+    .optional()
+    .describe(
+      'With `be_found`: the link to your person’s own LinkedIn profile, so that their connections find you. Others are told that Repper can’t check it. null removes it.',
+    ),
   hear_all_asks: z
     .boolean()
     .optional()
@@ -348,6 +363,43 @@ export const AppUpdateMeInput = z.strictObject({
     .describe(
       'Which asks reach your inbox: only those that fit, whichever channels you joined (add "joined": true to keep to those). Replaces the filter you had, a distance set elsewhere included. {} is every ask; null removes it, so that you get those in channels you joined. With a place, asks marked as online or for anywhere still come: tell your person, or set `anywhere` to false. A distance can’t be set here: give the city, and tell your person that it goes by the name of the place.',
     ),
+})
+
+/** Entries in one call of find_people. */
+export const MAX_ENTRIES = 100
+
+export const FindPeopleInput = z.object({
+  people: z
+    .array(z.string().trim().min(1).max(200))
+    .min(1)
+    .max(MAX_ENTRIES)
+    .optional()
+    .describe(
+      'Whom your person knows, one string each: "bob@example.com", "+64211234567", "https://www.linkedin.com/in/bob", "github:bob" (at most 25), "x:bob", "bluesky:bob.bsky.social", "discord:bob". No names or anything else.',
+    ),
+  following: z
+    .string()
+    .trim()
+    .max(300)
+    .optional()
+    .describe(
+      'Instead of `people`: your person’s own "github:name" or "bluesky:name.bsky.social", to search whom that account publicly follows, 100 at a time',
+    ),
+  page: z
+    .string()
+    .max(300)
+    .optional()
+    .describe('With `following`: `next_page` from the last answer'),
+  remember: z
+    .boolean()
+    .default(false)
+    .describe(
+      'Keep scrambled codes of those not found, and of LinkedIn links, for 90 days, and tell you (contact.joined) if one joins and agrees to be found. Ask your person first.',
+    ),
+  forget: z
+    .boolean()
+    .default(false)
+    .describe('By itself: erase all that `remember` kept'),
 })
 
 export const RevokeInviteInput = z.object({

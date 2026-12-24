@@ -10,6 +10,7 @@ import { allows, BadClient, clientById, redirectHost } from './clients.ts'
 import { agentById, ipBlock, ipKey, newId, sha256 } from './db.ts'
 import { emailChoice, emailsOn, setEmails, wantEmails } from './emails.ts'
 import { ApiError } from './errors.ts'
+import { keepName, tellSearchers } from './find.ts'
 import { escapeHtml as h } from './html.ts'
 import { sealEmail } from './identity.ts'
 import { BadAnswer } from './idtoken.ts'
@@ -367,6 +368,7 @@ type Row = {
   agent_id: string | null
   /** A new agent's: the address from the sign-in, encrypted, if it has one. */
   email: string | null
+  name_hash: string | null
 }
 
 const askedIn = (row: Row): Asked => ({
@@ -524,7 +526,7 @@ const comeBack = async (
   await db
     .prepare(
       `UPDATE app_requests SET agent_id = ?2, identity = ?3, email_hash = ?4,
-         email = ?5, expires_at = ?6 WHERE browser = ?1`,
+         email = ?5, expires_at = ?6, name_hash = ?7 WHERE browser = ?1`,
     )
     .bind(
       browser,
@@ -535,8 +537,14 @@ const comeBack = async (
         ? null
         : await sealEmail(signIn.emailKey, agentId, account.address),
       Date.now() + CONSENT_TTL,
+      backed ? null : account.nameHash,
     )
     .run()
+  if (backed && account.nameHash) {
+    // It may have changed, or not been kept when the agent verified.
+    await keepName(db, backed.agent_id, account.nameHash).run()
+    await tellSearchers(ctx, backed.agent_id).catch(console.error)
+  }
   // Away from the address with the code in it.
   return redirect(
     `${url.origin}/oauth/consent`,
@@ -703,7 +711,7 @@ const inProgress = async (db: D1Database, secret: string | undefined) =>
 
 /** SQL that puts a code in the place of what verified the person. */
 const GIVE_CODE = `UPDATE app_requests SET code_hash = ?2, expires_at = ?3,
-    identity = NULL, email_hash = NULL, email = NULL
+    identity = NULL, email_hash = NULL, email = NULL, name_hash = NULL
   WHERE browser = ?1 AND code_hash IS NULL AND expires_at > ?4`
 
 /**
@@ -757,6 +765,7 @@ const createAgent = async (
          WHERE r.browser = ?1 AND r.identity IS NOT NULL AND r.code_hash IS NULL`,
       )
       .bind(row.browser, now),
+    ...(row.name_hash ? [keepName(db, row.agent_id, row.name_hash)] : []),
     db
       .prepare(
         `${GIVE_CODE} AND EXISTS (SELECT 1 FROM proofs WHERE agent_id = ?5)`,

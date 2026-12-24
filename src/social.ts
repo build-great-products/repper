@@ -66,13 +66,21 @@ const busy = () =>
 const MAX_ANSWER_BYTES = 64 * 1024
 
 /** Asks a provider. `text` is null if it gives nothing, or far too much. */
-const ask = async (url: string, max = MAX_ANSWER_BYTES) => {
+export const ask = async (
+  url: string,
+  max = MAX_ANSWER_BYTES,
+  {
+    headers = {},
+    failed = busy,
+  }: { headers?: Record<string, string>; failed?: () => ApiError } = {},
+) => {
   const tooLarge = new Error('too large')
   try {
     const res = await fetch(url, {
       redirect: 'manual',
       headers: {
         'user-agent': 'repper (https://github.com/build-great-products/repper)',
+        ...headers,
       },
       signal: AbortSignal.timeout(10_000),
     })
@@ -86,7 +94,7 @@ const ask = async (url: string, max = MAX_ANSWER_BYTES) => {
       return { status: 200, text: null, location: '' }
     }
   }
-  throw busy()
+  throw failed()
 }
 
 /** The same for JSON; null if there is nothing there. */

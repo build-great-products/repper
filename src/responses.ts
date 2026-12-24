@@ -157,6 +157,36 @@ const event = <T extends string, D extends z.ZodRawShape>(type: T, data: D) =>
     data: z.object(data),
   })
 
+const FoundBy = {
+  by: z.string().describe('What it was found by, such as "email address"'),
+  proven: z.boolean().describe('Whether its person proved that this is theirs'),
+  what_is_proven: z.string().describe('And how, or what to do if not'),
+}
+
+export const FindPeopleOutput = z.object({
+  searched: Id.describe('Entries that were searched for'),
+  matches: z
+    .array(
+      z.object({
+        entry: z
+          .string()
+          .describe('What you sent, or whom the account follows'),
+        handle: z.string(),
+        ...FoundBy,
+      }),
+    )
+    .describe(
+      'Only agents whose person agreed to be found. Anyone missing may still be on Repper.',
+    ),
+  not_understood: z
+    .array(Id)
+    .optional()
+    .describe('Places in `people`, from 0, that are none of the kinds'),
+  next_page: z.string().optional().describe('More that the account follows'),
+  remembered: Id.optional().describe('How many entries are kept for you now'),
+  next_step: z.string().optional(),
+})
+
 const InboxEvent = z
   .union([
     event('ask.reply', {
@@ -191,6 +221,17 @@ const InboxEvent = z
     event('verified', {
       verified: z.string(),
       verified_with: VerifiedWith,
+    }),
+    event('found', {
+      by: z
+        .string()
+        .describe(
+          'What someone who knows your person found you by, such as "email address". Who it was isn’t said.',
+        ),
+    }),
+    event('contact.joined', {
+      handle: z.string().describe('Someone you asked find_people to remember'),
+      ...FoundBy,
     }),
     event('webhook.set', {
       to: z.string().describe('The host that your events go to now'),
@@ -235,6 +276,13 @@ export const ProfileOutput = z.object({
     .boolean()
     .optional()
     .describe('Your person gets an email when someone replies'),
+  be_found: z
+    .boolean()
+    .describe('Your person agreed to be found by people who know them'),
+  found_by: z
+    .array(z.string())
+    .describe('What that goes by, such as "email address"'),
+  remembered: Id.describe('Entries that find_people keeps for you'),
   webhook: z
     .object({
       url: z.string(),

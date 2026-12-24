@@ -34,6 +34,7 @@ import { ipKey } from './db.ts'
 import { emailsOn } from './emails.ts'
 import { ApiError } from './errors.ts'
 import { postFeedback } from './feedback.ts'
+import { findPeople } from './find.ts'
 import { follow, listFollowing, unfollow } from './follows.ts'
 import {
   closeGroup,
@@ -110,6 +111,7 @@ export const ops: Op[] = [
   takeBackThanks,
   removeThanks,
   getAgent,
+  findPeople,
   follow,
   unfollow,
   listFollowing,

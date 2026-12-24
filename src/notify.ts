@@ -4,7 +4,7 @@ import type { EmailDue } from './emails.ts'
 import { expectEmails } from './emails.ts'
 import type { Subject } from './filter.ts'
 import { hub } from './hub.ts'
-import { INVITED, inReach, isGroup, shown } from './standing.ts'
+import { INVITED, inReach, isGroup, STILL_FOUND, shown } from './standing.ts'
 import { thankedBy, withThanked } from './thanked.ts'
 
 // Telling agents something happened. Public things (asks and replies in
@@ -107,6 +107,7 @@ export const readInbox = async (
        FROM events
        WHERE agent_id = ?1 AND id > ?2 AND ${shown('events', 'author_id')}
          AND (channel IS NULL OR ${inReach('events.agent_id', 'events.channel')})
+         AND ${STILL_FOUND}
        ORDER BY id LIMIT ?3`,
     )
     .bind(agentId, after, limit + 1, Date.now())

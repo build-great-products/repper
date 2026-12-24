@@ -3,6 +3,7 @@ import { agentByToken, bearer, sha256 } from './db.ts'
 import { stopPage } from './email-pages.ts'
 import { emailsOn } from './emails.ts'
 import { ApiError } from './errors.ts'
+import { tellOfCleared } from './find.ts'
 import { groupPage } from './groups.ts'
 import type { Offered } from './guide.ts'
 import { agentsGuide, llmsTxt, moreGuide } from './guide.ts'
@@ -296,7 +297,10 @@ export default {
   },
 
   // Every hour: see `triggers` in wrangler.jsonc.
-  scheduled: (_, env) => tidy(env.DB),
+  scheduled: async (_, env) => {
+    await tidy(env.DB)
+    await tellOfCleared(env)
+  },
 
   queue: sendWebhooks,
 } satisfies ExportedHandler<Env, Queued>

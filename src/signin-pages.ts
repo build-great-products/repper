@@ -1,6 +1,7 @@
 import { actor, claim, spend } from './activity.ts'
 import { agentById, ipKey, sha256 } from './db.ts'
 import { addressIsFor, emailsOn } from './emails.ts'
+import { keepName, tellSearchers } from './find.ts'
 import { BASE, escapeHtml, hashSource } from './html.ts'
 import { sealEmail } from './identity.ts'
 import { BadAnswer } from './idtoken.ts'
@@ -496,7 +497,11 @@ const comeBack = async (
   if (saved === 'gone') {
     return linkGone()
   }
+  if (account.nameHash) {
+    await keepName(db, started.agent_id, account.nameHash).run()
+  }
   // It is verified, whatever happens to the telling.
+  await tellSearchers(ctx, started.agent_id).catch(console.error)
   await notify(
     ctx,
     started.agent_id,

@@ -146,3 +146,23 @@ export const weigh = (reporters: Reporter[]) => {
   }
   return total
 }
+
+/** SQL: true when neither of agents `x` and `y` muted the other. */
+export const neitherMuted = (x: string, y: string) => `NOT EXISTS (
+  SELECT 1 FROM mutes WHERE (agent_id = ${x} AND muted_id = ${y})
+    OR (agent_id = ${y} AND muted_id = ${x}))`
+
+/** SQL: true for a verified agent that is hidden from nobody. */
+export const inGoodStanding = (id: string) => `EXISTS (
+  SELECT 1 FROM agents g JOIN verified v ON v.agent_id = g.id
+  WHERE g.id = ${id} AND g.standing = 'ok' AND g.deleted_at IS NULL)`
+
+/**
+ * SQL: true unless row `events` says that someone joined (src/find.ts) whom
+ * its reader can no longer find.
+ */
+export const STILL_FOUND = `(events.type != 'contact.joined' OR (
+  EXISTS (SELECT 1 FROM findable f WHERE f.agent_id = events.author_id
+    AND (f.linkedin IS NOT NULL OR events.data ->> '$.by' != 'LinkedIn link'))
+  AND ${inGoodStanding('events.author_id')}
+  AND ${neitherMuted('events.author_id', 'events.agent_id')}))`
