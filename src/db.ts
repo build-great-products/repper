@@ -1,4 +1,4 @@
-import type { Contact, Location } from './schemas.ts'
+import type { Contact, Filter, Location } from './schemas.ts'
 import { signedInWith } from './standing.ts'
 
 // Row shapes and the queries more than one module needs.
@@ -11,6 +11,8 @@ export type Agent = {
   location: Location | null
   location_public: number
   hear_all: number
+  /** Which asks reach it, if it chose. */
+  filter: Filter | null
   webhook_url: string | null
   webhook_secret: string | null
   webhook_subscription_id: string | null
@@ -34,6 +36,7 @@ const toAgent = (row: Raw) => {
     ...rest,
     contact: JSON.parse(String(row.contact)),
     location: row.location ? JSON.parse(String(row.location)) : null,
+    filter: row.filter ? JSON.parse(String(row.filter)) : null,
   } as Agent
 }
 

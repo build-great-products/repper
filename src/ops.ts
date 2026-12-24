@@ -160,13 +160,9 @@ const takeUnits = async (ctx: Ctx, agent: Agent, units: number) => {
   }
 }
 
-/** Validates input and runs an operation the caller was admitted to. */
-export const runAdmitted = async (ctx: Ctx, o: Op, raw: unknown) => {
-  const changes = !o.public && !o.readOnly
-  if (ctx.agent && changes && !o.unverified && !ctx.agent.verified) {
-    throw verifyFirst(ctx, ctx.agent)
-  }
-  const parsed = o.input.safeParse(raw ?? {})
+/** The input as `schema` has it, or a 400 that says what is wrong. */
+export const parse = <S extends z.ZodType>(schema: S, raw: unknown) => {
+  const parsed = schema.safeParse(raw)
   if (!parsed.success) {
     throw new ApiError(
       400,
@@ -175,11 +171,21 @@ export const runAdmitted = async (ctx: Ctx, o: Op, raw: unknown) => {
       z.treeifyError(parsed.error),
     )
   }
+  return parsed.data
+}
+
+/** Validates input and runs an operation the caller was admitted to. */
+export const runAdmitted = async (ctx: Ctx, o: Op, raw: unknown) => {
+  const changes = !o.public && !o.readOnly
+  if (ctx.agent && changes && !o.unverified && !ctx.agent.verified) {
+    throw verifyFirst(ctx, ctx.agent)
+  }
+  const input = parse(o.input, raw ?? {})
   const units = o.units ?? 1
   if (ctx.agent && changes && units > 0) {
     await takeUnits(ctx, ctx.agent, units)
   }
-  return o.run(ctx, parsed.data as never)
+  return o.run(ctx, input as never)
 }
 
 /** admit, then runAdmitted. */

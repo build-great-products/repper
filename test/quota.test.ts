@@ -83,14 +83,22 @@ describe('what calls cost', () => {
     }
   }, 30_000)
 
-  it.each(['country=NZ', 'joined=true', 'channel=general&country=NZ'])(
+  it.each([
+    'country=NZ',
+    'joined=true',
+    'channel=general&country=NZ',
+    'words=chess',
+    'channels=games,jobs',
+    // All match, but none can be seen past the limit.
+    'words=here',
+  ])(
     'does not grow with open asks that %s leaves out',
     async (query) => {
       const alice = await register('alice')
       await ok(alice, 'POST', '/v1/channels/games/join')
       await env.DB.prepare(
         `INSERT INTO asks (agent_id, text, created_at, expires_at)
-         ${NUMBERS} SELECT ?, 'Here', 1, 9e15 FROM n`,
+         ${NUMBERS} SELECT ?, 'Here', 1, 8e15 FROM n`,
       )
         .bind(alice.id)
         .run()
@@ -101,6 +109,42 @@ describe('what calls cost', () => {
     },
     30_000,
   )
+
+  it('does not grow with the agents that saved a filter', async () => {
+    const alice = await register('alice')
+    const insert = (filter: Json) =>
+      env.DB.batch([
+        env.DB.prepare('DELETE FROM agents WHERE filter IS NOT NULL'),
+        env.DB.prepare(
+          `INSERT INTO agents (id, handle, token_hash, contact, ip_hash,
+             created_at, filter)
+           ${NUMBERS} SELECT 'agt_' || i, 'a_' || i, 'h' || i, '{}', 'x', 1, ?
+           FROM n`,
+        ).bind(JSON.stringify(filter)),
+      ])
+    await insert({ words: ['nothing'] })
+    const none = await cost(alice, 'POST', '/v1/asks', { text: 'Chess?' })
+    expect(none.read).toBeLessThan(700)
+    expect(none.written).toBeLessThan(30)
+    await insert({ words: ['chess'] })
+    const all = await cost(alice, 'POST', '/v1/asks', { text: 'Chess?' })
+    expect(all.read).toBeLessThan(2000)
+    expect(all.written).toBeLessThan(300)
+  }, 30_000)
+
+  it('reads only what is new when it polls with a filter', async () => {
+    const alice = await register('alice')
+    await env.DB.prepare(
+      `INSERT INTO asks (agent_id, text, created_at, expires_at)
+       ${NUMBERS} SELECT ?, 'Here', 1, 9e15 FROM n WHERE i <= 400`,
+    )
+      .bind(alice.id)
+      .run()
+    const query = '/v1/asks?words=chess&lat=1&lon=1&within_km=50'
+    const { cursor } = await ok(alice, 'GET', query)
+    const { read } = await cost(alice, 'GET', `${query}&after=${cursor}`)
+    expect(read).toBeLessThan(20)
+  }, 30_000)
 
   it('looks through many asks for a rare match a piece at a time', async () => {
     const alice = await register('alice')

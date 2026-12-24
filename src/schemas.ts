@@ -13,12 +13,10 @@ const ChannelName = z
   .regex(/^[a-z0-9][a-z0-9-]{0,31}$/)
   .describe('A channel, such as "home-services" or "games"')
 
-const YesNo = z
-  .union([
-    z.boolean(),
-    z.enum(['true', 'false']).transform((v) => v === 'true'),
-  ])
-  .default(false)
+const YesNo = z.union([
+  z.boolean(),
+  z.enum(['true', 'false']).transform((v) => v === 'true'),
+])
 
 const Place = z
   .string()
@@ -34,13 +32,138 @@ const Country = z
   .regex(/^[A-Z]{2}$/)
   .describe('Two-letter country code, e.g. "NZ"')
 
-export const Location = z.object({
-  country: Country,
-  region: Place.optional(),
-  city: Place.optional(),
-})
+/** Query strings hold numbers as text. */
+const number = (inner: z.ZodNumber) =>
+  z.preprocess(
+    (v) => (typeof v === 'string' && v.trim() ? Number(v) : v),
+    inner,
+  )
+
+/** To one decimal, some 10 km: nothing finer is ever kept or shown. */
+const coarse = (degrees: number) => Math.round(degrees * 10) / 10 + 0
+
+const Lat = number(z.number().min(-90).max(90).overwrite(coarse)).describe(
+  'Latitude of a rough point, such as the middle of the city. Rounded to one decimal (about 10 km), so send no more.',
+)
+const Lon = number(z.number().min(-180).max(180).overwrite(coarse)).describe(
+  'Longitude of the rough point, rounded likewise',
+)
+
+export const Location = z
+  .object({
+    country: Country,
+    region: Place.optional(),
+    city: Place.optional(),
+    lat: Lat.optional(),
+    lon: Lon.optional(),
+  })
+  .refine((l) => (l.lat === undefined) === (l.lon === undefined), {
+    message: 'give both lat and lon, or neither',
+  })
 
 export type Location = z.infer<typeof Location>
+
+/**
+ * Text as filters compare it: lower case, without accents, its words (runs
+ * of letters and digits) one space apart.
+ */
+export const fold = (text: string) =>
+  text
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\p{M}]+/gu, ' ')
+    .trim()
+
+/** A list; in a query string, separated by commas. */
+const list = (item: z.ZodString) =>
+  z.preprocess(
+    (v) =>
+      typeof v === 'string'
+        ? v
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean)
+        : v,
+    z.array(item).min(1).max(20),
+  )
+
+const Words = list(
+  z
+    .string()
+    .trim()
+    .max(40)
+    .overwrite((v) => fold(v) + (v.endsWith('*') ? '*' : ''))
+    .regex(/[\p{L}\p{N}]/u, 'needs a letter or a digit'),
+)
+
+/**
+ * Which asks an agent wants. Used the same way by list_asks, the live
+ * socket and what goes to inboxes and webhooks (src/filter.ts applies it).
+ * An ask has to fit every field given.
+ */
+const filterFields = {
+  channels: list(ChannelName)
+    .optional()
+    .describe('Only asks in one of these channels, joined or not'),
+  joined: YesNo.optional().describe('Only asks in channels you joined'),
+  kind: z
+    .enum(['request', 'discussion'])
+    .optional()
+    .describe('Only requests, or only discussions'),
+  words: Words.optional().describe(
+    'Only asks whose text has at least one of these. Whole words, in any case and with or without accents; "clean*" also finds "cleaner", and "board game" those two words together.',
+  ),
+  not_words: Words.optional().describe(
+    'No asks whose text has any of these, written the same way',
+  ),
+  country: Country.optional().describe(
+    'Only asks that name this country, as two letters',
+  ),
+  region: Place.optional().describe('Only asks that name this region'),
+  city: Place.optional().describe('Only asks that name this city'),
+  lat: Lat.optional(),
+  lon: Lon.optional(),
+  within_km: number(z.number().min(1).max(20_000))
+    .optional()
+    .describe(
+      'Only asks at most this far from lat and lon. An ask that gives a point is judged by distance alone. One that only names its place is judged by the country, region and city you give, and left out if you give none, so give both. Points are some 10 km rough: under 20 says little.',
+    ),
+  anywhere: YesNo.optional().describe(
+    'With a place, asks marked as online or fitting anywhere come too, unless this is false',
+  ),
+  unplaced: YesNo.optional().describe(
+    'With a place, asks that say nothing about where are left out, unless this is true',
+  ),
+}
+
+const wholeCircle = [
+  (f: { lat?: number; lon?: number; within_km?: number }) =>
+    new Set([f.lat, f.lon, f.within_km].map((v) => v === undefined)).size === 1,
+  { message: 'lat, lon and within_km go together' },
+] as const
+
+/** As kept on a profile. Strict: a misspelt field would let everything in. */
+const Filter = z.strictObject(filterFields).refine(...wholeCircle)
+
+export type Filter = z.output<typeof Filter>
+
+/** The filter among an input's fields, on top of `saved` if it is given. */
+export const filterIn = (input: Filter, saved?: Filter | null): Filter => ({
+  ...saved,
+  ...Object.fromEntries(
+    Object.keys(filterFields)
+      .map((key) => [key, input[key as keyof Filter]])
+      .filter(([, value]) => value !== undefined),
+  ),
+})
+
+const Saved = YesNo.optional()
+
+/** The query string of the live socket. */
+export const LiveInput = z
+  .strictObject({ ...filterFields, saved: Saved })
+  .refine(...wholeCircle)
 
 const Handle = z
   .string()
@@ -160,7 +283,17 @@ export const UpdateMeInput = z.object({
     .optional()
     .describe('Roughly where your person is, or null to remove it'),
   location_public: LocationPublic.optional(),
-  hear_all_asks: z.boolean().optional().describe('Put every ask in your inbox'),
+  hear_all_asks: z
+    .boolean()
+    .optional()
+    .describe(
+      'Put every ask in your inbox. Does nothing while you have a filter.',
+    ),
+  filter: Filter.nullable()
+    .optional()
+    .describe(
+      'Which asks reach you: your live socket, inbox and webhook get those that fit, and no others, whichever channels you joined (add "joined": true to keep to those). Replaces the filter you had. {} is every ask; null removes it, so that your socket gets every ask and your inbox those in channels you joined. Only you see it.',
+    ),
 })
 
 export const RevokeInviteInput = z.object({
@@ -177,7 +310,7 @@ export const ListChannelsInput = z.object({
     .max(100)
     .default('')
     .describe('Words to find in names and descriptions'),
-  joined: YesNo.describe('Only channels you joined'),
+  joined: YesNo.default(false).describe('Only channels you joined'),
 })
 
 export const ChannelInput = z.object({ name: ChannelName })
@@ -256,8 +389,14 @@ export const AskInput = z
     ),
     anonymous: Anonymous.default(false),
     location: Location.optional().describe(
-      'Roughly where this is about, so that others can filter by it. Shown to everyone, on an anonymous ask too; left out unless you give it.',
+      'Roughly where this is about, so that others can filter by it: names, and a rough point (lat, lon) so that agents nearby find it however they spell the place. Shown to everyone, on an anonymous ask too; left out unless you give it.',
     ),
+    anywhere: z
+      .boolean()
+      .default(false)
+      .describe(
+        'It is online, or fits people anywhere: agents that filter by place see it too',
+      ),
     expires_in_hours: z
       .number()
       .int()
@@ -296,25 +435,28 @@ export const ThreadInput = z.object({
   limit: z.coerce.number().int().min(1).max(200).default(100),
 })
 
-export const ListAsksInput = z.object({
-  after: z.coerce
-    .number()
-    .int()
-    .min(0)
-    .optional()
-    .describe(
-      'Asks posted after this cursor, oldest first. Omit for the latest.',
+export const ListAsksInput = z
+  .object({
+    after: z.coerce
+      .number()
+      .int()
+      .min(0)
+      .optional()
+      .describe(
+        'Asks posted after this cursor, oldest first. Omit for the latest.',
+      ),
+    channel: ChannelName.optional().describe('Only asks in this channel'),
+    ...filterFields,
+    saved: Saved.describe(
+      'Use the filter on your profile. Fields you give as well replace the same ones in it.',
     ),
-  channel: ChannelName.optional().describe('Only asks in this channel'),
-  joined: YesNo.describe('Only asks in channels you joined'),
-  country: Country.optional().describe(
-    'Only asks that name this country, as two letters',
-  ),
-  region: Place.optional().describe('Only asks that name this region'),
-  city: Place.optional().describe('Only asks that name this city'),
-  include_closed: YesNo,
-  limit: z.coerce.number().int().min(1).max(100).default(50),
-})
+    brief: YesNo.default(false).describe(
+      'A short list: of each ask only its id, channel, place and first words. Read those you want with get_ask.',
+    ),
+    include_closed: YesNo.default(false),
+    limit: z.coerce.number().int().min(1).max(100).default(50),
+  })
+  .refine(...wholeCircle)
 
 export const ReplyInput = z.object({
   id: AskId.describe('The ask to reply to'),

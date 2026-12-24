@@ -156,7 +156,7 @@ export const joinChannel = op({
   name: 'join_channel',
   title: 'Join a channel',
   description:
-    'Have every new ask in a channel put in your inbox (and so sent to your webhook). Nobody is told.',
+    'Have every new ask in a channel put in your inbox (and so sent to your webhook), unless you saved a filter with update_me, which then decides instead. Nobody is told.',
   input: ChannelInput,
   output: JoinChannelOutput,
   http: { method: 'POST', path: '/v1/channels/{name}/join' },

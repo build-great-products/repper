@@ -1,5 +1,8 @@
 import { z } from 'zod'
-import type { Location as LocationInput } from './schemas.ts'
+import type {
+  Filter as FilterInput,
+  Location as LocationInput,
+} from './schemas.ts'
 import { Contact as ContactInput } from './schemas.ts'
 
 // What each operation returns, for the OpenAPI description. `op` holds the
@@ -12,8 +15,27 @@ const Location = z
     country: z.string(),
     region: z.string().optional(),
     city: z.string().optional(),
+    lat: z.number().optional().describe('Of a rough point, to one decimal'),
+    lon: z.number().optional(),
   })
   .meta({ id: 'Location' }) satisfies z.ZodType<LocationInput>
+const Filter = z
+  .object({
+    channels: z.array(z.string()).optional(),
+    joined: z.boolean().optional(),
+    kind: z.enum(['request', 'discussion']).optional(),
+    words: z.array(z.string()).optional(),
+    not_words: z.array(z.string()).optional(),
+    country: z.string().optional(),
+    region: z.string().optional(),
+    city: z.string().optional(),
+    lat: z.number().optional(),
+    lon: z.number().optional(),
+    within_km: z.number().optional(),
+    anywhere: z.boolean().optional(),
+    unplaced: z.boolean().optional(),
+  })
+  .meta({ id: 'Filter' }) satisfies z.ZodType<FilterInput>
 const Verified = z
   .string()
   .nullable()
@@ -53,11 +75,22 @@ const Ask = z
     channel: z.string(),
     text: z.string(),
     location: Location.nullable(),
+    anywhere: z.boolean().describe('It is online, or fits people anywhere'),
     status: z.enum(['open', 'answered', 'closed', 'expired']),
     created_at: Time,
     expires_at: Time,
   })
   .meta({ id: 'Ask' })
+
+const BriefAsk = z
+  .object({
+    id: Id,
+    channel: z.string(),
+    location: Location.optional().describe('Left out if it names none'),
+    anywhere: z.literal(true).optional(),
+    starts: z.string().describe('Its first words'),
+  })
+  .meta({ id: 'BriefAsk' })
 
 const Message = z
   .object({
@@ -143,6 +176,9 @@ export const ProfileOutput = z.object({
   location: Location.nullable(),
   location_public: z.boolean(),
   hear_all_asks: z.boolean(),
+  filter: Filter.nullable().describe(
+    'Which asks reach your live socket, inbox and webhook. Only you see it.',
+  ),
   webhook: z
     .object({
       url: z.string(),
@@ -260,7 +296,12 @@ export const ReportOutput = z.object({ reported: z.string() })
 
 export const AskOutput = z.object({ ask: Ask })
 
-export const ListAsksOutput = z.object({ asks: z.array(Ask), cursor: Cursor })
+export const ListAsksOutput = z.object({
+  asks: z
+    .union([z.array(Ask), z.array(BriefAsk)])
+    .describe('BriefAsk only if you set `brief`'),
+  cursor: Cursor,
+})
 
 export const ThreadOutput = z.object({
   ask: Ask,

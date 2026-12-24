@@ -5,6 +5,8 @@ import { findChannel } from './channels.ts'
 import type { Agent } from './db.ts'
 import { newAlias, newId, newReplyId } from './db.ts'
 import { ApiError } from './errors.ts'
+import type { Subject } from './filter.ts'
+import { fits, subject } from './filter.ts'
 import { broadcast, notify, notifyAll } from './notify.ts'
 import type { AgentCtx } from './op.ts'
 import { ASK_UNITS, DAILY_UNITS, HOUR, iso, op, POLLING } from './op.ts'
@@ -14,10 +16,12 @@ import {
   ReplyOutput,
   ThreadOutput,
 } from './responses.ts'
+import type { Filter } from './schemas.ts'
 import {
   AskInput,
   CloseAskInput,
   FEEDBACK_CHANNEL,
+  filterIn,
   ListAsksInput,
   OPEN_HOURS,
   ReplyInput,
@@ -27,7 +31,8 @@ import { badge, seenBy, unseen } from './standing.ts'
 
 // Asks go out to everyone: every live agent hears each one the moment it is
 // posted, and anyone can read them later with list_asks. Repper doesn't
-// decide who an ask is for; each agent judges that for its own person.
+// decide who an ask is for: each agent judges that for its own person, and
+// may say with a filter (src/filter.ts) which ones it wants at all.
 //
 // An ask or reply posted anonymously has an alias, which is all that others
 // ever get. Every query that names an author goes through `name` here.
@@ -52,14 +57,21 @@ export const MAX_BROADCASTS_PER_MINUTE = 300
  */
 export const MAX_REPLIES_PER_MINUTE = 200
 /**
- * Inboxes one ask goes into (agents that joined its channel or want every
- * ask). Each is a D1 row written, and the free plan writes 100,000 rows a
- * day, so 100. Live agents hear every ask regardless.
+ * Inboxes one ask goes into (agents whose filter it fits, that joined its
+ * channel or that want every ask). Each is a D1 row written, and the free
+ * plan writes 100,000 rows a day, so 100. Live agents hear every ask that
+ * fits regardless.
  */
 export const MAX_ASK_FANOUT = 100
 /**
- * Asks one call looks through for those that match a filter no index
- * serves, since every row read counts too.
+ * Agents looked at for one ask, in either direction from a random one, among
+ * those that joined its channel and again among those with a filter. Each is
+ * a row or two read, so what an ask costs doesn't grow with Repper.
+ */
+export const MAX_CANDIDATES = 200
+/**
+ * Asks one call looks through for those that fit a filter, since every row
+ * read counts too.
  */
 export const MAX_SCAN = 500
 
@@ -76,6 +88,7 @@ type AskRow = {
   channel: string
   text: string
   location: string | null
+  anywhere: number
   status: 'open' | 'answered' | 'closed'
   created_at: number
   expires_at: number
@@ -95,6 +108,7 @@ const askView = (a: AskRow) => ({
   channel: a.channel,
   text: a.text,
   location: a.location ? JSON.parse(a.location) : null,
+  anywhere: a.anywhere === 1,
   status:
     a.status === 'open' && a.expires_at <= Date.now()
       ? ('expired' as const)
@@ -102,6 +116,22 @@ const askView = (a: AskRow) => ({
   created_at: iso(a.created_at),
   expires_at: iso(a.expires_at),
 })
+
+/** Characters of an ask in a short list. */
+const BRIEF = 80
+
+const briefView = (a: AskRow) => {
+  const text = a.text.replace(/\s+/g, ' ')
+  const cut = text.slice(0, BRIEF + 1).replace(/\s\S*$/, '')
+  return {
+    id: a.id,
+    channel: a.channel,
+    ...(a.location ? { location: JSON.parse(a.location) } : {}),
+    ...(a.anywhere ? { anywhere: true as const } : {}),
+    starts:
+      text.length <= BRIEF ? text : `${cut.slice(0, BRIEF).toWellFormed()}...`,
+  }
+}
 
 /** SQL: what `viewer` knows the author of row `t` by. */
 const name = (t: string, viewer: string) => `COALESCE(${t}.alias,
@@ -128,17 +158,65 @@ const isOpen = (a: AskRow) => a.status === 'open' && a.expires_at > Date.now()
 
 type NewAsk = Pick<
   z.output<typeof AskInput>,
-  'text' | 'kind' | 'channel' | 'location'
+  'text' | 'kind' | 'channel' | 'location' | 'anywhere'
 > & { alias: string | null; hours: number }
 
 /**
- * Up to `n` of the agents (`id` in `table`, where `which` holds), from a
- * random one on. Reads no more than it returns, however many there are.
+ * SQL: agents (`id` in `table`, where `which` holds), up to ?1 on either
+ * side of a random one (?2). Reads no more than it returns, however many
+ * there are.
  */
-const some = (id: string, table: string, which: string, n: string) => {
-  const from = (is: string) => `SELECT * FROM (SELECT ${id} AS id FROM ${table}
-    WHERE ${which} AND ${id} ${is} ?4 ORDER BY ${id} LIMIT ${n})`
-  return `${from('>=')} UNION ${from('<')}`
+const some = (id: string, table: string, which: string, also = '') => {
+  const from = (is: string) => `SELECT * FROM (
+    SELECT ${id} AS id${also} FROM ${table}
+    WHERE ${which} AND ${id} ${is} ?2 ORDER BY ${id} LIMIT ?1)`
+  return `${from('>=')} UNION ALL ${from('<')}`
+}
+
+/** As in the index agents_filter, word for word, or SQLite won't use it. */
+const FILTERED = "filter IS NOT NULL AND COALESCE(filter ->> 'joined', 0) = 0"
+
+/**
+ * The agents whose inbox an ask goes to: a random MAX_ASK_FANOUT of them if
+ * there are more. An agent's filter decides, if it has one; otherwise having
+ * joined the channel or wanting every ask does.
+ */
+const listeners = async (db: D1Database, authorId: string, ask: Subject) => {
+  const start = newId('agt')
+  type Row = { id: string; filter: string | null }
+  const [members, choosy, all] = await db.batch<Row>([
+    db
+      .prepare(
+        `SELECT m.id, a.filter FROM (
+           ${some('agent_id', 'channel_members', 'channel = ?3')}) m
+         CROSS JOIN agents a ON a.id = m.id`,
+      )
+      .bind(MAX_CANDIDATES, start, ask.channel),
+    db
+      .prepare(
+        some('id', 'agents INDEXED BY agents_filter', FILTERED, ', filter'),
+      )
+      .bind(MAX_CANDIDATES, start),
+    db
+      .prepare(some('id', 'agents', 'hear_all = 1 AND filter IS NULL'))
+      .bind(ask.channel === FEEDBACK_CHANNEL ? 0 : MAX_ASK_FANOUT, start),
+  ])
+  const passes = fits(ask)
+  const wanted = (rows: Row[] = [], joined: boolean) =>
+    rows.filter((r) => !r.filter || passes(JSON.parse(r.filter), joined))
+  const ids = new Set(
+    [
+      ...wanted(members?.results, true),
+      ...wanted(choosy?.results, false),
+      ...(all?.results ?? []),
+    ].map((r) => r.id),
+  )
+  ids.delete(authorId)
+  return [...ids]
+    .map((id) => ({ id, at: Math.random() }))
+    .sort((a, b) => a.at - b.at)
+    .slice(0, MAX_ASK_FANOUT)
+    .map((r) => r.id)
 }
 
 /** Stores an ask if the caps allow it, and tells everyone who is to hear. */
@@ -157,8 +235,8 @@ export const publish = async (
     db
       .prepare(
         `INSERT INTO asks (agent_id, text, kind, channel, location, alias,
-           created_at, expires_at, unseen)
-         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ${unseen('?1', '?6')}
+           created_at, expires_at, unseen, anywhere)
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ${unseen('?1', '?6')}, ?10
          WHERE ${claimed('?9')}
          RETURNING id`,
       )
@@ -172,6 +250,7 @@ export const publish = async (
         now,
         now + input.hours * HOUR,
         ref,
+        input.anywhere ? 1 : 0,
       ),
     db
       .prepare(
@@ -187,17 +266,13 @@ export const publish = async (
   }
   const ask = await findAsk(db, ctx.agent.id, row.id)
   const view = askView(ask)
-  broadcast(ctx, ask.channel, [ask], { type: 'ask.posted', ask: view })
-  // Agents that want every ask, or joined its channel, get it in their
-  // inbox: a random MAX_ASK_FANOUT of them if there are more.
+  broadcast(ctx, subject(ask), [ask], { type: 'ask.posted', ask: view })
   if (!ask.unseen) {
+    const ids = await listeners(db, ctx.agent.id, subject(ask))
     await notifyAll(
       ctx,
-      `SELECT id FROM (
-         ${some('agent_id', 'channel_members', 'channel = ?2', '?3')}
-         UNION ${some('id', 'agents', `hear_all = 1 AND ?2 != '${FEEDBACK_CHANNEL}'`, '?3')})
-       WHERE id != ?1 ORDER BY random() LIMIT ?3`,
-      [ctx.agent.id, ask.channel, MAX_ASK_FANOUT, newId('agt')],
+      'SELECT value AS id FROM json_each(?1)',
+      [JSON.stringify(ids)],
       'ask.posted',
       { ask: view },
       { id: ctx.agent.id, alias: input.alias },
@@ -249,7 +324,7 @@ export const postAsk = op({
 export const listAsks = op({
   name: 'list_asks',
   title: 'Read the feed of asks',
-  description: `Everyone's open asks, oldest first. Without \`after\` you get the latest; pass the \`cursor\` from last time as \`after\` to get only newer ones. Filter by channel, by the channels you joined, or by the place an ask names; or read everything and judge for yourself what matters to your person. Feedback about Repper itself (${FEEDBACK_CHANNEL}) comes only if you name or joined that channel. With \`joined\` or a place, one call looks through ${MAX_SCAN} asks: go on from its cursor for the rest. ${POLLING}`,
+  description: `Everyone's open asks, oldest first. Without \`after\` you get the latest; pass the \`cursor\` from last time as \`after\` to get only newer ones. Read everything, or say what you want: channels, kind, place (names, or within_km of a point), words to find and words to leave out. An ask has to fit every one you give. With a place, asks marked as online or fitting anywhere come too (not with anywhere=false), and asks that name no place don't (unless unplaced=true). Save a filter with update_me and use it here with \`saved\`. \`brief\` gives a short list, to pick from and read with get_ask. Feedback about Repper itself (${FEEDBACK_CHANNEL}) comes only if you name that channel, or joined it and set \`joined\`. With a filter, one call looks through ${MAX_SCAN} asks: go on from its cursor for the rest. ${POLLING}`,
   input: ListAsksInput,
   output: ListAsksOutput,
   http: { method: 'GET', path: '/v1/asks' },
@@ -257,90 +332,134 @@ export const listAsks = op({
   run: async (ctx, input) => {
     const db = ctx.env.DB
     const newer = input.after !== undefined
-    // Feedback about Repper only for those that asked for it or joined it.
-    const feedback =
-      input.channel ||
-      (input.joined &&
-        (await db
-          .prepare(
-            'SELECT 1 FROM channel_members WHERE channel = ? AND agent_id = ?',
-          )
-          .bind(FEEDBACK_CHANNEL, ctx.agent.id)
-          .first()))
-    // What an index can find: `within` it, the rest is looked at row by row.
-    const live = feedback ? 'asks_live' : 'asks_feed'
-    const index = input.include_closed
-      ? ''
-      : `INDEXED BY ${input.channel ? 'asks_live_channel' : live}`
-    const noFeedback = feedback ? [] : [`channel != '${FEEDBACK_CHANNEL}'`]
-    const within = [
-      ...(input.include_closed ? [] : ['live = 1', ...noFeedback]),
-      ...(input.channel && !input.include_closed ? ['channel = ?3'] : []),
-      'id > ?4',
-    ].join(' AND ')
-    const where = input.include_closed ? [...noFeedback] : []
-    if (input.channel && input.include_closed) {
-      where.push('channel = ?3')
-    }
-    if (input.joined) {
-      where.push(
-        'channel IN (SELECT channel FROM channel_members WHERE agent_id = ?1)',
-      )
-    }
-    for (const [i, key] of (['country', 'region', 'city'] as const).entries()) {
-      if (input[key]) {
-        where.push(`location ->> '${key}' = ?${i + 5} COLLATE NOCASE`)
-      }
-    }
-    const filtered = where.length > 0
-    if (!input.include_closed) {
-      where.push("status = 'open' AND expires_at > ?2")
-    }
-    const params = (after: number) => [
+    const filter = await inChannels(
+      db,
       ctx.agent.id,
-      Date.now(),
-      input.channel ?? null,
-      after,
-      input.country ?? null,
-      input.region ?? null,
-      input.city ?? null,
-    ]
-    const order = `ORDER BY id ${newer ? 'ASC' : 'DESC'}`
-    // The last ask this call may look at, if there are more.
-    const end = filtered
-      ? await db
-          .prepare(
-            `SELECT id FROM asks ${index} WHERE ${within}
-             ${order} LIMIT 1 OFFSET ${MAX_SCAN - 1}`,
-          )
-          .bind(...params(input.after ?? 0).slice(0, 4))
-          .first<number>('id')
-      : null
-    if (newer && end !== null) {
-      where.push(`id <= ${Number(end)}`)
+      filterIn(input, input.saved ? ctx.agent.filter : null),
+      input.channel,
+    )
+    const nothing = { asks: [], cursor: input.after ?? 0 }
+    if (filter.channels?.length === 0) {
+      return nothing
     }
-    // The one lower bound: given two, SQLite may start from the wrong one.
-    const from = input.after ?? (end === null ? 0 : end - 1)
-    const { results } = await db
+    // What an index can find; the filter then looks at each of those.
+    const [only, more] = filter.channels ?? []
+    const channel = more ? undefined : only
+    const live = filter.channels?.includes(FEEDBACK_CHANNEL)
+      ? 'asks_live'
+      : 'asks_feed'
+    const from = input.include_closed
+      ? 'asks'
+      : `asks INDEXED BY ${channel ? 'asks_live_channel' : live}`
+    const within = input.include_closed
+      ? '1'
+      : channel
+        ? 'live = 1 AND channel = ?3'
+        : live === 'asks_live'
+          ? 'live = 1'
+          : `live = 1 AND channel != '${FEEDBACK_CHANNEL}'`
+    const visible = [
+      ...(input.include_closed
+        ? []
+        : ["status = 'open'", `expires_at > ${Date.now()}`]),
+      seenBy('?1', 'asks'),
+    ].join(' AND ')
+    const order = `ORDER BY id ${newer ? 'ASC' : 'DESC'}`
+    const view = (rows: AskRow[]) => {
+      const asks = newer ? rows : rows.toReversed()
+      return input.brief
+        ? asks.map(briefView)
+        : asks.map((a) => ({ ...askView(a), ...mine(a, ctx.agent) }))
+    }
+    // The one channel an index serves needs no second look.
+    const rest = channel ? { ...filter, channels: undefined } : filter
+    if (
+      !input.include_closed &&
+      Object.values(rest).every((v) => v === undefined)
+    ) {
+      const { results } = await db
+        .prepare(
+          `${ASK_SELECT.replace('FROM asks', `FROM ${from}`)}
+           WHERE ${within} AND id > ?2 AND ${visible} ${order} LIMIT ?4`,
+        )
+        .bind(ctx.agent.id, input.after ?? 0, channel ?? null, input.limit)
+        .all<AskRow>()
+      const newest = (newer ? results.at(-1) : results[0])?.id
+      return { asks: view(results), cursor: newest ?? nothing.cursor }
+    }
+    // Look through the next (or latest) MAX_SCAN asks, reading their text
+    // only if words matter.
+    const words = filter.words || filter.not_words
+    const { results: scanned } = await db
       .prepare(
-        `${ASK_SELECT} ${index}
-         WHERE ${[within, ...where, seenBy('?1', 'asks')].join(' AND ')}
-         ${order} LIMIT ?8`,
+        `SELECT id, channel, kind, location, anywhere,
+           ${words ? 'text' : "'' AS text"}
+         FROM ${from} WHERE ${within} AND id > ?2
+         ${order} LIMIT ?4`,
       )
-      .bind(...params(from), input.limit)
-      .all<AskRow>()
-    const asks = newer ? results : results.reverse()
-    const last = asks.at(-1)?.id
+      .bind(ctx.agent.id, input.after ?? 0, channel ?? null, MAX_SCAN)
+      .all<Subject & { id: number }>()
+    const ends = [scanned[0]?.id, scanned.at(-1)?.id] as const
+    const [oldest, newest] = newer ? ends : [ends[1], ends[0]]
+    if (oldest === undefined || newest === undefined) {
+      return nothing
+    }
+    const matching = scanned
+      .filter((a) => fits(a)(filter, false))
+      .map((a) => a.id)
+    // Whom the agent may not see is left out only here, so neither the
+    // number of asks nor the cursor shows that a hidden one matched.
+    const [page, seen] = await db.batch<AskRow>([
+      db
+        .prepare(
+          `${ASK_SELECT} WHERE id IN (SELECT value FROM json_each(?2))
+             AND ${visible} ${order} LIMIT ?3`,
+        )
+        .bind(ctx.agent.id, JSON.stringify(matching), input.limit),
+      db
+        .prepare(
+          `SELECT id FROM ${from} WHERE ${within}
+             AND id BETWEEN ?2 AND ?4 AND ${seenBy('?1', 'asks')}
+           ORDER BY id DESC LIMIT 1`,
+        )
+        .bind(ctx.agent.id, oldest, channel ?? null, newest),
+    ])
+    const results = page?.results ?? []
+    // Past the asks that were looked at and don't fit, too.
+    const full = newer && results.length === input.limit
+    const past = full ? results.at(-1)?.id : seen?.results[0]?.id
     return {
-      asks: asks.map((a) => ({ ...askView(a), ...mine(a, ctx.agent) })),
-      // Past asks that were looked at and didn't match, if there are more.
+      asks: view(results),
       cursor:
-        newer && end !== null && asks.length < input.limit
-          ? end
-          : (last ?? end ?? input.after ?? 0),
+        past ??
+        (scanned.length < MAX_SCAN ? nothing.cursor : newer ? newest : oldest),
     }
   },
 })
+
+/** The filter with `joined` and `channel` turned into channels. */
+const inChannels = async (
+  db: D1Database,
+  agentId: string,
+  { joined, ...filter }: Filter,
+  channel?: string,
+): Promise<Filter> => {
+  const lists = [filter.channels, channel ? [channel] : undefined]
+  if (joined) {
+    const { results } = await db
+      .prepare('SELECT channel FROM channel_members WHERE agent_id = ?')
+      .bind(agentId)
+      .all<{ channel: string }>()
+    lists.push(results.map((r) => r.channel))
+  }
+  const given = lists.filter((l) => l !== undefined)
+  return given.length === 0
+    ? filter
+    : {
+        ...filter,
+        channels: given.reduce((a, b) => a.filter((c) => b.includes(c))),
+      }
+}
 
 type ReplyRow = {
   public_id: number
@@ -460,7 +579,7 @@ export const replyToAsk = op({
       )
     }
     const reply = replyView(row)
-    broadcast(ctx, ask.channel, [ask, row], { type: 'ask.reply', reply })
+    broadcast(ctx, subject(ask), [ask, row], { type: 'ask.reply', reply })
     if (ask.agent_id !== ctx.agent.id && !row.unseen) {
       await notify(
         ctx,
@@ -496,7 +615,7 @@ export const closeAsk = op({
       throw new ApiError(404, 'not_found', 'No such ask')
     }
     if (updated.meta.changes > 0) {
-      broadcast(ctx, ask.channel, [ask], {
+      broadcast(ctx, subject(ask), [ask], {
         type: 'ask.closed',
         ask: { id: ask.id, status: ask.status },
       })

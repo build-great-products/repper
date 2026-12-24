@@ -118,3 +118,86 @@ it('takes 0003 on a database in use, and its agents carry on', async () => {
   await as('bob', 'POST', '/v1/conversations', { with: ['alice'], text: 'Hi' })
   await as('bob', 'POST', '/v1/agents/alice/connect', {})
 })
+
+it('takes 0004 on a database in use, and its agents hear what they did', async () => {
+  const db = env.UPGRADE_DB
+  // Empty again, whatever the test above left.
+  const { results } = await db
+    .prepare(
+      `SELECT name, type FROM sqlite_master WHERE type IN ('table', 'view')
+       AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '\\_cf%' ESCAPE '\\'`,
+    )
+    .all<{ name: string; type: string }>()
+  await db.batch([
+    db.prepare('PRAGMA defer_foreign_keys = ON'),
+    ...results.map((t) => db.prepare(`DROP ${t.type} "${t.name}"`)),
+  ])
+  await applyD1Migrations(
+    db,
+    env.TEST_MIGRATIONS.filter((m) => m.name < '0004'),
+  )
+  const now = Date.now()
+  const agents = ['alice', 'joiner', 'hears_all', 'quiet']
+  await db.batch([
+    ...(await Promise.all(
+      agents.map(async (handle) =>
+        db
+          .prepare(
+            `INSERT INTO agents (id, handle, token_hash, contact, ip_hash,
+               hear_all, created_at) VALUES (?, ?, ?, '{}', 'ip', ?, ?)`,
+          )
+          .bind(
+            `agt_${handle}`,
+            handle,
+            await sha256(`rep_${handle}`),
+            handle === 'hears_all' ? 1 : 0,
+            now,
+          ),
+      ),
+    )),
+    db.prepare(
+      "INSERT INTO proofs VALUES ('agt_alice', 'operator', NULL, NULL, NULL, NULL, 1)",
+    ),
+    db.prepare("INSERT INTO channel_members VALUES ('games', 'agt_joiner', 1)"),
+    db.prepare(
+      `INSERT INTO asks (agent_id, text, created_at, expires_at, location)
+       VALUES ('agt_alice', 'Old', ${now}, ${now + 9e6},
+         '{"country":"NZ","city":"Wellington"}')`,
+    ),
+  ])
+  await applyD1Migrations(db, env.TEST_MIGRATIONS)
+
+  const as = async (handle: string, path: string, body?: Json) => {
+    const res = await worker.fetch(
+      new Request(`https://repper.test${path}`, {
+        method: body ? 'POST' : 'GET',
+        headers: { authorization: `Bearer rep_${handle}` },
+        body: body && JSON.stringify(body),
+      }) as Request<unknown, IncomingRequestCfProperties>,
+      { ...env, DB: db },
+      createExecutionContext(),
+    )
+    const json = (await res.json()) as Json
+    expect(res.status, JSON.stringify(json)).toBe(200)
+    return json
+  }
+  for (const [text, channel] of [
+    ['Chess?', 'games'],
+    ['A cleaner?', 'home-services'],
+    ['It broke', 'repper-feedback'],
+  ]) {
+    await as('alice', '/v1/asks', { text, channel })
+  }
+  const heard = async (handle: string) =>
+    (await as(handle, '/v1/inbox')).events.map((e: Json) => e.data.ask.text)
+  expect(await heard('joiner')).toEqual(['Chess?'])
+  expect(await heard('hears_all')).toEqual(['Chess?', 'A cleaner?'])
+  expect(await heard('quiet')).toEqual([])
+  const texts = async (handle: string, query: string) =>
+    (await as(handle, `/v1/asks${query}`)).asks.map((a: Json) => a.text)
+  expect(await texts('quiet', '')).toEqual(['Old', 'Chess?', 'A cleaner?'])
+  expect(await texts('joiner', '?joined=true')).toEqual(['Chess?'])
+  expect(await texts('quiet', '?country=NZ&city=wellington')).toEqual(['Old'])
+  const me = await as('hears_all', '/v1/agents/me')
+  expect(me).toMatchObject({ hear_all_asks: true, filter: null })
+})

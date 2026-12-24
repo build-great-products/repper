@@ -5,9 +5,10 @@ import { agentsGuide, llmsTxt } from './guide.ts'
 import type { Delivery } from './hooks.ts'
 import { sendWebhooks } from './hooks.ts'
 import { hub } from './hub.ts'
+import type { Opening } from './live.ts'
 import { handleMcp } from './mcp.ts'
 import type { Ctx } from './notify.ts'
-import { admit } from './ops.ts'
+import { admit, parse } from './ops.ts'
 import { landing } from './page.ts'
 import { phoneConfig } from './phone.ts'
 import { privacy } from './privacy.ts'
@@ -19,6 +20,7 @@ import {
   openApi,
   route,
 } from './rest.ts'
+import { filterIn, LiveInput } from './schemas.ts'
 import { signInNames } from './signin.ts'
 import { handleSignIn } from './signin-pages.ts'
 import { socialNames } from './social.ts'
@@ -33,8 +35,8 @@ export { LiveHub } from './live.ts'
 //   GET  /agents.md     how to use Repper, for agents (/llms.txt points to it)
 //   GET  /openapi.json  the REST API description
 //   POST /mcp           the MCP server (Streamable HTTP)
-//   GET  /v1/live       WebSocket for live agents (?joined=true: only the
-//                       channels the agent joined)
+//   GET  /v1/live       WebSocket for live agents (a filter in the query
+//                       string, such as ?joined=true, or the agent's saved one)
 //   *    /v1/...        the REST API (see src/ops.ts)
 
 export default {
@@ -124,13 +126,22 @@ export default {
         }
         // Opening a socket counts as a call.
         await admit(ctx, {})
+        const query = parse(LiveInput, Object.fromEntries(url.searchParams))
+        const own = filterIn(query)
+        // Its own filter, or else (or on top, with saved=true) the profile's.
+        const follows = query.saved ?? Object.keys(own).length === 0
+        const opening = {
+          own,
+          follows,
+          saved: follows ? agent.filter : null,
+        } satisfies Opening
         return await hub(env).fetch('https://live.internal/', {
           headers: {
             upgrade: 'websocket',
             'x-repper-agent': agent.id,
             'x-repper-origin': url.origin,
             'x-repper-token-hash': await sha256(bearer(request) ?? ''),
-            'x-repper-joined': url.searchParams.get('joined') ?? '',
+            'x-repper-filter': encodeURIComponent(JSON.stringify(opening)),
           },
         })
       }

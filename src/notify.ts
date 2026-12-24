@@ -1,4 +1,5 @@
 import type { Agent } from './db.ts'
+import type { Subject } from './filter.ts'
 import { hub } from './hub.ts'
 import { shown } from './standing.ts'
 
@@ -180,16 +181,17 @@ export type Said = {
 }
 
 /**
- * Tells every live agent about something said in public. `said` is the ask,
- * then the reply if it is one: each must be visible.
+ * Tells every live agent about something said in public, if the ask it is
+ * `about` fits what the agent wants. `said` is that ask, then the reply if it
+ * is one: each must be visible.
  */
 export const broadcast = (
   ctx: Ctx,
-  channel: string,
+  about: Subject,
   said: Said[],
   event: Record<string, unknown>,
 ) => {
   if (!said.some((s) => s.unseen)) {
-    ctx.waitUntil(hub(ctx.env).broadcast(channel, said, event))
+    ctx.waitUntil(hub(ctx.env).broadcast(about, said, event))
   }
 }

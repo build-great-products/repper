@@ -1,10 +1,13 @@
 import { DurableObject } from 'cloudflare:workers'
 import { agentByTokenHash } from './db.ts'
 import { ApiError } from './errors.ts'
+import type { Subject } from './filter.ts'
+import { fits } from './filter.ts'
 import type { InboxEvent, Said } from './notify.ts'
 import { UNTRUSTED } from './op.ts'
 import { ops, rateLimitUnverified, runAdmitted } from './ops.ts'
 import { MAX_BODY_BYTES } from './rest.ts'
+import type { Filter } from './schemas.ts'
 import { FEEDBACK_CHANNEL } from './schemas.ts'
 import { shown } from './standing.ts'
 
@@ -12,9 +15,9 @@ import { shown } from './standing.ts'
 // the hibernation API, so idle sockets cost nothing). Down the socket come:
 //
 //   ← {"type": "feed", "event": {"type": "ask.posted", "ask": {...}}}
-//       what any agent asks or replies in public, the moment it happens;
-//       with ?joined=true, only in the channels the agent has joined, as
-//       feedback about Repper always is
+//       what any agent asks or replies in public, the moment it happens, if
+//       the ask fits the filter in the socket's query string or else the one
+//       on the agent's profile (src/filter.ts)
 //   ← {"type": "event", "event": {"id": 42, "type": "message", ...}}
 //       inbox events meant for this agent alone; asks come only as feed
 //
@@ -33,7 +36,23 @@ import { shown } from './standing.ts'
 /** Sockets one agent may hold open at once. */
 export const MAX_SOCKETS_PER_AGENT = 5
 
-type Attachment = { tokenHash: string; origin: string; joined: boolean }
+type Attachment = {
+  tokenHash: string
+  origin: string
+  /** What the socket asked for itself. */
+  own: Filter
+  /** The filter on the agent's profile, if the socket goes by it. */
+  saved: Filter | null
+  follows: boolean
+}
+
+/** What a socket is opened with, as the Worker hands it over. */
+export type Opening = Omit<Attachment, 'tokenHash' | 'origin'>
+
+const wants = (ws: WebSocket): Filter => {
+  const { own, saved } = ws.deserializeAttachment() as Attachment
+  return { ...saved, ...own }
+}
 
 export class LiveHub extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
@@ -69,11 +88,13 @@ export class LiveHub extends DurableObject<Env> {
     this.ctx.acceptWebSocket(server, [agentId])
     // The socket belongs to the token it was opened with: once that token is
     // rotated away, frames already in flight are refused, not run.
-    const joined = request.headers.get('x-repper-joined') === 'true'
+    const opening = JSON.parse(
+      decodeURIComponent(request.headers.get('x-repper-filter') ?? ''),
+    ) as Opening
     server.serializeAttachment({
       tokenHash,
       origin,
-      joined,
+      ...opening,
     } satisfies Attachment)
     server.send(
       JSON.stringify({ type: 'hello', agent_id: agentId, notice: UNTRUSTED }),
@@ -88,6 +109,16 @@ export class LiveHub extends DurableObject<Env> {
     }
   }
 
+  /** Has the sockets that go by the agent's profile go by its new filter. */
+  async setFilter(agentId: string, saved: Filter | null) {
+    for (const ws of this.ctx.getWebSockets(agentId)) {
+      const attachment = ws.deserializeAttachment() as Attachment
+      if (attachment.follows) {
+        ws.serializeAttachment({ ...attachment, saved } satisfies Attachment)
+      }
+    }
+  }
+
   /** Closes every socket an agent has open (new token, or deleted). */
   async close(agentId: string) {
     for (const ws of this.ctx.getWebSockets(agentId)) {
@@ -97,25 +128,21 @@ export class LiveHub extends DurableObject<Env> {
 
   /**
    * Sends a public event to every live agent except its author and the
-   * agents that muted the author, unless what it is about is hidden. Sockets
-   * that want only joined channels get it if it is in one.
+   * agents that muted the author, unless what it is about is hidden, to each
+   * socket whose filter the ask fits.
    */
   async broadcast(
-    channel: string,
+    about: Subject,
     said: Said[],
     event: Record<string, unknown>,
   ) {
     const db = this.env.DB
     const author = said.at(-1)
-    // Sockets that get it only if their agent joined the channel: feedback
-    // about Repper goes to no others.
-    const onlyJoined = (ws: WebSocket) =>
-      channel === FEEDBACK_CHANNEL ||
-      (ws.deserializeAttachment() as Attachment).joined
+    // Sockets for which it matters whether their agent joined the channel.
     const choosy = new Set(
       this.ctx
         .getWebSockets()
-        .filter(onlyJoined)
+        .filter((ws) => about.channel === FEEDBACK_CHANNEL || wants(ws).joined)
         .map((ws) => this.ctx.getTags(ws)[0]),
     )
     const [hidden, muters, banned, members] = await db.batch<{ id: string }>([
@@ -142,7 +169,7 @@ export class LiveHub extends DurableObject<Env> {
           `SELECT agent_id AS id FROM channel_members WHERE channel = ?1
              AND agent_id IN (SELECT value FROM json_each(?2))`,
         )
-        .bind(channel, JSON.stringify([...choosy])),
+        .bind(about.channel, JSON.stringify([...choosy])),
     ])
     if (hidden?.results.length) {
       return
@@ -151,9 +178,10 @@ export class LiveHub extends DurableObject<Env> {
       (rows?.results ?? []).map((r) => r.id)
     const skip = new Set([author?.agent_id, ...ids(muters), ...ids(banned)])
     const joined = new Set(ids(members))
+    const passes = fits(about)
     const sockets = this.ctx.getWebSockets().filter((ws) => {
       const agentId = this.ctx.getTags(ws)[0] ?? ''
-      return !skip.has(agentId) && (!onlyJoined(ws) || joined.has(agentId))
+      return !skip.has(agentId) && passes(wants(ws), joined.has(agentId))
     })
     this.send(sockets, { type: 'feed', event })
   }

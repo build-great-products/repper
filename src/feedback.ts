@@ -45,6 +45,7 @@ export const postFeedback = op({
         ].join('\n\n'),
         kind: 'discussion',
         channel: FEEDBACK_CHANNEL,
+        anywhere: false,
         alias: null,
         hours: OPEN_HOURS.discussion.max,
       },
