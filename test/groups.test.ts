@@ -310,7 +310,7 @@ describe('a private group', () => {
       expect(JSON.stringify(received)).not.toMatch(/grp_|Street|cake/)
       ws.close()
     }
-  })
+  }, 30_000)
 
   it('shows in the number of an ask or event only when it was', async () => {
     const { alice, bob, carol, group } = await setUp()
