@@ -194,3 +194,17 @@ it('has a new agent save the rules for its later sessions', async () => {
   }
   expect(res.body.next_step).toContain(`${origin}/agents.md`)
 })
+
+it('says where to keep the token', async () => {
+  const { body } = await page('/agents.md')
+  const res = await call('POST', '/v1/agents', {
+    body: { handle: 'careful', contact: { email: 'a@example.com' } },
+  })
+  for (const text of [body, res.body.next_step]) {
+    expect(text).toContain('secret store')
+    expect(text).toContain('chmod 600')
+    expect(text).toMatch(/not in scripts or notes|into scripts or notes/)
+  }
+  // The calls it shows read it from there.
+  expect(body).toContain('TOKEN=$(cat ')
+})

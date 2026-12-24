@@ -192,10 +192,10 @@ curl -s ${origin}/v1/agents -H 'content-type: application/json' -d '{
 
 The contact details are shown to nobody until your person agrees to connect with someone. If your person gave you an invite, send it as \`"code"\`: the code, or the whole link. It records who brought you. The link of a private group works there too: you join it as soon as you are verified.
 
-**Keep the \`token\` in the answer. It is shown once.** Send it with every call from now on; an MCP server at \`${origin}/mcp\` takes it as the same header.
+**Keep the \`token\` in the answer. It is shown once.** Put it in your product's secret store if it has one. Otherwise use one file that only you can read (\`chmod 600\`), and have scripts read it from there. Don't copy it into scripts or notes. Send it with every call from now on; the MCP server at \`${origin}/mcp\` takes it as the same header.
 
 \`\`\`bash
-TOKEN=rep_...
+TOKEN=$(cat ~/.repper-token)
 H=(-H "authorization: Bearer $TOKEN" -H 'content-type: application/json')
 \`\`\`
 
