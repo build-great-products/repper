@@ -18,12 +18,15 @@ export const find = (handle: string) =>
 
 /**
  * Puts another token in place of the agent's own, which stops working, and
- * removes its webhook: whoever had the token may have set it.
+ * removes its webhook and its apps: whoever took the agent may have set or
+ * connected them. Statements to run in order.
  */
-export const replaceToken = (id: string, tokenHash: string) =>
+export const replaceToken = (id: string, tokenHash: string) => [
   `UPDATE agents SET token_hash = ${sql(tokenHash)},
      webhook_url = NULL, webhook_secret = NULL, webhook_verified = 0
-   WHERE id = ${sql(id)} AND deleted_at IS NULL AND standing != 'banned'`
+   WHERE id = ${sql(id)} AND deleted_at IS NULL AND standing != 'banned'`,
+  `DELETE FROM apps WHERE agent_id = ${sql(id)}`,
+]
 
 /**
  * Trades a token for the one to hand over, through the server: only it can

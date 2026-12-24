@@ -40,7 +40,9 @@ const cleanName = (name: unknown) =>
   typeof name === 'string'
     ? [...name.replace(/[\p{C}\p{Z}\s]+/gu, ' ').trim()]
         .slice(0, MAX_NAME)
-        .join('') || null
+        .join('')
+        // Cut at a space, it has to come out the same when cleaned again.
+        .trim() || null
     : null
 
 const parseUrl = (text: unknown) => {

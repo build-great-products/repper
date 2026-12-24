@@ -183,6 +183,8 @@ describe('a link that is gone', () => {
       expect([...headers]).toEqual([
         ['cache-control', 'no-store'],
         ['location', 'https://repper.test/'],
+        // On every answer over https.
+        ['strict-transport-security', 'max-age=31536000'],
       ])
       const refusal = await join('erin', link)
       expect(refusal.body.error.code, link).toBe('invite_unknown')

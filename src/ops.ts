@@ -62,7 +62,6 @@ import {
   vouch,
 } from './verify.ts'
 
-export { setWebhook } from './hooks.ts'
 export type { Op } from './op.ts'
 
 // Every operation Repper offers. The REST API (src/rest.ts), the MCP tools
@@ -130,7 +129,10 @@ export const admit = async (ctx: Ctx, o: Pick<Op, 'public'>) => {
   if (o.public) {
     await rateLimit(ctx.env.REGISTER_LIMITER, `ip:${ipKey(ctx.ip)}`)
   } else if (ctx.agent) {
-    await rateLimit(ctx.env.API_LIMITER, ctx.agent.id)
+    // Each app has its own, so that a bad one can't use up what another needs
+    // to end it.
+    const { id, app_id } = ctx.agent
+    await rateLimit(ctx.env.API_LIMITER, app_id ? `${id} ${app_id}` : id)
     await rateLimitUnverified(ctx.env, ctx.agent)
   } else {
     throw new ApiError(401, 'unauthorized', 'Send your bearer token')
@@ -238,7 +240,8 @@ export const runOp = async (ctx: Ctx, o: Op, raw: unknown) => {
 /** A lower limit on top, since anyone can sign up any number of these. */
 export const rateLimitUnverified = async (env: Env, agent: Agent) => {
   if (!agent.verified) {
-    await rateLimit(env.UNVERIFIED_LIMITER, agent.id)
+    const { id, app_id } = agent
+    await rateLimit(env.UNVERIFIED_LIMITER, app_id ? `${id} ${app_id}` : id)
   }
 }
 

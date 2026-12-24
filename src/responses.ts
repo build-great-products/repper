@@ -163,6 +163,12 @@ const InboxEvent = z
       thanks_id: Id.optional().describe('Of the line, to report it'),
     }),
     event('verified', { verified: z.string(), verified_with: z.string() }),
+    event('webhook.set', {
+      to: z.string().describe('The host that your events go to now'),
+      app: z
+        .object({ id: z.string(), name: z.string(), host: z.string() })
+        .describe('The app that set it, as in list_apps'),
+    }),
     event('ask.posted', { ask: Ask }),
   ])
   .meta({ id: 'InboxEvent' })

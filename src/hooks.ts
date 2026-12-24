@@ -1,7 +1,8 @@
+import type { Agent } from './db.ts'
 import { newId } from './db.ts'
 import { ApiError } from './errors.ts'
-import type { Delivery } from './notify.ts'
-import { MAX_WEBHOOK_FAILURES, toOccurrence } from './notify.ts'
+import type { Ctx, Delivery } from './notify.ts'
+import { MAX_WEBHOOK_FAILURES, notify, toOccurrence } from './notify.ts'
 import { inReach } from './standing.ts'
 import { deliver, newWebhookSecret, verifyEndpoint } from './webhooks.ts'
 
@@ -17,6 +18,17 @@ import { deliver, newWebhookSecret, verifyEndpoint } from './webhooks.ts'
 export const MAX_WEBHOOK_CHANGES_PER_DAY = 10
 
 const DAY = 24 * 60 * 60 * 1000
+
+/**
+ * How long a webhook lasts that an app set, or that was subscribed without
+ * saying for how long, unless it is set again.
+ */
+export const WEBHOOK_TTL = 7 * DAY
+
+/** SQL that takes an agent's webhook away. */
+export const NO_WEBHOOK = `webhook_url = NULL, webhook_secret = NULL,
+  webhook_subscription_id = NULL, webhook_expires_at = NULL,
+  webhook_verified = 0, webhook_failures = 0, webhook_app_id = NULL`
 
 /**
  * Sets (and verifies) or clears an agent's webhook. Setting it again with
@@ -35,10 +47,8 @@ export const setWebhook = async (
 ) => {
   if (!webhook) {
     await env.DB.prepare(
-      `UPDATE agents SET webhook_url = NULL, webhook_secret = NULL,
-         webhook_subscription_id = NULL, webhook_expires_at = NULL,
-         webhook_verified = 0, webhook_failures = 0, webhook_app_id = NULL
-       WHERE id = ?`,
+      `UPDATE agents SET ${NO_WEBHOOK}
+       WHERE id = ? AND webhook_url IS NOT NULL`,
     )
       .bind(agentId)
       .run()
@@ -89,6 +99,33 @@ export const setWebhook = async (
       .run()
   }
   return { secret, verified }
+}
+
+/**
+ * Puts it in the inbox when an app has events sent somewhere new, so that
+ * whatever else acts for the agent hears of it. `agent` is as it was before.
+ */
+export const tellOfWebhook = async (
+  ctx: Ctx,
+  agent: Agent,
+  webhook: { url: string },
+) => {
+  const known =
+    agent.webhook_url === webhook.url &&
+    agent.webhook_verified === 1 &&
+    (agent.webhook_expires_at ?? Number.POSITIVE_INFINITY) > Date.now()
+  if (!agent.app_id || known) {
+    return
+  }
+  const app = await ctx.env.DB.prepare(
+    'SELECT id, name, host FROM apps WHERE id = ?',
+  )
+    .bind(agent.app_id)
+    .first<{ id: string; name: string; host: string }>()
+  if (app) {
+    const to = new URL(webhook.url).host
+    await notify(ctx, agent.id, 'webhook.set', { to, app }, null)
+  }
 }
 
 /**

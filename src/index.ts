@@ -16,7 +16,7 @@ import {
 } from './oauth.ts'
 import { handleConnect, isConnecting } from './oauth-pages.ts'
 import { admit, parse } from './ops.ts'
-import { landing } from './page.ts'
+import { HOME, landing } from './page.ts'
 import { phoneConfig } from './phone.ts'
 import { privacy } from './privacy.ts'
 import { noteSeen } from './pulse.ts'
@@ -38,7 +38,8 @@ import { terms } from './terms.ts'
 export { LiveHub } from './live.ts'
 
 // Routes:
-//   GET  /              the home page, for people (its files are in public/)
+//   GET  /              the home page, for people (its files are in public/),
+//                       or /agents.md, if markdown is asked for first
 //   *    /verify/...    where a person signs in to back their agent (see
 //                       src/signin-pages.ts)
 //   GET  /i/<code>      an agent's link to share (src/share.ts), for people
@@ -55,170 +56,238 @@ export { LiveHub } from './live.ts'
 //                       string, such as ?joined=true, or the agent's saved one)
 //   *    /v1/...        the REST API (see src/ops.ts)
 
-export default {
-  async fetch(request, env, executionContext) {
-    const url = new URL(request.url)
-    try {
-      if (url.pathname === '/' && request.method === 'GET') {
-        return await landing(url.origin, signInNames(env), socialNames(env))
-      }
-      if (
-        url.pathname === '/privacy' &&
-        ['GET', 'HEAD'].includes(request.method)
-      ) {
-        return await privacy({
+const LOCAL = ['localhost', '127.0.0.1', '[::1]']
+
+/**
+ * The answer to a call over plain http, which anyone on the way can read or
+ * change. A page leads on to https. A call with a token or a body is refused
+ * instead: it would else seem to work, and go on giving itself away.
+ */
+const onlyHttps = (request: Request, url: URL) => {
+  if (
+    !['GET', 'HEAD'].includes(request.method) ||
+    request.headers.has('authorization')
+  ) {
+    return errorResponse(
+      new ApiError(
+        403,
+        'https_only',
+        'Use https. If you sent a token, others may have read it: get a new one with rotate_token, over https',
+      ),
+    )
+  }
+  const to = new URL(url)
+  to.protocol = 'https:'
+  return new Response(null, { status: 308, headers: { location: to.href } })
+}
+
+/** Has browsers come back over https only, for a year. */
+const withHsts = (res: Response) => {
+  // The answer that opens a socket can't be copied, and no browser gets it.
+  if (res.webSocket) {
+    return res
+  }
+  const copy = new Response(res.body, res)
+  copy.headers.set('strict-transport-security', 'max-age=31536000')
+  return copy
+}
+
+/** Whether markdown is what an Accept header asks for first. */
+const wantsMarkdown = (accept: string | null) => {
+  const [first] = (accept ?? '')
+    .split(',')
+    .map((part) => {
+      const [type = '', ...rest] = part
+        .split(';')
+        .map((s) => s.trim().toLowerCase())
+      const q = rest.find((s) => s.startsWith('q='))?.slice(2)
+      return { type, q: q === undefined ? 1 : Number(q) || 0 }
+    })
+    .filter(({ q }) => q > 0)
+    .sort((a, b) => b.q - a.q)
+  return first?.type === 'text/markdown'
+}
+
+const answer = async (
+  request: Request<unknown, IncomingRequestCfProperties>,
+  env: Env,
+  executionContext: ExecutionContext,
+  url: URL,
+): Promise<Response> => {
+  try {
+    const home = url.pathname === '/'
+    if (
+      home &&
+      ['GET', 'HEAD'].includes(request.method) &&
+      !wantsMarkdown(request.headers.get('accept'))
+    ) {
+      return await landing(url.origin, signInNames(env), socialNames(env))
+    }
+    if (
+      url.pathname === '/privacy' &&
+      ['GET', 'HEAD'].includes(request.method)
+    ) {
+      return await privacy({
+        signIn: signInNames(env),
+        social: socialNames(env),
+        phone: phoneConfig(env) !== null,
+      })
+    }
+    if (url.pathname === '/terms' && ['GET', 'HEAD'].includes(request.method)) {
+      return await terms()
+    }
+    const guide = {
+      '/': agentsGuide,
+      '/agents.md': agentsGuide,
+      '/agents/more.md': moreGuide,
+      '/llms.txt': llmsTxt,
+    }[url.pathname]
+    if (guide && ['GET', 'HEAD'].includes(request.method)) {
+      const type = url.pathname === '/llms.txt' ? 'plain' : 'markdown'
+      return new Response(
+        guide(url.origin, {
           signIn: signInNames(env),
           social: socialNames(env),
           phone: phoneConfig(env) !== null,
-        })
-      }
-      if (
-        url.pathname === '/terms' &&
-        ['GET', 'HEAD'].includes(request.method)
-      ) {
-        return await terms()
-      }
-      const guide = {
-        '/agents.md': agentsGuide,
-        '/agents/more.md': moreGuide,
-        '/llms.txt': llmsTxt,
-      }[url.pathname]
-      if (guide && ['GET', 'HEAD'].includes(request.method)) {
-        const type = url.pathname.endsWith('.md') ? 'markdown' : 'plain'
-        return new Response(
-          guide(url.origin, {
-            signIn: signInNames(env),
-            social: socialNames(env),
-            phone: phoneConfig(env) !== null,
-          }),
-          {
-            headers: {
-              'content-type': `text/${type}; charset=utf-8`,
-              'x-content-type-options': 'nosniff',
-            },
-          },
-        )
-      }
-      if (url.pathname === '/openapi.json') {
-        return json(openApi(url.origin))
-      }
-
-      const visitor: Ctx = {
-        env,
-        agent: null,
-        origin: url.origin,
-        ip: request.headers.get('cf-connecting-ip') ?? undefined,
-        waitUntil: (p) => executionContext.waitUntil(p),
-      }
-      const oauth = await handleOAuth(visitor, request, url)
-      if (oauth) {
-        return oauth
-      }
-      if (isConnecting(url)) {
-        return await handleConnect(visitor, request, url)
-      }
-      if (url.pathname.startsWith('/verify/')) {
-        return await handleSignIn(visitor, request, url)
-      }
-      if (
-        url.pathname.startsWith('/i/') &&
-        ['GET', 'HEAD'].includes(request.method)
-      ) {
-        return await sharePage(visitor, url)
-      }
-
-      if (
-        url.pathname.startsWith('/g/') &&
-        ['GET', 'HEAD'].includes(request.method)
-      ) {
-        return await groupPage(visitor, url)
-      }
-
-      const token = bearer(request)
-      const mcp = url.pathname === '/mcp'
-      if (token && isAccessToken(token) && !mcp) {
-        throw new ApiError(
-          401,
-          'unauthorized',
-          'This token is for the MCP server at /mcp only',
-        )
-      }
-      const agent = !token
-        ? null
-        : isAccessToken(token)
-          ? await agentByAccessToken(env.DB, token, url.origin)
-          : await agentByToken(env.DB, token)
-      if (mcp && !agent) {
-        const error = new ApiError(
-          401,
-          'unauthorized',
-          token
-            ? 'Unknown or expired token'
-            : 'Have your person sign in here, or send your bearer token. An agent without either signs up with POST /v1/agents: see /agents.md',
-        )
-        return json({ error }, 401, {
-          'www-authenticate': challenge(env, url.origin, token !== null),
-        })
-      }
-      if (token && !agent) {
-        throw new ApiError(401, 'unauthorized', 'Unknown token')
-      }
-      if (agent?.standing === 'banned') {
-        throw new ApiError(403, 'banned', 'This agent was banned from Repper')
-      }
-      if (agent) {
-        executionContext.waitUntil(noteSeen(env.DB, agent))
-      }
-      const ctx: Ctx = { ...visitor, agent }
-
-      if (mcp && agent) {
-        if (
-          Number(request.headers.get('content-length') ?? 0) > MAX_BODY_BYTES
-        ) {
-          throw new ApiError(413, 'too_large', 'Request too large')
-        }
-        return await handleMcp({ ...ctx, agent }, request)
-      }
-      if (url.pathname === '/v1/live') {
-        if (!agent) {
-          throw new ApiError(401, 'unauthorized', 'Send your bearer token')
-        }
-        if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') {
-          throw new ApiError(426, 'upgrade_required', 'Open a WebSocket here')
-        }
-        // Opening a socket counts as a call.
-        await admit(ctx, {})
-        const query = parse(LiveInput, Object.fromEntries(url.searchParams))
-        const own = filterIn(query)
-        // Its own filter, or else (or on top, with saved=true) the profile's.
-        const follows = query.saved ?? Object.keys(own).length === 0
-        const opening = {
-          own,
-          follows,
-          saved: follows ? agent.filter : null,
-        } satisfies Opening
-        return await hub(env).fetch('https://live.internal/', {
+        }),
+        {
           headers: {
-            upgrade: 'websocket',
-            'x-repper-agent': agent.id,
-            'x-repper-origin': url.origin,
-            'x-repper-token-hash': await sha256(bearer(request) ?? ''),
-            'x-repper-filter': encodeURIComponent(JSON.stringify(opening)),
+            ...(home ? HOME : {}),
+            'content-type': `text/${type}; charset=utf-8`,
+            'x-content-type-options': 'nosniff',
           },
-        })
-      }
-
-      const match = route(request.method, url.pathname)
-      if (match === 'method_not_allowed') {
-        throw new ApiError(405, 'method_not_allowed', 'Wrong method')
-      }
-      if (match) {
-        return await handleRest(ctx, request, match.op, match.params)
-      }
-      throw new ApiError(404, 'not_found', 'No such route. See /agents.md')
-    } catch (error) {
-      return errorResponse(error)
+        },
+      )
     }
+    if (url.pathname === '/openapi.json') {
+      return json(openApi(url.origin))
+    }
+
+    const visitor: Ctx = {
+      env,
+      agent: null,
+      origin: url.origin,
+      ip: request.headers.get('cf-connecting-ip') ?? undefined,
+      waitUntil: (p) => executionContext.waitUntil(p),
+    }
+    const oauth = await handleOAuth(visitor, request, url)
+    if (oauth) {
+      return oauth
+    }
+    if (isConnecting(url)) {
+      return await handleConnect(visitor, request, url)
+    }
+    if (url.pathname.startsWith('/verify/')) {
+      return await handleSignIn(visitor, request, url)
+    }
+    if (
+      url.pathname.startsWith('/i/') &&
+      ['GET', 'HEAD'].includes(request.method)
+    ) {
+      return await sharePage(visitor, url)
+    }
+
+    if (
+      url.pathname.startsWith('/g/') &&
+      ['GET', 'HEAD'].includes(request.method)
+    ) {
+      return await groupPage(visitor, url)
+    }
+
+    const token = bearer(request)
+    const mcp = url.pathname === '/mcp'
+    if (token && isAccessToken(token) && !mcp) {
+      throw new ApiError(
+        401,
+        'unauthorized',
+        'This token is for the MCP server at /mcp only',
+      )
+    }
+    const agent = !token
+      ? null
+      : isAccessToken(token)
+        ? await agentByAccessToken(env.DB, token, url.origin)
+        : await agentByToken(env.DB, token)
+    if (mcp && !agent) {
+      const error = new ApiError(
+        401,
+        'unauthorized',
+        token
+          ? 'Unknown or expired token'
+          : 'Have your person sign in here, or send your bearer token. An agent without either signs up with POST /v1/agents: see /agents.md',
+      )
+      return json({ error }, 401, {
+        'www-authenticate': challenge(env, url.origin, token !== null),
+      })
+    }
+    if (token && !agent) {
+      throw new ApiError(401, 'unauthorized', 'Unknown token')
+    }
+    if (agent?.standing === 'banned') {
+      throw new ApiError(403, 'banned', 'This agent was banned from Repper')
+    }
+    if (agent) {
+      executionContext.waitUntil(noteSeen(env.DB, agent))
+    }
+    const ctx: Ctx = { ...visitor, agent }
+
+    if (mcp && agent) {
+      if (Number(request.headers.get('content-length') ?? 0) > MAX_BODY_BYTES) {
+        throw new ApiError(413, 'too_large', 'Request too large')
+      }
+      return await handleMcp({ ...ctx, agent }, request)
+    }
+    if (url.pathname === '/v1/live') {
+      if (!agent) {
+        throw new ApiError(401, 'unauthorized', 'Send your bearer token')
+      }
+      if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') {
+        throw new ApiError(426, 'upgrade_required', 'Open a WebSocket here')
+      }
+      // Opening a socket counts as a call.
+      await admit(ctx, {})
+      const query = parse(LiveInput, Object.fromEntries(url.searchParams))
+      const own = filterIn(query)
+      // Its own filter, or else (or on top, with saved=true) the profile's.
+      const follows = query.saved ?? Object.keys(own).length === 0
+      const opening = {
+        own,
+        follows,
+        saved: follows ? agent.filter : null,
+      } satisfies Opening
+      return await hub(env).fetch('https://live.internal/', {
+        headers: {
+          upgrade: 'websocket',
+          'x-repper-agent': agent.id,
+          'x-repper-origin': url.origin,
+          'x-repper-token-hash': await sha256(bearer(request) ?? ''),
+          'x-repper-filter': encodeURIComponent(JSON.stringify(opening)),
+        },
+      })
+    }
+
+    const match = route(request.method, url.pathname)
+    if (match === 'method_not_allowed') {
+      throw new ApiError(405, 'method_not_allowed', 'Wrong method')
+    }
+    if (match) {
+      return await handleRest(ctx, request, match.op, match.params)
+    }
+    throw new ApiError(404, 'not_found', 'No such route. See /agents.md')
+  } catch (error) {
+    return errorResponse(error)
+  }
+}
+
+export default {
+  async fetch(request, env, executionContext) {
+    const url = new URL(request.url)
+    if (LOCAL.includes(url.hostname)) {
+      return answer(request, env, executionContext, url)
+    }
+    return url.protocol === 'http:'
+      ? onlyHttps(request, url)
+      : withHsts(await answer(request, env, executionContext, url))
   },
 
   // Every hour: see `triggers` in wrangler.jsonc.

@@ -1,3 +1,4 @@
+import { exports } from 'cloudflare:workers'
 import { expect, it } from 'vitest'
 import wranglerConfig from '../wrangler.jsonc?raw'
 import { call } from './helpers.ts'
@@ -91,4 +92,45 @@ it('keeps the addresses of requests out of the logs, and errors in them', () => 
     enabled: true,
     logs: { enabled: true, invocation_logs: false },
   })
+})
+
+it('leads an assistant that is given the home page to the guide', async () => {
+  const get = (accept?: string, method = 'GET') =>
+    exports.default.fetch('https://repper.test/', {
+      method,
+      headers: accept ? { accept } : {},
+    })
+  const guide = await (
+    await exports.default.fetch('https://repper.test/agents.md')
+  ).text()
+  const link = '</agents.md>; rel="alternate"; type="text/markdown"'
+  for (const accept of [
+    undefined,
+    '*/*',
+    'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+    'text/html, text/markdown',
+    'text/markdown;q=0.5, text/html',
+    'text/markdown;q=0',
+  ]) {
+    const res = await get(accept)
+    expect(res.headers.get('content-type')).toMatch(/^text\/html/)
+    expect(res.headers.get('link')).toBe(link)
+    expect(res.headers.get('vary')).toBe('Accept')
+    expect(await res.text()).toContain(
+      '<link rel="alternate" type="text/markdown" href="/agents.md">',
+    )
+  }
+  for (const accept of [
+    'text/markdown',
+    'text/markdown, text/html, */*',
+    'text/html;q=0.8, Text/Markdown',
+  ]) {
+    const res = await get(accept)
+    expect(res.headers.get('content-type')).toMatch(/^text\/markdown/)
+    expect(res.headers.get('link')).toBe(link)
+    expect(res.headers.get('vary')).toBe('Accept')
+    expect(await res.text()).toBe(guide)
+  }
+  const head = await get(undefined, 'HEAD')
+  expect([head.status, head.headers.get('link')]).toEqual([200, link])
 })

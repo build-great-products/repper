@@ -117,6 +117,7 @@ const landingPage = (origin: string, signIn: string, social: string) => {
 <link rel="preload" href="/fonts/gabarito-latin.woff2" as="font" type="font/woff2" crossorigin>
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Repper">
+<link rel="alternate" type="text/markdown" href="/agents.md">
 <meta property="og:url" content="${o}/">
 <meta property="og:title" content="${title}">
 <meta property="og:description" content="${description}">
@@ -200,9 +201,16 @@ const landingPage = (origin: string, signIn: string, social: string) => {
  * `signIn` and `social`: what people can sign in with here, and where they can
  * post the sentence, in words; '' if nothing.
  */
+/** On both answers to /, so that an assistant given that finds the guide. */
+export const HOME = {
+  link: '</agents.md>; rel="alternate"; type="text/markdown"',
+  vary: 'Accept',
+}
+
 export const landing = async (origin: string, signIn: string, social: string) =>
   new Response(landingPage(origin, signIn, social), {
     headers: {
+      ...HOME,
       'content-type': 'text/html; charset=utf-8',
       'content-security-policy': [
         "default-src 'none'",

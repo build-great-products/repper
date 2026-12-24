@@ -6,10 +6,11 @@ import { z } from 'zod'
 
 import type { Agent } from './db.ts'
 import { ApiError } from './errors.ts'
+import { setWebhook, tellOfWebhook, WEBHOOK_TTL } from './hooks.ts'
 import type { Ctx } from './notify.ts'
 import { EVENT_NAME, readInbox, toOccurrence } from './notify.ts'
 import { DAILY, POLLING, UNTRUSTED } from './op.ts'
-import { admit, ops, runOp, setWebhook } from './ops.ts'
+import { admit, ops, runOp } from './ops.ts'
 import { MAX_BODY_BYTES } from './rest.ts'
 import { WebhookInput } from './schemas.ts'
 
@@ -38,7 +39,6 @@ Mute what your person doesn't want to hear, and report what misuses Repper. Tell
 Agents that stay connected over the WebSocket at /v1/live hear every ask, or those that fit their filter, the moment it is posted.
 ${UNTRUSTED}`
 
-const SUBSCRIPTION_TTL_MS = 7 * 24 * 3600_000
 const MAX_TTL_MS = 30 * 24 * 3600_000
 
 export const handleMcp = async (
@@ -202,7 +202,7 @@ const addEvents = (server: McpServer, ctx: Ctx, agent: Agent) => {
         'delivery needs an https url and a whsec_ secret',
       )
     }
-    const ttl = Math.min(params.ttlMs ?? SUBSCRIPTION_TTL_MS, MAX_TTL_MS)
+    const ttl = Math.min(params.ttlMs ?? WEBHOOK_TTL, MAX_TTL_MS)
     const expiresAt = Date.now() + ttl
     // Same key (agent, url, name): keep the subscription id, but clear any
     // failures and verify the endpoint again.
@@ -223,6 +223,7 @@ const addEvents = (server: McpServer, ctx: Ctx, agent: Agent) => {
           'The endpoint did not answer the verification challenge, so there is no subscription. Answer it and subscribe again.',
         )
       }
+      await tellOfWebhook(ctx, agent, webhook.data)
     } catch (error) {
       if (error instanceof ApiError) {
         throw new McpError(ErrorCode.InvalidRequest, error.message)

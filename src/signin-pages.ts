@@ -99,7 +99,10 @@ type Page = {
   head?: string
   style?: string
   script?: string
-  /** Where its forms may lead, besides Repper. */
+  /**
+   * Where its forms may lead, besides Repper. 'anywhere' leaves that out of
+   * the policy.
+   */
   formsTo?: string
   headers?: Record<string, string>
 }
@@ -152,7 +155,9 @@ ${script ? `<script>${script}</script>\n` : ''}</body>
           "img-src 'self'",
           "font-src 'self'",
           "base-uri 'none'",
-          `form-action ${formsTo ? `'self' ${formsTo}` : "'none'"}`,
+          ...(formsTo === 'anywhere'
+            ? []
+            : [`form-action ${formsTo ? `'self' ${formsTo}` : "'none'"}`]),
           "frame-ancestors 'none'",
         ].join('; '),
       },

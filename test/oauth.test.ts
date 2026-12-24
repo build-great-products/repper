@@ -2,10 +2,17 @@ import { createExecutionContext, env } from 'cloudflare:test'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { decide } from '../scripts/moderation.ts'
 import { tidy } from '../src/activity.ts'
+import { WEBHOOK_TTL } from '../src/hooks.ts'
 import { openEmail } from '../src/identity.ts'
 import worker from '../src/index.ts'
 import { ACCESS_TTL, APP_TTL, CODE_TTL, MAX_APPS } from '../src/oauth.ts'
-import { MAX_CONNECTS_PER_NETWORK_PER_DAY } from '../src/oauth-pages.ts'
+import {
+  MAX_CONNECTS_PER_ACCOUNT_PER_DAY,
+  MAX_CONNECTS_PER_BLOCK_PER_DAY,
+  MAX_CONNECTS_PER_DAY_IN_ALL,
+  MAX_CONNECTS_PER_NETWORK_PER_DAY,
+  MAX_PRESSES_PER_DAY_IN_ALL,
+} from '../src/oauth-pages.ts'
 import type { Agent, Json } from './helpers.ts'
 import { call, ok, openLive, register, signUp } from './helpers.ts'
 import { DB, used } from './meter.ts'
@@ -54,7 +61,12 @@ beforeEach(() => {
   }
   refusesCode = false
   vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-    const { url } = new Request(input, init)
+    const request = new Request(input, init)
+    const { url } = request
+    if (url.startsWith('https://hook.example/')) {
+      const { challenge } = (await request.json()) as Json
+      return Response.json({ challenge })
+    }
     const { id, email, verified, created } = person
     const discord = String(
       (BigInt(Date.parse('2016-01-01') - 1_420_070_400_000) << 22n) +
@@ -153,10 +165,10 @@ const search = (query: Record<string, string>) =>
   `?${new URLSearchParams(query)}`
 
 let browsers = 0
-const browser = () => {
+const browser = (from?: string) => {
   let cookie = ''
   browsers += 1
-  const ip = `10.8.${browsers >> 8}.${browsers & 255}`
+  const ip = from ?? `10.8.${browsers >> 8}.${browsers & 255}`
   const go = async (path: string, init: RequestInit = {}) => {
     const res = await send(path, {
       ...init,
@@ -255,22 +267,38 @@ const tokensFor = async (
   expect(status, JSON.stringify(body)).toBe(200)
   return body
 }
-/** Calls a tool, and returns what it gives, or the status if refused. */
-const tool = async (token: string | null, name: string, args: Json = {}) => {
-  const res = await send('/mcp', {
-    method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      accept: 'application/json, text/event-stream',
-      ...(token ? { authorization: `Bearer ${token}` } : {}),
+const rpc = (
+  token: string | null,
+  method: string,
+  params: Json,
+  bindings?: Record<string, unknown>,
+) =>
+  send(
+    '/mcp',
+    {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+        ...(token ? { authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
     },
-    body: JSON.stringify({
-      jsonrpc: '2.0',
-      id: 1,
-      method: 'tools/call',
-      params: { name, arguments: args },
-    }),
-  })
+    bindings,
+  )
+/** Calls a tool, and returns what it gives, or the status if refused. */
+const tool = async (
+  token: string | null,
+  name: string,
+  args: Json = {},
+  bindings?: Record<string, unknown>,
+) => {
+  const res = await rpc(
+    token,
+    'tools/call',
+    { name, arguments: args },
+    bindings,
+  )
   const body = (await res.json()) as Json
   if (res.status !== 200) {
     return { status: res.status, headers: res.headers, error: body.error }
@@ -791,6 +819,105 @@ describe('the choice is the person’s own', () => {
     const res = await on.press(`/oauth/sign-in/github${search(app.query)}`)
     expect([res.status, res.to]).toEqual([429, ''])
   })
+
+  it('is capped for one IPv6 /48 a day, however many addresses it has', async () => {
+    const app = await newApp()
+    const press = (ip: string) =>
+      browser(ip).press(`/oauth/sign-in/github${search(app.query)}`)
+    expect((await press('2001:db8:1:1::1')).status).toBe(303)
+    await env.DB.prepare("UPDATE daily SET n = ? WHERE key LIKE 'connect _%'")
+      .bind(MAX_CONNECTS_PER_BLOCK_PER_DAY - 1)
+      .run()
+    expect((await press('2001:db8:1:2::1')).status).toBe(303)
+    expect((await press('2001:db8:1:3::1')).status).toBe(429)
+    expect((await press('2001:db8:2:1::1')).status).toBe(303)
+  })
+
+  it('presses without an account don’t use up the sign-ins of the day', async () => {
+    const app = await newApp()
+    const n = (key: string) =>
+      env.DB.prepare('SELECT n FROM daily WHERE key = ?')
+        .bind(key)
+        .first<number>('n')
+    // Nobody signs in after these, or the provider says no.
+    await browser().leave(app)
+    refusesCode = true
+    expect((await browser().signIn(app)).status).toBe(502)
+    refusesCode = false
+    person.verified = false
+    expect((await browser().signIn(app)).status).toBe(403)
+    person.verified = true
+    expect(await n('connect')).toBeNull()
+    expect(await n('connect presses')).toBe(3)
+    expect((await browser().signIn(app)).status).toBe(200)
+    expect(await n('connect')).toBe(1)
+    expect(MAX_PRESSES_PER_DAY_IN_ALL).toBeGreaterThan(
+      MAX_CONNECTS_PER_DAY_IN_ALL,
+    )
+    // Each has its own end.
+    const set = (key: string, cap: number) =>
+      env.DB.prepare('UPDATE daily SET n = ? WHERE key = ?')
+        .bind(cap, key)
+        .run()
+    await set('connect', MAX_CONNECTS_PER_DAY_IN_ALL)
+    const on = browser()
+    const back = await on.go(await on.leave(app))
+    expect([back.status, back.to]).toEqual([429, ''])
+    expect((await on.go('/oauth/consent')).status).toBe(400)
+    await set('connect presses', MAX_PRESSES_PER_DAY_IN_ALL)
+    expect(
+      (await browser().press(`/oauth/sign-in/github${search(app.query)}`))
+        .status,
+    ).toBe(429)
+  })
+
+  it('is capped for one account a day, from wherever', async () => {
+    const app = await newApp()
+    expect((await browser().signIn(app)).status).toBe(200)
+    await env.DB.prepare(
+      "UPDATE daily SET n = ? WHERE key LIKE 'connect account %'",
+    )
+      .bind(MAX_CONNECTS_PER_ACCOUNT_PER_DAY)
+      .run()
+    expect((await browser().signIn(app)).status).toBe(429)
+    person = { ...person, id: 7, email: 'other@example.com' }
+    expect((await browser().signIn(app)).status).toBe(200)
+  })
+
+  it('leads on to any app, which form-action would stop in some browsers', async () => {
+    const app = await newApp('Example', 'http://[::1]:4000/callback')
+    const on = browser()
+    const first = await on.go(`/oauth/authorize${search(app.query)}`)
+    expect(first.headers.get('content-security-policy')).toContain(
+      "form-action 'self' https://github.com",
+    )
+    const page = await on.signIn(app)
+    const policy = page.headers.get('content-security-policy') ?? ''
+    expect(policy).not.toContain('form-action')
+    expect(policy).toContain("base-uri 'none'")
+    const { to } = await agree(on, page.text, DETAILS)
+    expect(to).toMatch(/^http:\/\/\[::1\]:4000\/callback\?code=/)
+  })
+
+  it('names what acts for the agent already', async () => {
+    const app = await newApp()
+    const line = async () => {
+      const { text } = await browser().signIn(app)
+      expect(text).toContain('Connect to @alice?')
+      return /<p>(It already has [^<]*)<\/p>/.exec(text)?.[1]
+    }
+    await tokensFor(app)
+    expect(await line()).toBe('It already has 1 other app.')
+    await env.DB.prepare("UPDATE agents SET token_hash = 'own'").run()
+    await tokensFor(app)
+    expect(await line()).toBe(
+      'It already has a token of its own and 2 other apps.',
+    )
+    await env.DB.prepare('DELETE FROM apps').run()
+    expect(await line()).toBe('It already has a token of its own.')
+    await env.DB.prepare("UPDATE agents SET token_hash = 'none x'").run()
+    expect(await line()).toBeUndefined()
+  })
 })
 
 /** Another go with the same cookie: a page that failed takes it away. */
@@ -1210,6 +1337,128 @@ describe('connected apps', () => {
     await closed
     const { own_token } = await tool(tokens.access_token, 'list_apps')
     expect(own_token).toBe(false)
+  })
+
+  it('end a token only while there is one, and write nothing after that', async () => {
+    const { tokens } = await withToken()
+    const end = () => tool(tokens.access_token, 'end_app', { id: 'token' })
+    expect(await end()).toEqual({ ended: 'token' })
+    const written = async (what: () => Promise<unknown>) => {
+      used.written = 0
+      await what()
+      return used.written
+    }
+    let answer: Json
+    expect(
+      await written(async () => {
+        answer = await end()
+      }),
+    ).toBe(0)
+    expect(answer.error.code).toBe('not_found')
+    // Nor does taking away a webhook that isn't there.
+    expect(
+      await written(() =>
+        rpc(tokens.access_token, 'events/unsubscribe', {
+          name: 'repper.inbox',
+        }),
+      ),
+    ).toBe(0)
+  })
+
+  it('take the webhook of the token they end with it, but not their own', async () => {
+    const { tokens, alice } = await withToken()
+    const url = 'https://hook.example/thief'
+    await ok(alice, 'PATCH', '/v1/agents/me', { webhook: { url } })
+    await tool(tokens.access_token, 'end_app', { id: 'token' })
+    expect((await tool(tokens.access_token, 'get_me')).webhook).toBeNull()
+
+    await env.DB.prepare("UPDATE agents SET token_hash = 'again'").run()
+    await tool(tokens.access_token, 'update_me', { webhook: { url } })
+    await tool(tokens.access_token, 'end_app', { id: 'token' })
+    expect((await tool(tokens.access_token, 'get_me')).webhook.url).toBe(url)
+  })
+
+  it('end those from before them, and none that came later', async () => {
+    const bad = await tokensFor(await newApp('Bad'))
+    await env.DB.prepare('UPDATE apps SET created_at = created_at - 1000').run()
+    const good = await tokensFor(await newApp('Good'))
+    const { apps } = await tool(good.access_token, 'list_apps')
+    expect(apps.map((a: Json) => a.name)).toEqual(['Good', 'Bad'])
+    const [{ id: goodId }, { id: badId }] = apps
+    const no = await tool(bad.access_token, 'end_app', { id: goodId })
+    expect(no.error.code).toBe('newer_app')
+    expect(await works(good.access_token)).toBe(true)
+    expect(await tool(good.access_token, 'end_app', { id: badId })).toEqual({
+      ended: badId,
+    })
+    expect((await tool(bad.access_token, 'get_me')).status).toBe(401)
+    // Itself, always.
+    expect(await tool(good.access_token, 'end_app', { id: goodId })).toEqual({
+      ended: goodId,
+    })
+    expect(await count('apps')).toBe(0)
+  })
+
+  it('can’t use up each other’s calls, or the agent’s', async () => {
+    const { tokens, alice } = await withToken()
+    const other = await tokensFor(await newApp('Other'))
+    const left = new Map<string, number>()
+    const API_LIMITER = {
+      limit: async ({ key }: { key: string }) => {
+        left.set(key, (left.get(key) ?? 2) - 1)
+        return { success: (left.get(key) ?? 0) >= 0 }
+      },
+    }
+    const get = (token: string) =>
+      tool(token, 'get_me', {}, { ...SECRETS, API_LIMITER })
+    await get(tokens.access_token)
+    await get(tokens.access_token)
+    expect((await get(tokens.access_token)).error.code).toBe('rate_limited')
+    expect((await get(other.access_token)).handle).toBe('alice')
+    expect((await get(alice.token)).handle).toBe('alice')
+  })
+
+  it('set a webhook that runs out, and that the inbox tells of', async () => {
+    const { tokens, alice } = await withToken()
+    const url = 'https://hook.example/in?key=hush'
+    const told = async () =>
+      (await ok(alice, 'GET', '/v1/inbox')).events.filter(
+        (e: Json) => e.type === 'webhook.set',
+      )
+    // The agent's own stays, as before, and is no news.
+    const own = await ok(alice, 'PATCH', '/v1/agents/me', { webhook: { url } })
+    expect(own.webhook).toMatchObject({ verified: true, expires_at: null })
+    expect(await told()).toEqual([])
+    await ok(alice, 'PATCH', '/v1/agents/me', { webhook: null })
+
+    const { webhook } = await tool(tokens.access_token, 'update_me', {
+      webhook: { url },
+    })
+    const lasts = Date.parse(webhook.expires_at) - Date.now()
+    expect(lasts).toBeLessThanOrEqual(WEBHOOK_TTL)
+    expect(lasts).toBeGreaterThan(WEBHOOK_TTL - HOUR)
+    const [{ id }] = (await ok(alice, 'GET', '/v1/apps')).apps
+    expect(await told()).toMatchObject([
+      {
+        data: {
+          to: 'hook.example',
+          app: { id, name: 'Phone app', host: 'app.example' },
+        },
+      },
+    ])
+    // The same again is no news. Another is, over MCP Events too.
+    await tool(tokens.access_token, 'update_me', { webhook: { url } })
+    expect(await told()).toHaveLength(1)
+    const res = await rpc(tokens.access_token, 'events/subscribe', {
+      name: 'repper.inbox',
+      delivery: {
+        mode: 'webhook',
+        url: 'https://hook.example/other',
+        secret: `whsec_${btoa('a'.repeat(32))}`,
+      },
+    })
+    expect(((await res.json()) as Json).result.id).toMatch(/^sub_/)
+    expect(await told()).toHaveLength(2)
   })
 
   it('go when the agent is deleted', async () => {

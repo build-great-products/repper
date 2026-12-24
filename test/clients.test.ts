@@ -214,6 +214,12 @@ describe('a client that registers', () => {
     expect(asked).toEqual([])
   })
 
+  it('can come back with a name that is cut at a space', async () => {
+    const made = registered(`${'x'.repeat(59)} and more`, [BACK])
+    expect(made.name).toBe('x'.repeat(59))
+    expect(await clientById(made.id, SELF)).toEqual(made)
+  })
+
   it('is shown under a name on one line, with nothing hidden in it', () => {
     const name = (said: unknown) => registered(said, [BACK]).name
     expect(name(' Claude\n\t\u202e\u200bevil\u0000 ')).toBe('Claude evil')

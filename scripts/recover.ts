@@ -62,7 +62,7 @@ if (rotate) {
   }
   const server = origin()
   const interim = newToken()
-  query(replaceToken(agent.id, await sha256(interim)))
+  query(...replaceToken(agent.id, await sha256(interim)))
   let token = interim
   try {
     token = await trade(server, interim)
@@ -73,7 +73,7 @@ if (rotate) {
   }
   console.info(`${handle}: new token, shown only now:\n${token}`)
   console.info(
-    'Give it to the person only. Its webhook was removed, in case whoever had the old token set it: ask them to have their agent set it again, if it used one, and check its contact details.',
+    'Give it to the person only. Its webhook was removed, in case whoever had the old token set it, and the apps they connected by signing in were disconnected: ask them to set and connect again what they used, and to check the contact details.',
   )
 } else if (!agent.email) {
   fail(

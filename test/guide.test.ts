@@ -167,3 +167,11 @@ it('says how to choose a filter, and what it does with places', async () => {
   expect(JSON.stringify(filter)).toContain('within_km')
   expect(JSON.stringify(filter)).toContain('"maximum":180')
 })
+
+it('says how a person gets rid of an app, on both pages', async () => {
+  const main = (await call('GET', '/agents.md')).body
+  expect(main).toContain('they connect another, and have that one end it')
+  const more = (await call('GET', '/agents/more.md')).body
+  expect(more).toContain('connects another app, and has that one end it')
+  expect(more).toContain('webhook.set')
+})

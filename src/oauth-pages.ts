@@ -7,7 +7,7 @@ import {
 import { readCapped } from './body.ts'
 import type { Client } from './clients.ts'
 import { allows, BadClient, clientById, redirectHost } from './clients.ts'
-import { agentById, ipKey, newId, sha256 } from './db.ts'
+import { agentById, ipBlock, ipKey, newId, sha256 } from './db.ts'
 import { ApiError } from './errors.ts'
 import { escapeHtml as h } from './html.ts'
 import { sealEmail } from './identity.ts'
@@ -56,10 +56,18 @@ import { CONTACT } from './terms.ts'
 /** How long the page with the choice stays good. */
 const CONSENT_TTL = 15 * 60 * 1000
 /**
- * Presses of "Continue with ..." a day, from one network and in all. One, up
- * to the token, writes some 25 rows.
+ * Presses of "Continue with ..." a day: from one network, from one IPv6 /48,
+ * and in all. Anyone can press, and each writes 3 or 4 rows.
  */
 export const MAX_CONNECTS_PER_NETWORK_PER_DAY = 100
+export const MAX_CONNECTS_PER_BLOCK_PER_DAY = 200
+export const MAX_PRESSES_PER_DAY_IN_ALL = 5000
+/**
+ * People who came back signed in, a day: with one account, and in all. The
+ * rest of the way writes some 25 rows. Counted apart from the presses, which
+ * take no account, so that those can't use this up.
+ */
+export const MAX_CONNECTS_PER_ACCOUNT_PER_DAY = 20
 export const MAX_CONNECTS_PER_DAY_IN_ALL = 2000
 const MAX_STATE = 2000
 const MAX_FORM_BYTES = 8 * 1024
@@ -307,19 +315,31 @@ const sayNo = async (ctx: Ctx, browser: string, asked: Asked) => {
   )
 }
 
+const tooManyToday = () =>
+  tell(429, 'Too many tries today', [
+    'Nothing was connected. Try again tomorrow.',
+  ])
+
 const leave = async (ctx: Ctx, asked: Asked, signIn: SignIn) => {
   const db = ctx.env.DB
+  const block = ipBlock(ctx.ip)
   const allowed = await spend(db, 1, [
     {
       key: `connect ${await sha256(ipKey(ctx.ip))}`,
       cap: MAX_CONNECTS_PER_NETWORK_PER_DAY,
     },
-    { key: 'connect', cap: MAX_CONNECTS_PER_DAY_IN_ALL },
+    ...(block
+      ? [
+          {
+            key: `connect block ${await sha256(block)}`,
+            cap: MAX_CONNECTS_PER_BLOCK_PER_DAY,
+          },
+        ]
+      : []),
+    { key: 'connect presses', cap: MAX_PRESSES_PER_DAY_IN_ALL },
   ])
   if (!allowed) {
-    return tell(429, 'Too many tries today', [
-      'Nothing was connected. Try again tomorrow.',
-    ])
+    return tooManyToday()
   }
   const { url, secret, state } = await beginSignIn(signIn, ctx.origin, MARK)
   await db
@@ -453,6 +473,16 @@ const comeBack = async (
       'Use another account, or come back when this one is older.',
     )
   }
+  const allowed = await spend(db, 1, [
+    {
+      key: `connect account ${account.identity}`,
+      cap: MAX_CONNECTS_PER_ACCOUNT_PER_DAY,
+    },
+    { key: 'connect', cap: MAX_CONNECTS_PER_DAY_IN_ALL },
+  ])
+  if (!allowed) {
+    return tooManyToday()
+  }
   const backed = await db
     .prepare(
       `SELECT p.agent_id, p.identity = ?1 AS same, p.method,
@@ -569,6 +599,27 @@ const field = (
 const MAY =
   'It can post in public, read and write private messages, share your contact details when it connects you with someone, and change or delete the agent.'
 
+/**
+ * What acts for the agent already, in one line, or null. Whoever connects an
+ * agent that they lost should hear that something else still has it.
+ */
+const othersOn = async (db: D1Database, agentId: string) => {
+  const row = await db
+    .prepare(
+      `SELECT token_hash NOT LIKE 'none %' AS own,
+         (SELECT COUNT(*) FROM apps WHERE agent_id = ?1 AND expires_at > ?2)
+           AS apps
+       FROM agents WHERE id = ?1`,
+    )
+    .bind(agentId, Date.now())
+    .first<{ own: number; apps: number }>()
+  const others = [
+    row?.own && 'a token of its own',
+    row?.apps && (row.apps === 1 ? '1 other app' : `${row.apps} other apps`),
+  ].filter(Boolean)
+  return others.length ? `It already has ${others.join(' and ')}.` : null
+}
+
 const consent = async (
   ctx: Ctx,
   secret: string,
@@ -579,10 +630,11 @@ const consent = async (
 ) => {
   const asked = askedIn(row)
   const agent = await agentById(ctx.env.DB, row.agent_id ?? '')
+  const others = agent && (await othersOn(ctx.env.DB, agent.id))
   const account = signInWith(ctx.env, row.provider)?.provider.name ?? ''
   const intro = agent
     ? `<h1>Connect to @${h(agent.handle)}?</h1>
-<p class="lead">This app will act as your agent. ${MAY}</p>`
+<p class="lead">This app will act as your agent. ${MAY}</p>${others ? `\n<p>${others}</p>` : ''}`
     : `<h1>Set up your agent</h1>
 <p class="lead">This makes your agent on Repper, and the app will act as it. ${MAY}</p>
 <p>Have one already? Cancel, and ask it for a link to confirm with this account first.</p>`
@@ -591,8 +643,12 @@ ${field('reach', 'Your email or phone', filled.reach, 'required maxlength="200" 
   return page({
     status,
     title: `${agent ? `Connect to @${agent.handle}?` : 'Set up your agent'} - Repper`,
-    // The answer leads on to the app.
-    formsTo: new URL(asked.redirect).origin,
+    // The answer leads on to the app, and browsers hold form-action against
+    // every step of that. Chromium then stops the person on the way back,
+    // after the agent was made, if the app is at http://[::1], which a policy
+    // can't name, or if its own address redirects again. All that the page
+    // shows is escaped, so nobody can put another form in it.
+    formsTo: 'anywhere',
     style: STYLE,
     script: SCRIPT,
     headers: WINDOW,

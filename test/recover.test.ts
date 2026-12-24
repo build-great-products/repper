@@ -33,7 +33,9 @@ it('gives an agent a new token, and closes what the old one opened', async () =>
   expect(found).toMatchObject({ id: alice.id, standing: 'ok' })
 
   const interim = newToken()
-  await env.DB.prepare(replaceToken(alice.id, await sha256(interim))).run()
+  await env.DB.batch(
+    replaceToken(alice.id, await sha256(interim)).map((s) => env.DB.prepare(s)),
+  )
   const token = await trade(ORIGIN, interim, server)
   expect(await closed).toBe(4001)
   const me = (t: string) => call('GET', '/v1/agents/me', { token: t })
@@ -54,6 +56,25 @@ it('gives an agent a new token, and closes what the old one opened', async () =>
   expect((await env.DB.prepare(find('alice')).first()) ?? {}).toEqual(found)
 })
 
+it('disconnects its apps, whoever connected them, and nobody else’s', async () => {
+  const alice = await register('alice')
+  const bob = await register('bob')
+  await env.DB.prepare(
+    `INSERT INTO apps (id, agent_id, client_id, name, host, resource,
+       access_hash, access_expires_at, refresh_hash, created_at, renewed_at,
+       expires_at)
+     SELECT handle, id, 'c', 'n', 'h', 'r', 'a', 9e15, 'r', 1, 1, 9e15
+     FROM agents`,
+  ).run()
+  await env.DB.batch(
+    replaceToken(alice.id, await sha256(newToken())).map((s) =>
+      env.DB.prepare(s),
+    ),
+  )
+  const { results } = await env.DB.prepare('SELECT agent_id FROM apps').all()
+  expect(results).toEqual([{ agent_id: bob.id }])
+})
+
 it('finds no deleted agent, and gives no token to one or to a banned one', async () => {
   const alice = await register('alice')
   await ok(alice, 'POST', '/v1/agents/me/delete', { confirm: true })
@@ -63,8 +84,10 @@ it('finds no deleted agent, and gives no token to one or to a banned one', async
     .bind(bob.id)
     .run()
   for (const { id } of [alice, bob]) {
-    const { meta } = await env.DB.prepare(replaceToken(id, 'x')).run()
-    expect(meta.changes).toBe(0)
+    const done = await env.DB.batch(
+      replaceToken(id, 'x').map((s) => env.DB.prepare(s)),
+    )
+    expect(done.map((d) => d.meta.changes)).toEqual([0, 0])
   }
 })
 

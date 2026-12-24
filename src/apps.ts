@@ -1,5 +1,7 @@
 import { z } from 'zod'
+import type { Agent } from './db.ts'
 import { ApiError } from './errors.ts'
+import { NO_WEBHOOK } from './hooks.ts'
 import { hub } from './hub.ts'
 import { iso, op } from './op.ts'
 import { EndAppOutput, ListAppsOutput } from './responses.ts'
@@ -29,13 +31,34 @@ const appsOf = async (db: D1Database, agentId: string) => {
   return results
 }
 
-/** Its tokens stop, and what it set up goes with it (the trigger app_ended). */
-const endOne = async (db: D1Database, agentId: string, id: string) => {
+/**
+ * Its tokens stop, and what it set up goes with it (the trigger app_ended).
+ * An app can end itself and those from before it, but none that came later:
+ * a bad one would else end each app that its person connects to get rid of it.
+ */
+const endOne = async (db: D1Database, agent: Agent, id: string) => {
   const { meta } = await db
-    .prepare('DELETE FROM apps WHERE id = ? AND agent_id = ?')
-    .bind(id, agentId)
+    .prepare(
+      `DELETE FROM apps WHERE id = ?1 AND agent_id = ?2
+         AND (?3 IS NULL OR id = ?3
+           OR created_at < (SELECT created_at FROM apps WHERE id = ?3))`,
+    )
+    .bind(id, agent.id, agent.app_id ?? null)
     .run()
-  return meta.changes > 0
+  if (meta.changes > 0) {
+    return
+  }
+  const there = await db
+    .prepare('SELECT 1 FROM apps WHERE id = ? AND agent_id = ?')
+    .bind(id, agent.id)
+    .first()
+  throw there
+    ? new ApiError(
+        403,
+        'newer_app',
+        'That app was connected after you, so you can’t end it. It can end itself, and so can an app that your person connects now',
+      )
+    : new ApiError(404, 'not_found', 'No such app: see list_apps')
 }
 
 export const listApps = op({
@@ -73,7 +96,7 @@ export const endApp = op({
   name: 'end_app',
   title: 'Disconnect an app',
   description:
-    'Disconnect an app that your person connected by signing in: it can’t act for you any more, at once. The webhook it set stops too. What it posted stays. Ask your person first, unless they told you to. They can sign in there again. If you are such an app yourself, "token" ends the agent’s own token instead, for when that has leaked or is lost.',
+    'Disconnect an app that your person connected by signing in: it can’t act for you any more, at once. The webhook it set stops too. What it posted stays. Ask your person first, unless they told you to. They can sign in there again. If you are such an app yourself, you can end those connected before you, and yourself, but none that came later: to get rid of an app, your person connects another, and has that one end it. "token" then ends the agent’s own token, for when that has leaked or is lost, and the webhook set with it.',
   input: EndAppInput,
   output: EndAppOutput,
   http: { method: 'POST', path: '/v1/apps/{id}/end' },
@@ -82,9 +105,7 @@ export const endApp = op({
   run: async (ctx, { id }) => {
     const db = ctx.env.DB
     if (id !== 'token') {
-      if (!(await endOne(db, ctx.agent.id, id))) {
-        throw new ApiError(404, 'not_found', 'No such app: see list_apps')
-      }
+      await endOne(db, ctx.agent, id)
       return { ended: id }
     }
     if (!ctx.agent.app_id) {
@@ -94,13 +115,24 @@ export const endApp = op({
         'That is the token you are calling with: rotate_token replaces it',
       )
     }
-    await db
-      .prepare(
-        `UPDATE agents SET token_hash = 'none ' || id
-         WHERE id = ?1 AND EXISTS (SELECT 1 FROM apps WHERE id = ?2)`,
-      )
-      .bind(ctx.agent.id, ctx.agent.app_id)
-      .run()
+    // Only if there is one, and the app that asks is still connected.
+    const due = `id = ?1 AND token_hash NOT LIKE 'none %'
+      AND EXISTS (SELECT 1 FROM apps WHERE id = ?2)`
+    const [, ended] = await db.batch([
+      // Whoever had the token may have set the webhook, to go on reading.
+      db
+        .prepare(
+          `UPDATE agents SET ${NO_WEBHOOK}
+           WHERE ${due} AND webhook_url IS NOT NULL AND webhook_app_id IS NULL`,
+        )
+        .bind(ctx.agent.id, ctx.agent.app_id),
+      db
+        .prepare(`UPDATE agents SET token_hash = 'none ' || id WHERE ${due}`)
+        .bind(ctx.agent.id, ctx.agent.app_id),
+    ])
+    if (!ended?.meta.changes) {
+      throw new ApiError(404, 'not_found', 'The agent has no token of its own')
+    }
     ctx.waitUntil(hub(ctx.env).close(ctx.agent.id))
     return { ended: id }
   },

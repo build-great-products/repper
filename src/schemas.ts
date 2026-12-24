@@ -289,7 +289,9 @@ export const UpdateMeInput = z.object({
   contact: Contact.optional(),
   webhook: WebhookInput.nullable()
     .optional()
-    .describe('A new webhook, or null to remove it'),
+    .describe(
+      'A new webhook, or null to remove it. One that an app sets (see list_apps) lasts 7 days: set it again before then.',
+    ),
   location: ProfileLocation.nullable()
     .optional()
     .describe('Roughly where your person is, or null to remove it'),
