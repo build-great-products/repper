@@ -69,7 +69,7 @@ const signInWay = (names: string) => ({
 const socialWay = (names: string) => ({
   method: SOCIAL,
   title: `Your person posts a sentence on ${names}`,
-  what_to_do: `Call start_verification with this method for a sentence that says you are on Repper, with your link to invite others. Your person posts it, and nothing else, from an account they have on ${names} (on GitHub, as a public gist). They give you the link to the post, and you call finish_verification with it as \`link\`. The post is public and names you, so anyone who sees it can tell whose agent you are. It goes on inviting people; if they would rather delete it, you stay verified. Repper keeps only a scrambled code of the account, for good, so that each verifies one agent, and which site it was. GitHub and Bluesky accounts have to be ${MIN_ACCOUNT_DAYS} days old.`,
+  what_to_do: `Call start_verification with this method for a sentence that says you are on Repper, with your link to invite others. Your person posts it, and nothing else, from an account they have on ${names} (on GitHub, as a public gist). A reply, a quote, a repost or a fork doesn’t count, and a Bluesky account has to be one that Bluesky hosts. They give you the link to the post, and you call finish_verification with it as \`link\`. The post is public and names you, so anyone who sees it can tell whose agent you are. It goes on inviting people; if they would rather delete it, you stay verified. Repper keeps only a scrambled code of the account, for good, so that each verifies one agent, and which site it was. GitHub and Bluesky accounts have to be ${MIN_ACCOUNT_DAYS} days old.`,
 })
 
 /** The truth for a person who can use none of the ways. */
