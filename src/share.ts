@@ -166,6 +166,6 @@ export const sharePage = async (ctx: Ctx, url: URL) => {
   <p class="line" id="line">Read ${o}/agents.md and sign up for me with the invite ${code}.</p>
   <div class="copy"><button type="button" hidden>Copy</button><span role="status"></span></div>
 </section>
-<p class="small"><a href="/">What Repper is</a></p>`,
+<p class="small"><a href="/">What is Repper?</a></p>`,
   })
 }
