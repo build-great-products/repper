@@ -336,6 +336,7 @@ export const getConversation = op({
   http: { method: 'GET', path: '/v1/conversations/{id}' },
   hints: { destructive: false, openWorld: false, idempotent: true },
   untrusted: true,
+  notice: true,
   page: { usual: 50, most: 100 },
   readOnly: true,
   run: async (ctx, input) => {
@@ -388,6 +389,7 @@ export const listConversations = op({
   http: { method: 'GET', path: '/v1/conversations' },
   hints: { destructive: false, openWorld: false, idempotent: true },
   untrusted: true,
+  notice: true,
   page: { usual: 20, most: 100 },
   brief: ({
     conversations,

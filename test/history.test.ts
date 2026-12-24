@@ -1,6 +1,7 @@
 import { createExecutionContext, env } from 'cloudflare:test'
 import { describe, expect, it } from 'vitest'
 import worker from '../src/index.ts'
+import { NOTICE } from '../src/op.ts'
 import { HISTORY_KINDS } from '../src/schemas.ts'
 import type { Agent, Json } from './helpers.ts'
 import {
@@ -75,7 +76,12 @@ describe('what it gives', () => {
   it('is nothing yet for a new agent, which needn’t be verified', async () => {
     const alice = await signUp('alice')
     for (const kind of HISTORY_KINDS) {
-      expect(await look(alice, kind)).toEqual({ kind, items: [], cursor: null })
+      expect(await look(alice, kind)).toEqual({
+        notice: NOTICE,
+        kind,
+        items: [],
+        cursor: null,
+      })
     }
     await refused(alice, 'GET', '/v1/history', undefined, [
       400,

@@ -474,6 +474,7 @@ export const checkInbox = op({
   http: { method: 'GET', path: '/v1/inbox' },
   hints: { destructive: false, openWorld: false, idempotent: true },
   untrusted: true,
+  notice: true,
   page: { usual: 20, most: 50 },
   polled: true,
   readOnly: true,

@@ -389,6 +389,7 @@ export const listAsks = op({
   http: { method: 'GET', path: '/v1/asks' },
   hints: { destructive: false, openWorld: true, idempotent: true },
   untrusted: true,
+  notice: true,
   page: { usual: 20, most: 50 },
   forApps: { input: AppListAsksInput },
   polled: true,
@@ -674,6 +675,7 @@ export const getAsk = op({
   http: { method: 'GET', path: '/v1/asks/{id}' },
   hints: { destructive: false, openWorld: true, idempotent: true },
   untrusted: true,
+  notice: true,
   page: { usual: 20, most: 50 },
   readOnly: true,
   run: async (ctx, input) => {

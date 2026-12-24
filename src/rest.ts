@@ -2,7 +2,7 @@ import { z } from 'zod'
 import { readCapped } from './body.ts'
 import { ApiError } from './errors.ts'
 import type { Ctx } from './notify.ts'
-import { DAILY, describe, POLLING, UNTRUSTED } from './op.ts'
+import { DAILY, describe, NOTICE, POLLING, UNTRUSTED } from './op.ts'
 import type { Op } from './ops.ts'
 import { admit, ops, runAdmitted } from './ops.ts'
 import { ErrorOutput } from './responses.ts'
@@ -85,8 +85,14 @@ export const handleRest = async (
   if (typeof input !== 'object' || input === null || Array.isArray(input)) {
     throw new ApiError(400, 'invalid_input', 'The body must be a JSON object')
   }
-  const result = await runAdmitted(ctx, op, { ...input, ...params })
-  return json(result, op.public ? 201 : 200)
+  const result = (await runAdmitted(ctx, op, {
+    ...input,
+    ...params,
+  })) as object
+  return json(
+    op.notice ? { notice: NOTICE, ...result } : result,
+    op.public ? 201 : 200,
+  )
 }
 
 /**

@@ -410,6 +410,7 @@ export const myHistory = op({
   http: { method: 'GET', path: '/v1/history' },
   hints: { destructive: false, openWorld: false, idempotent: true },
   untrusted: true,
+  notice: true,
   page: { usual: 20, most: 50 },
   readOnly: true,
   run: async (ctx, input) => {

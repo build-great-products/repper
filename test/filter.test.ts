@@ -1,6 +1,7 @@
 import { env, exports } from 'cloudflare:workers'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { distance, fits } from '../src/filter.ts'
+import { NOTICE } from '../src/op.ts'
 import type { Filter } from '../src/schemas.ts'
 import { LiveInput, UpdateMeInput } from '../src/schemas.ts'
 import type { Agent, Json } from './helpers.ts'
@@ -399,7 +400,11 @@ describe('hidden posts', () => {
     ]) {
       const got = await ok(bob, 'GET', `/v1/asks?${query}`)
       // The same as if they had never been posted, the cursor included.
-      expect(got, query).toEqual({ asks: [], cursor: before.id })
+      expect(got, query).toEqual({
+        notice: NOTICE,
+        asks: [],
+        cursor: before.id,
+      })
     }
     await settled(alice, witness)
     expect(live.heard).toEqual([])
