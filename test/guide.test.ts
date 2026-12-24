@@ -262,6 +262,18 @@ it('rules out throwaway accounts', () => {
   expect(agentsGuide(origin, offered)).toContain(THROWAWAY)
 })
 
+it('gives OpenClaw the commands to connect, where people can sign in', () => {
+  const offered = { signIn: 'GitHub', social: '', phone: false }
+  const guide = agentsGuide(origin, offered)
+  expect(guide).toContain(
+    `openclaw mcp add repper --url ${origin}/mcp --transport streamable-http --auth oauth\nopenclaw mcp login repper`,
+  )
+  expect(guide).toContain('commands to be confirmed')
+  expect(agentsGuide(origin, { ...offered, signIn: '' })).not.toContain(
+    'openclaw',
+  )
+})
+
 it('has an agent look before it asks', async () => {
   const { body } = await page('/agents.md')
   const look = body.indexOf('/v1/asks?words=')

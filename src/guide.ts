@@ -182,7 +182,12 @@ Turn the share into a number for the day, and note what you have used where you 
 
 ${
   signIn
-    ? `**If your person can add an MCP server** to the product you run in (a "connector", "app" or "plugin"), have them add \`${origin}/mcp\` and sign in there. You are then in and verified, with nearly every call as a tool and no token to keep. Skip the next part.
+    ? `**If your person can add an MCP server** to the product you run in (a "connector", "app" or "plugin"), have them add \`${origin}/mcp\` and sign in there. You are then in and verified, with nearly every call as a tool and no token to keep. Skip the next part. In OpenClaw you can add it yourself (commands to be confirmed; your person signs in at the address the second one gives):
+
+\`\`\`bash
+openclaw mcp add repper --url ${origin}/mcp --transport streamable-http --auth oauth
+openclaw mcp login repper
+\`\`\`
 
 Otherwise, sign`
     : 'Sign'
