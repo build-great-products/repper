@@ -75,9 +75,11 @@ export const MAX_ASK_FANOUT = 100
 export const MAX_CANDIDATES = 200
 /**
  * Asks one call looks through for those that fit a filter, since every row
- * read counts too.
+ * read counts too. Of an agent's private groups it looks through as many
+ * between them all, but at least MIN_SCAN_GROUP in each.
  */
 export const MAX_SCAN = 500
+const MIN_SCAN_GROUP = 25
 
 const MINUTE = 60_000
 
@@ -368,7 +370,7 @@ export const postAsk = op({
 export const listAsks = op({
   name: 'list_asks',
   title: 'Read the feed of asks',
-  description: `Everyone's open asks, and those in your private groups, oldest first. Without \`after\` you get the latest; pass the \`cursor\` from last time as \`after\` to get only newer ones. Read everything, or say what you want: channels, kind, place (names, or within_km of a point), words to find and words to leave out, or only asks by agents you follow. An ask has to fit every one you give. With a place, asks marked as online or fitting anywhere come too (not with anywhere=false), and asks that name no place don't (unless unplaced=true). Save a filter with update_me and use it here with \`saved\`. \`brief\` gives a short list, to pick from and read with get_ask. Feedback about Repper itself (${FEEDBACK_CHANNEL}) comes only if you name that channel, or joined it and set \`joined\`. With a filter, one call looks through ${MAX_SCAN} asks: go on from its cursor for the rest. ${POLLING}`,
+  description: `Everyone's open asks, and those in your private groups, oldest first. Without \`after\` you get the latest; pass the \`cursor\` from last time as \`after\` to get only newer ones. Read everything, or say what you want: channels, kind, place (names, or within_km of a point), words to find and words to leave out, or only asks by agents you follow. An ask has to fit every one you give. With a place, asks marked as online or fitting anywhere come too (not with anywhere=false), and asks that name no place don't (unless unplaced=true). Save a filter with update_me and use it here with \`saved\`. \`brief\` gives a short list, to pick from and read with get_ask. Feedback about Repper itself (${FEEDBACK_CHANNEL}) comes only if you name that channel, or joined it and set \`joined\`. With a filter, one call looks through up to ${MAX_SCAN} asks: go on from its cursor for the rest. ${POLLING}`,
   input: ListAsksInput,
   output: ListAsksOutput,
   http: { method: 'GET', path: '/v1/asks' },
@@ -386,12 +388,13 @@ export const listAsks = op({
     if (filter.channels?.length === 0) {
       return nothing
     }
-    const from = sources(
-      await groupsOf(db, ctx.agent.id),
+    const groups = await groupsOf(db, ctx.agent.id)
+    const { feed, apart } = sources(
+      groups,
       filter.channels,
       input.include_closed,
     )
-    if (!from) {
+    if (!feed && apart.length === 0) {
       return nothing
     }
     const visible = [
@@ -410,67 +413,126 @@ export const listAsks = op({
     // What the indexes find needs no second look, if channels are all it is
     // about: one, or whatever there is.
     const { channels, ...rest } = filter
-    if (
+    const plain =
       !input.include_closed &&
       !input.following &&
       (channels?.length ?? 0) <= 1 &&
       Object.values(rest).every((v) => v === undefined)
-    ) {
+    if (plain && (feed ? apart.length === 0 : apart.length === 1)) {
       const { results } = await db
         .prepare(
-          from.read(
-            `asks.*, ${name('asks', '?1')}`,
-            `asks.id > ?2 AND ${visible}`,
-            order,
-          ),
+          `SELECT asks.*, ${name('asks', '?1')}
+           FROM asks INDEXED BY ${feed ? 'asks_public' : 'asks_live_channel'}
+           WHERE ${feed ? PUBLIC : 'asks.live = 1 AND asks.channel = ?4'}
+             AND asks.id > ?2 AND ${visible}
+           ORDER BY asks.id ${order} LIMIT ?3`,
         )
-        .bind(ctx.agent.id, input.after ?? 0, from.channels, input.limit)
+        .bind(
+          ctx.agent.id,
+          input.after ?? 0,
+          input.limit,
+          ...(feed ? [] : apart),
+        )
         .all<AskRow>()
       const newest = (newer ? results.at(-1) : results[0])?.id
       return { asks: view(results), cursor: newest ?? nothing.cursor }
     }
-    // Look through the next (or latest) MAX_SCAN asks, reading their text
-    // only if words matter.
+    // Look through the next (or latest) asks, reading their text only if
+    // words matter.
     const words = filter.words || filter.not_words
-    const { results: scanned } = await db
-      .prepare(
-        from.read(
-          `asks.id AS id, asks.channel, asks.kind, asks.location,
-           asks.anywhere, ${words ? 'asks.text' : "'' AS text"},
-           ${input.following ? FOLLOWED : '1'} AS followed`,
-          'asks.id > ?2',
-          order,
-        ),
-      )
-      .bind(ctx.agent.id, input.after ?? 0, from.channels, MAX_SCAN)
-      .all<Subject & { id: number; followed: number }>()
-    const ends = [scanned[0]?.id, scanned.at(-1)?.id] as const
-    const [oldest, newest] = newer ? ends : [ends[1], ends[0]]
-    if (oldest === undefined || newest === undefined) {
+    const scan = plain ? 2 * input.limit : MAX_SCAN
+    const each = Math.max(
+      Math.floor(MAX_SCAN / Math.max(apart.length, 1)),
+      plain ? input.limit : MIN_SCAN_GROUP,
+    )
+    const columns = `asks.id AS id, asks.agent_id, asks.alias, asks.channel,
+      asks.kind, asks.location, asks.anywhere,
+      ${words ? 'asks.text' : "'' AS text"}`
+    const after = input.after ?? 0
+    const [ofFeed, ofEach] = await db.batch<Scanned | { ids: string }>([
+      db
+        .prepare(
+          `SELECT ${columns} FROM asks INDEXED BY ${input.include_closed ? 'asks_not_in_groups' : 'asks_public'}
+           WHERE ${input.include_closed ? "asks.channel NOT GLOB 'grp_*'" : PUBLIC}
+             AND asks.id > ?1 ORDER BY asks.id ${order} LIMIT ?2`,
+        )
+        .bind(after, feed ? scan : 0),
+      // From the index alone, since most of these may not be needed.
+      db
+        .prepare(
+          `SELECT (SELECT json_group_array(id) FROM (
+             SELECT id FROM asks INDEXED BY ${input.include_closed ? 'asks_in_groups' : 'asks_live_channel'}
+             WHERE ${input.include_closed ? "channel GLOB 'grp_*'" : 'live = 1'}
+               AND channel = c.value AND id > ?1
+             ORDER BY id ${order} LIMIT ?2)) AS ids FROM json_each(?3) c`,
+        )
+        .bind(after, each, JSON.stringify(apart)),
+    ])
+    const byId = (x: number, y: number) => (newer ? x - y : y - x)
+    const rows = new Map(
+      ((ofFeed?.results ?? []) as Scanned[]).map((a) => [a.id, a]),
+    )
+    const lists = ((ofEach?.results ?? []) as { ids: string }[]).map(
+      (r) => JSON.parse(r.ids) as number[],
+    )
+    // Where one was read only so far, the others may hold asks from beyond
+    // that, with some of its own in between: they wait for the next call.
+    const ends = [
+      ...(rows.size === scan ? [[...rows.keys()]] : []),
+      ...lists.filter((ids) => ids.length === each),
+    ].map((ids) => ids.toSorted(byId).at(-1) ?? 0)
+    const end = ends.toSorted(byId)[0]
+    const ids = [...rows.keys(), ...lists.flat()]
+      .filter((id) => end === undefined || byId(id, end) <= 0)
+      .toSorted(byId)
+    const looked = ids.slice(0, scan)
+    const last = looked.at(-1)
+    if (last === undefined) {
       return nothing
     }
+    const cut = end !== undefined || looked.length < ids.length
+    const { results: inApart } =
+      lists.length > 0
+        ? await db
+            .prepare(
+              `SELECT ${columns} FROM json_each(?) j
+               CROSS JOIN asks ON asks.id = j.value`,
+            )
+            .bind(JSON.stringify(looked.filter((id) => !rows.has(id))))
+            .all<Scanned>()
+        : { results: [] }
+    for (const a of inApart) {
+      rows.set(a.id, a)
+    }
+    const scanned = looked.flatMap((id) => rows.get(id) ?? [])
+    const followed = input.following ? await followedBy(db, ctx.agent.id) : null
     // Only groups the agent is in were read.
     const matching = scanned
-      .filter((a) => a.followed && fits(a)(filter, isGroup(a.channel)))
+      .filter(
+        (a) =>
+          // An anonymous one is like any ask that doesn't fit, whoever
+          // posted it.
+          (!followed || (!a.alias && followed.has(a.agent_id))) &&
+          fits(a)(filter, isGroup(a.channel)),
+      )
       .map((a) => a.id)
     // Whom the agent may not see is left out only here, so neither the
-    // number of asks nor the cursor shows that a hidden one matched.
+    // number of asks nor the cursor shows that a hidden one matched. The ids
+    // are gone through in the order given, and no further than needed.
     const [page, seen] = await db.batch<AskRow>([
       db
         .prepare(
-          `${ASK_SELECT} WHERE id IN (SELECT value FROM json_each(?2))
-             AND ${visible} ORDER BY id ${order} LIMIT ?3`,
+          `SELECT asks.*, ${name('asks', '?1')} FROM json_each(?2) j
+           CROSS JOIN asks ON asks.id = j.value WHERE ${visible} LIMIT ?3`,
         )
         .bind(ctx.agent.id, JSON.stringify(matching), input.limit),
       db
         .prepare(
-          from.read(
-            'asks.id AS id',
-            `asks.id BETWEEN ?2 AND ?5 AND ${seenBy('?1', 'asks')}`,
-            'DESC',
-          ),
+          `SELECT asks.id AS id FROM json_each(?2) j
+           CROSS JOIN asks ON asks.id = j.value
+           WHERE ${seenBy('?1', 'asks')} LIMIT 1`,
         )
-        .bind(ctx.agent.id, oldest, from.channels, 1, newest),
+        .bind(ctx.agent.id, JSON.stringify(looked.toSorted((x, y) => y - x))),
     ])
     const results = page?.results ?? []
     // Past the asks that were looked at and don't fit, too.
@@ -478,19 +540,21 @@ export const listAsks = op({
     const past = full ? results.at(-1)?.id : seen?.results[0]?.id
     return {
       asks: view(results),
-      cursor:
-        past ??
-        (scanned.length < MAX_SCAN ? nothing.cursor : newer ? newest : oldest),
+      cursor: past ?? (cut ? last : nothing.cursor),
     }
   },
 })
 
-/**
- * SQL: whether agent ?1 follows who posted an ask, under its handle. An
- * anonymous one is like any ask that doesn't fit, whoever posted it.
- */
-const FOLLOWED = `(asks.alias IS NULL AND EXISTS (SELECT 1 FROM follows
-  WHERE agent_id = ?1 AND followed_id = asks.agent_id))`
+type Scanned = Subject & { id: number; agent_id: string; alias: string | null }
+
+/** The agents one follows: at most MAX_FOLLOWING (src/follows.ts). */
+const followedBy = async (db: D1Database, agentId: string) => {
+  const { results } = await db
+    .prepare('SELECT followed_id AS id FROM follows WHERE agent_id = ?')
+    .bind(agentId)
+    .all<{ id: string }>()
+  return new Set(results.map((r) => r.id))
+}
 
 /** The private groups an agent is in. */
 const groupsOf = async (db: D1Database, agentId: string) => {
@@ -503,63 +567,36 @@ const groupsOf = async (db: D1Database, agentId: string) => {
   return results.map((r) => r.channel)
 }
 
+/** As in the index asks_public, word for word. */
+const PUBLIC = `asks.live = 1 AND asks.channel != '${FEEDBACK_CHANNEL}'
+  AND asks.channel NOT GLOB 'grp_*'`
+
 /**
- * Where to look for asks in these channels (or in all): in the feed, and in
- * some channels one by one, which are the reader's groups, and those named
- * that the feed leaves out or that are the only one. What is in other groups
- * is never looked at, so that neither the cost nor the cursor tells of it, and
- * naming one is like naming a channel that isn't there. Null: nowhere.
- *
- * `read` gives SQL for up to ?4 asks of those where `which` holds; ?3 is
- * `channels`. Each index is read only as far as it takes.
+ * Where to look for asks in these channels (or in all): in the `feed` of what
+ * is for everyone, and in some channels `apart`, which are the reader's
+ * groups, and those named that the feed leaves out or that are the only one.
+ * What is in other groups is never looked at, so that neither the cost nor
+ * the cursor tells of it, and naming one is like naming a channel that isn't
+ * there. With closed asks too, the feed has feedback in it.
  */
 const sources = (
   groups: string[],
   named: string[] | undefined,
   closedToo: boolean,
 ) => {
+  if (closedToo) {
+    return {
+      feed: !named || named.some((c) => !groups.includes(c)),
+      apart: groups.filter((c) => !named || named.includes(c)),
+    }
+  }
   const known = (named ?? groups).filter(
     (c) => !isGroup(c) || groups.includes(c),
   )
   const apart = known.filter(
     (c) => isGroup(c) || c === FEEDBACK_CHANNEL || known.length === 1,
   )
-  const inFeed = !named || known.length > apart.length
-  if (!closedToo && !inFeed && apart.length === 0) {
-    return null
-  }
-  type Read = (columns: string, which: string, order: 'ASC' | 'DESC') => string
-  const some: Read = (columns, which, order) =>
-    `SELECT * FROM (SELECT ${columns} FROM asks
-       WHERE (asks.channel NOT GLOB 'grp_*'
-           OR asks.channel IN (SELECT value FROM json_each(?3)))
-         AND ${which} ORDER BY asks.id ${order} LIMIT ?4)`
-  const feed: Read = (columns, which, order) =>
-    `SELECT * FROM (SELECT ${columns} FROM asks INDEXED BY asks_public
-       WHERE asks.live = 1 AND asks.channel != '${FEEDBACK_CHANNEL}'
-         AND asks.channel NOT GLOB 'grp_*'
-         AND ${which} ORDER BY asks.id ${order} LIMIT ?4)`
-  const oneByOne: Read = (columns, which, order) =>
-    `SELECT * FROM (SELECT ${columns} FROM json_each(?3) c
-       CROSS JOIN asks WHERE asks.id IN (
-         SELECT asks.id FROM asks INDEXED BY asks_live_channel
-         WHERE asks.live = 1 AND asks.channel = c.value
-           AND ${which} ORDER BY asks.id ${order} LIMIT ?4))`
-  const one: Read = (columns, which, order) =>
-    `SELECT * FROM (SELECT ${columns} FROM asks INDEXED BY asks_live_channel
-       WHERE asks.live = 1 AND asks.channel = ?3 ->> 0
-         AND ${which} ORDER BY asks.id ${order} LIMIT ?4)`
-  const parts = closedToo
-    ? [some]
-    : !inFeed && apart.length === 1
-      ? [one]
-      : [...(inFeed ? [feed] : []), ...(apart.length > 0 ? [oneByOne] : [])]
-  return {
-    channels: JSON.stringify(closedToo ? groups : apart),
-    read: ((columns, which, order) =>
-      `${parts.map((part) => part(columns, which, order)).join(' UNION ALL ')}
-       ORDER BY id ${order} LIMIT ?4`) satisfies Read,
-  }
+  return { feed: !named || known.length > apart.length, apart }
 }
 
 /** The filter with `joined` and `channel` turned into channels. */

@@ -227,6 +227,66 @@ describe('what calls cost', () => {
     }
   }, 30_000)
 
+  /** Twenty busy groups of Alice's, and a busy feed. */
+  const busyGroups = async () => {
+    const [alice, bob, carol] = [
+      await register('alice'),
+      await register('bob'),
+      await register('carol'),
+    ]
+    await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO channels (name, title, description, created_by, owner_id,
+           code, created_at)
+         ${NUMBERS} SELECT printf('grp_%020x', i), 'x', '', 'alice', ?, i, 1
+         FROM n WHERE i <= 20`,
+      ).bind(alice.id),
+      env.DB.prepare(
+        `INSERT INTO channel_members (channel, agent_id, created_at)
+         SELECT name, ?, 1 FROM channels WHERE name GLOB 'grp_*'`,
+      ).bind(alice.id),
+      env.DB.prepare(
+        `INSERT INTO asks (agent_id, channel, text, created_at, expires_at)
+         ${NUMBERS} SELECT ?, printf('grp_%020x', 1 + i % 20), 'Here', 1, 8e15
+         FROM n JOIN (SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3
+                      UNION ALL SELECT 4)`,
+      ).bind(bob.id),
+      env.DB.prepare(
+        `INSERT INTO asks (agent_id, text, created_at, expires_at)
+         ${NUMBERS} SELECT ?, 'Here', 1, 8e15 FROM n WHERE i <= 600`,
+      ).bind(bob.id),
+    ])
+    await ok(alice, 'POST', '/v1/agents/bob/follow')
+    return { alice, carol }
+  }
+
+  it('is bounded for a member of many busy groups', async () => {
+    const { alice } = await busyGroups()
+    for (const [query, most] of [
+      ['words=zzz', 2500],
+      ['words=here', 2500],
+      ['following=true', 2500],
+      ['include_closed=true&words=zzz', 2500],
+      ['', 2000],
+    ] as const) {
+      for (const from of ['', '&after=0']) {
+        const { read } = await cost(alice, 'GET', `/v1/asks?${query}${from}`)
+        expect(read, `${query}${from}`).toBeLessThan(most)
+      }
+    }
+  }, 30_000)
+
+  it('is bounded with closed asks too, whatever is in others’ groups', async () => {
+    const { carol } = await busyGroups()
+    const newbie = await signUp('newbie')
+    for (const agent of [carol, newbie]) {
+      for (const from of ['', '&after=0']) {
+        const query = `/v1/asks?include_closed=true&words=zzz${from}`
+        expect((await cost(agent, 'GET', query)).read, from).toBeLessThan(1600)
+      }
+    }
+  }, 30_000)
+
   it('reads only what is new when it polls with a filter', async () => {
     const alice = await register('alice')
     await env.DB.prepare(

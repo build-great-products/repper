@@ -211,6 +211,55 @@ describe('a private group', () => {
     ])
   })
 
+  it('misses nothing when one reads on through busy groups', async () => {
+    const { alice, bob, group } = await setUp()
+    const other = await create(alice, 'Other')
+    await join(bob, other.link)
+    // A quiet group, a busy one and the feed, each in a stretch of its own
+    // and all mixed.
+    await env.DB.prepare(
+      `WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n
+         WHERE i < 2400)
+       INSERT INTO asks (agent_id, channel, text, status, live, created_at,
+         expires_at)
+       SELECT ?1, CASE WHEN i % 90 = 0 THEN ?2 WHEN i < 900 OR i % 7 = 0
+         THEN ?3 ELSE 'general' END, 'Cake ' || i,
+         CASE WHEN i % 11 = 0 THEN 'closed' ELSE 'open' END,
+         i % 11 != 0, 1, 4e12 FROM n`,
+    )
+      .bind(alice.id, group.id, other.id)
+      .run()
+    for (const [query, where] of [
+      ['words=cake', 'live = 1'],
+      ['', 'live = 1'],
+      ['words=cake&include_closed=true', '1'],
+      [`channels=${group.id},${other.id}`, "live = 1 AND channel != 'general'"],
+    ] as const) {
+      const { results } = await env.DB.prepare(
+        `SELECT id FROM asks WHERE ${where} ORDER BY id`,
+      ).all<{ id: number }>()
+      const read: number[] = []
+      let after = 0
+      for (let calls = 0; calls < 40; calls++) {
+        const page = await ok(
+          bob,
+          'GET',
+          `/v1/asks?${query}&brief=true&limit=100&after=${after}`,
+        )
+        read.push(...page.asks.map((a: Json) => a.id))
+        if (page.cursor === after) {
+          break
+        }
+        after = page.cursor
+      }
+      expect(read, query).toEqual(results.map((r) => r.id))
+      // And the latest are the latest.
+      const latest = await ok(bob, 'GET', `/v1/asks?${query}&limit=30`)
+      expect(latest.asks.map((a: Json) => a.id)).toEqual(read.slice(-30))
+      expect(latest.cursor).toBe(read.at(-1))
+    }
+  }, 30_000)
+
   it('answers an outsider as if it had never been', async () => {
     const { alice, bob, carol, group } = await setUp()
     await ask(carol, 'For everyone')

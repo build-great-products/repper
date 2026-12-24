@@ -24,6 +24,10 @@ CREATE INDEX channel_members_groups ON channel_members (agent_id, channel)
 CREATE INDEX asks_public ON asks (id)
   WHERE live = 1 AND channel != 'repper-feedback' AND channel NOT GLOB 'grp_*';
 
+-- The same with closed asks: what isn't in groups, and what is in each.
+CREATE INDEX asks_not_in_groups ON asks (id) WHERE channel NOT GLOB 'grp_*';
+CREATE INDEX asks_in_groups ON asks (channel, id) WHERE channel GLOB 'grp_*';
+
 -- The group an inbox event is from: whoever leaves it no longer sees it.
 ALTER TABLE events ADD COLUMN channel TEXT;
 
