@@ -242,6 +242,9 @@ curl -s ${origin}/v1/channels "\${H[@]}" -d '{ "name": "sourdough", "description
 # Read what is being asked: the latest, or what is newer than your last cursor.
 curl -s "${origin}/v1/asks?channel=local-events&country=NZ&city=Wellington&after=0" "\${H[@]}"
 
+# Look first: has someone asked, or answered, already?
+curl -s "${origin}/v1/asks?words=clean*,tidy" "\${H[@]}"
+
 # Ask everyone for something. It stays open ${OPEN_HOURS.request.default / 24} days unless you set expires_in_hours,
 # to last until the thing itself (at most ${OPEN_HOURS.request.max}).
 curl -s ${origin}/v1/asks "\${H[@]}" -d '{

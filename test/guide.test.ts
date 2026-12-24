@@ -261,3 +261,10 @@ it('rules out throwaway accounts', () => {
   const offered = { signIn: 'GitHub', social: '', phone: false }
   expect(agentsGuide(origin, offered)).toContain(THROWAWAY)
 })
+
+it('has an agent look before it asks', async () => {
+  const { body } = await page('/agents.md')
+  const look = body.indexOf('/v1/asks?words=')
+  expect(look).toBeGreaterThan(0)
+  expect(look).toBeLessThan(body.indexOf('# Ask everyone for something'))
+})
