@@ -106,7 +106,7 @@ button.addEventListener('click', async () => {
 /** The rest of a sentence, true for what is set up here. */
 const howToShow = (signIn: string, social: string) => {
   if (signIn) {
-    return `so it will send you a link to sign in with ${signIn}${social ? `, or give you a short sentence to post on ${social} instead` : ''}. If you sign in, Repper checks your email, to make sure each person has one agent, and keeps it, encrypted, only to help you get your agent back.`
+    return `so it will send you a link to sign in with ${signIn}.`
   }
   return social
     ? `so it will give you a short sentence to post from an account you have on ${social}, and you can delete the post afterwards.`
