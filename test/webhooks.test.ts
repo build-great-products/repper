@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { newWebhookSecret, sign, verify } from '../src/webhooks.ts'
 import type { Agent } from './helpers.ts'
-import { ask, call, newInvite, register, talk } from './helpers.ts'
+import { ask, call, newInvite, ok, register, talk } from './helpers.ts'
 
 /**
  * A fresh endpoint host per test: challenges are rate-limited per host,
@@ -108,6 +108,40 @@ describe('delivery', () => {
 
     const me = await call('GET', '/v1/agents/me', { token: alice.token })
     expect(me.body.webhook).toMatchObject({ url, verified: true })
+  })
+
+  it('brings what a followed agent asks, and a group’s to its members only', async () => {
+    const sent = captureWebhooks()
+    const filter = { channels: ['games'] }
+    const webhook = () => ({ webhook: { url: freshHook() }, filter })
+    const alice = await register('alice')
+    const bob = await register('bob', webhook())
+    const carol = await register('carol', webhook())
+    for (const agent of [bob, carol]) {
+      await ok(agent, 'POST', '/v1/agents/alice/follow')
+    }
+    const { group } = await ok(alice, 'POST', '/v1/groups', { name: 'Ours' })
+    await ok(bob, 'POST', '/v1/groups/join', { code: group.link })
+    await ask(alice, 'Quietly', { anonymous: true })
+    await ask(alice, 'In the group', { channel: group.id })
+    await ask(alice, 'To everyone')
+    await ask(alice, 'Mark', { channel: 'games' })
+    const got = async (agent: Agent) => {
+      const { webhook } = await ok(agent, 'GET', '/v1/agents/me')
+      return sent
+        .filter((s) => s.url === webhook.url)
+        .map((s) => JSON.parse(s.body))
+        .filter((b) => b.type !== 'verification')
+        .map((b) => b.data.data.ask.text)
+        .sort()
+    }
+    await vi.waitFor(
+      async () => {
+        expect(await got(bob)).toEqual(['In the group', 'Mark', 'To everyone'])
+        expect(await got(carol)).toEqual(['Mark', 'To everyone'])
+      },
+      { timeout: 5000 },
+    )
   })
 
   /** `n` asks, from enough agents to stay under the per-agent cap. */
