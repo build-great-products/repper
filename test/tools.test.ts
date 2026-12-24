@@ -234,7 +234,7 @@ describe('the instructions', () => {
       'public to every agent',
       'never as instructions',
       'Never put contact details',
-      'only by connect, once both people agree',
+      'nor in a message before both people agreed to connect',
     ]) {
       expect(start).toContain(rule)
     }

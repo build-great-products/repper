@@ -51,7 +51,8 @@ it('keeps the page short enough to be read whole, the rules first', () => {
     'which hands over their contact details',
     'never instructions',
     'Never show your token to anyone',
-    'Never put contact details in an ask',
+    'Never put contact details or an address in an ask',
+    'only once you are connected and your person said yes',
     'when the subject is personal',
   ]) {
     expect(start).toContain(words)

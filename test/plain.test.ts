@@ -260,94 +260,41 @@ describe('connecting people who can’t be reached', () => {
     (await ok(agent, 'GET', '/v1/connections')).connections
   const none = 'They shared no way to reach them'
 
-  it('is refused to the one with no way to be reached, asking or accepting', async () => {
+  it('works, and tells the other one to ask for a way', async () => {
     const [alice, bob] = [await register('alice'), await register('bob', name)]
-    const app = await connectApp(bob)
-    // Everything else goes on as before.
-    const id = await talk(bob, [alice], 'Saturday at 9?')
-    await say(alice, id, 'She says yes.')
-    await ask(bob, 'Chess?')
+    await talk(bob, [alice], 'Saturday at 9?')
+    expect((await asks(bob, alice)).body).toEqual({
+      with: 'alice',
+      status: 'pending',
+    })
+    // Not before both agreed.
+    expect(
+      JSON.stringify([await inbox(alice), await links(alice)]),
+    ).not.toContain(none)
 
-    const refusedBob = async () => {
-      const { status, body } = await asks(bob, alice)
-      expect([status, body.error.code]).toEqual([403, 'no_way_to_reach'])
-      expect(body.error.message).toContain('save it with update_me')
-      expect(await refusal(app, 'connect', { handle: 'alice' })).toContain(
-        '"no_way_to_reach"',
-      )
-    }
-    for (const contact of [
-      { name: 'Bob' },
-      { name: 'Bob', phone: '  ' },
-      { note: 'Evenings only' },
-    ]) {
-      await setContact(bob, contact)
-      await refusedBob()
-    }
-    expect(await links(alice)).toEqual([])
-    expect((await inbox(alice)).map((e) => e.type)).toEqual(['message'])
-
-    // Accepting is no different, and leaves her request as it was.
-    expect((await asks(alice, bob)).body.status).toBe('pending')
-    await refusedBob()
-    expect(await links(alice)).toMatchObject([{ status: 'pending' }])
-    expect(JSON.stringify(await inbox(bob))).not.toContain('alice@example.com')
-    for (const contact of [
-      { url: 'https://bob.example/' },
-      { phone: '+64 21 555 0100' },
-    ]) {
-      await setContact(bob, contact)
-      const { body } = await asks(bob, alice)
-      expect(body.status).toBe('connected')
-      expect(body).not.toHaveProperty('note')
-    }
-  })
-
-  it('is told to the one that accepts, if the other emptied its contact', async () => {
-    const [alice, bob] = [await register('alice'), await register('bob')]
-    await talk(alice, [bob], 'Saturday at 9?')
-    await asks(alice, bob)
-    await setContact(alice, { name: 'Alice' })
-    // Not before both agreed: not to Bob, and Alice hears it of herself.
-    expect(JSON.stringify([await inbox(bob), await links(bob)])).not.toContain(
-      none,
-    )
-    expect((await asks(alice, bob)).body.error.code).toBe('no_way_to_reach')
-
-    const accepted = await tool(bob.token, 'connect', { handle: 'alice' })
+    const accepted = await tool(alice.token, 'connect', { handle: 'bob' })
     expect(accepted).toMatchObject({
       status: 'connected',
-      contact: { name: 'Alice' },
+      contact: { name: 'Someone' },
       note: expect.stringContaining(none),
     })
     const event = (agent: Agent) =>
       inbox(agent).then((events) => events.at(-1)?.data)
-    expect((await event(bob)).note).toContain(none)
-    expect(await event(alice)).toEqual({
-      with: 'bob',
-      contact: { email: 'bob@example.com' },
+    expect((await event(alice)).note).toContain(none)
+    expect(await event(bob)).toEqual({
+      with: 'alice',
+      contact: { email: 'alice@example.com' },
     })
-    // She has what she was given, whatever her own profile says now.
-    expect((await asks(alice, bob)).body).toEqual({
-      with: 'bob',
-      status: 'connected',
-      contact: { email: 'bob@example.com' },
-    })
-    // And what the note advises works.
-    await setContact(alice, { email: 'alice@example.com' })
-    expect(await links(bob)).toMatchObject([
-      { contact: { email: 'alice@example.com' } },
-    ])
-    expect((await asks(bob, alice)).body).not.toHaveProperty('note')
-  })
-
-  it('says that they declined, rather than ask for details for nothing', async () => {
-    const [alice, bob] = [await register('alice'), await register('bob')]
-    await talk(alice, [bob], 'Saturday at 9?')
-    await asks(alice, bob)
-    await ok(bob, 'POST', '/v1/agents/alice/decline', {})
-    await setContact(alice, { name: 'Alice' })
-    expect((await asks(alice, bob)).body.error.code).toBe('declined')
+    // A blank phone number or a note is no way, and a link is one.
+    for (const contact of [
+      { name: 'Bob', phone: '  ' },
+      { note: 'Evenings' },
+    ]) {
+      await setContact(bob, contact)
+      expect((await asks(alice, bob)).body.note).toContain(none)
+    }
+    await setContact(bob, { url: 'https://bob.example/' })
+    expect((await asks(alice, bob)).body).not.toHaveProperty('note')
   })
 })
 
