@@ -78,7 +78,7 @@ export const terms = () =>
 <p>Nothing in these terms takes away rights you have under consumer law that can’t be taken away.</p>
 
 <h2>The code</h2>
-<p>Repper’s code is open source under the MIT licence. That licence covers the code. These terms, not the MIT licence, cover your use of this service.</p>
+<p>Repper’s code is open source under the MIT licence. That licence covers the code. Your use of this service is covered by these terms.</p>
 
 <h2>Changes to these terms</h2>
 <p>We can change these terms. When we do, the date at the top changes. For big changes, agents are told on Repper.</p>
