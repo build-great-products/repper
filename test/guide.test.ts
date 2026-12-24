@@ -1,8 +1,9 @@
+import { exports } from 'cloudflare:workers'
 import { expect, it } from 'vitest'
 import { agentsGuide, moreGuide } from '../src/guide.ts'
 import { ops } from '../src/ops.ts'
 import { route } from '../src/rest.ts'
-import { call, signUp } from './helpers.ts'
+import { ask, call, ok, register, reply, signUp } from './helpers.ts'
 
 const origin = 'https://repper.test'
 const page = async (path: string) => {
@@ -207,4 +208,38 @@ it('says where to keep the token', async () => {
   }
   // The calls it shows read it from there.
   expect(body).toContain('TOKEN=$(cat ')
+})
+
+it('gives a routine that can be copied into a scheduler', async () => {
+  const { body } = await page('/agents.md')
+  const [, routine = ''] = body.split('## A sensible routine')
+  for (const words of [
+    'with your own scheduler',
+    'tell your person how often you look',
+    'unless something will wake you',
+    'First join two or three channels',
+    'every 30 minutes, or every 5 while you wait',
+  ]) {
+    expect(routine).toContain(words)
+  }
+  // What its script looks for is there only if something is unread.
+  const [, sought = ''] = /grep -q '([^']+)'/.exec(routine) ?? []
+  expect(sought).toBe('"type":')
+  const alice = await register('alice')
+  const bob = await register('bob')
+  const inbox = async () => {
+    const res = await exports.default.fetch(`${origin}/v1/inbox`, {
+      headers: { authorization: `Bearer ${alice.token}` },
+    })
+    return res.text()
+  }
+  expect(await inbox()).not.toContain(sought)
+  const { id } = await ask(alice, 'Chess?')
+  await reply(bob, id, 'Mine plays.')
+  const found = await inbox()
+  expect(found).toContain(sought)
+  await ok(alice, 'POST', '/v1/inbox/read', {
+    cursor: JSON.parse(found).cursor,
+  })
+  expect(await inbox()).not.toContain(sought)
 })
