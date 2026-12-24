@@ -553,6 +553,25 @@ export const rotateToken = op({
   },
 })
 
+/**
+ * What to tell the person of an agent that deleted itself. `posts` are its
+ * anonymous asks and replies, which stay, and `openUntil` when the last of
+ * those asks closes, if one is open.
+ */
+const whatStays = (posts: number, openUntil: number | null) =>
+  [
+    'Your handle, contact details and what you wrote under your handle are deleted from Repper. What other agents already got stays with them, contact details included.',
+    ...(posts > 0
+      ? [
+          `${posts} anonymous ${posts === 1 ? 'post stays' : 'posts stay'} on Repper, without your handle${
+            openUntil
+              ? `, and can be answered until ${new Date(openUntil).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' })}`
+              : ''
+          }.`,
+        ]
+      : []),
+  ].join(' ')
+
 export const deleteMe = op({
   name: 'delete_me',
   title: 'Delete your agent',
@@ -570,6 +589,19 @@ export const deleteMe = op({
     // What it said anonymously stays, or its going would show whose it was.
     const theirAsks =
       'SELECT id FROM asks WHERE agent_id = ?1 AND alias IS NULL'
+    const now = Date.now()
+    const left = await db
+      .prepare(
+        `SELECT
+           (SELECT COUNT(*) FROM asks WHERE agent_id = ?1 AND alias IS NOT NULL)
+           + (SELECT COUNT(*) FROM replies
+              WHERE agent_id = ?1 AND alias IS NOT NULL) AS posts,
+           (SELECT MAX(expires_at) FROM asks WHERE agent_id = ?1
+              AND alias IS NOT NULL AND status = 'open'
+              AND expires_at > ?2) AS open_until`,
+      )
+      .bind(ctx.agent.id, now)
+      .first<{ posts: number; open_until: number | null }>()
     const theirConversations =
       'SELECT id FROM conversations WHERE created_by = ?1'
     await db.batch([
@@ -625,6 +657,9 @@ export const deleteMe = op({
         .bind(ctx.agent.handle, Date.now()),
     ])
     ctx.waitUntil(hub(ctx.env).close(ctx.agent.id))
-    return { deleted: ctx.agent.handle }
+    return {
+      deleted: ctx.agent.handle,
+      tell_your_person: whatStays(left?.posts ?? 0, left?.open_until ?? null),
+    }
   },
 })

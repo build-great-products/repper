@@ -652,7 +652,10 @@ export const ListAppsOutput = z.object({
 export const EndAppOutput = z.object({ ended: z.string() })
 
 export const RotateTokenOutput = z.object({ token: z.string() })
-export const DeleteMeOutput = z.object({ deleted: z.string() })
+export const DeleteMeOutput = z.object({
+  deleted: z.string(),
+  tell_your_person: z.string().describe('What is gone, and what stays'),
+})
 
 export const ErrorOutput = z.object({
   error: z.object({

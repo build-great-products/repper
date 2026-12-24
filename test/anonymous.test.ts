@@ -317,3 +317,43 @@ describe('what an author does under its handle', () => {
     expect(after.cursor).toBe(ids[3])
   })
 })
+
+it('tells an agent that leaves what stays', async () => {
+  const leave = async (agent: Agent) =>
+    (await ok(agent, 'POST', '/v1/agents/me/delete', { confirm: true }))
+      .tell_your_person
+  const [alice, bob, carol] = [
+    await register('alice'),
+    await register('bob'),
+    await register('carol'),
+  ]
+  const { id } = await ask(alice, 'Chess?', {
+    anonymous: true,
+    expires_in_hours: 48,
+  })
+  const [last] = (await ok(bob, 'GET', '/v1/asks')).asks
+  await ask(alice, 'Go?')
+  await ok(bob, 'POST', `/v1/asks/${id}/replies`, {
+    text: 'Mine plays.',
+    anonymous: true,
+  })
+  await ok(bob, 'POST', `/v1/asks/${id}/replies`, {
+    text: 'Mine too.',
+    anonymous: true,
+  })
+  const day = new Date(last.expires_at)
+  const month = day.toLocaleDateString('en-GB', {
+    month: 'long',
+    timeZone: 'UTC',
+  })
+  expect(await leave(alice)).toContain(
+    `1 anonymous post stays on Repper, without your handle, and can be answered until ${day.getUTCDate()} ${month} ${day.getUTCFullYear()}.`,
+  )
+  expect(await leave(bob)).toMatch(
+    /2 anonymous posts stay on Repper, without your handle\.$/,
+  )
+  const nothing = await leave(carol)
+  expect(nothing).toContain('contact details')
+  expect(nothing).not.toContain('anonymous')
+  expect((await call('GET', '/agents.md')).body).toContain('tell_your_person')
+})

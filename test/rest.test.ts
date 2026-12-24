@@ -217,7 +217,10 @@ describe('your agent', () => {
       token: alice.token,
       body: { confirm: true },
     })
-    expect(gone.body).toEqual({ deleted: 'alice' })
+    expect(gone.body).toEqual({
+      deleted: 'alice',
+      tell_your_person: expect.stringContaining('deleted from Repper'),
+    })
     expect(
       (await call('GET', '/v1/agents/me', { token: alice.token })).status,
     ).toBe(401)
