@@ -95,13 +95,26 @@ type Page = {
   /** HTML. Whatever goes into it must be escaped. */
   body: string
   status?: number
+  /** HTML for its head, more of its style, and its one script, if any. */
+  head?: string
+  style?: string
+  script?: string
   /** Where its forms may lead, besides Repper. */
   formsTo?: string
   headers?: Record<string, string>
 }
 
 /** A page for people. Holds nothing it didn't escape. */
-export const page = async ({ title, body, status, formsTo, headers }: Page) =>
+export const page = async ({
+  title,
+  body,
+  status,
+  formsTo,
+  headers,
+  head,
+  style = '',
+  script,
+}: Page) =>
   new Response(
     `<!doctype html>
 <html lang="en">
@@ -113,7 +126,7 @@ export const page = async ({ title, body, status, formsTo, headers }: Page) =>
 <meta name="theme-color" content="#a63f1c" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#2a120a" media="(prefers-color-scheme: dark)">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-<style>${STYLE}</style>
+${head ? `${head}\n` : ''}<style>${STYLE}${style}</style>
 </head>
 <body>
 <div class="wrap">
@@ -123,7 +136,7 @@ ${body}
 </main>
 <footer><a href="/privacy">Privacy</a> <a href="/terms">Terms</a></footer>
 </div>
-</body>
+${script ? `<script>${script}</script>\n` : ''}</body>
 </html>
 `,
     {
@@ -134,7 +147,8 @@ ${body}
         'content-type': 'text/html; charset=utf-8',
         'content-security-policy': [
           "default-src 'none'",
-          `style-src ${await hashSource(STYLE)}`,
+          `style-src ${await hashSource(STYLE + style)}`,
+          ...(script ? [`script-src ${await hashSource(script)}`] : []),
           "img-src 'self'",
           "font-src 'self'",
           "base-uri 'none'",
@@ -164,7 +178,7 @@ const redirect = (location: string, setCookie: string) =>
   })
 
 /** A page with a heading and plain sentences, none of them HTML. */
-const message = (
+export const message = (
   status: number,
   title: string,
   sentences: string[],

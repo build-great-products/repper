@@ -2,7 +2,8 @@ import { createExecutionContext, env } from 'cloudflare:test'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import worker from '../src/index.ts'
 import { MAX_TRIES_PER_CODE } from '../src/phone.ts'
-import { newCode, parseLink } from '../src/social.ts'
+import { newCode } from '../src/share.ts'
+import { parseLink } from '../src/social.ts'
 import {
   MAX_CHECKS_PER_HOUR,
   MAX_CHECKS_PER_NETWORK_PER_HOUR,
@@ -63,7 +64,10 @@ const verifiedAs = async (agent: Agent) =>
 
 /** The three sites, as they answered when this was written. */
 const DID = 'did:plc:4dtbz2ivhp5app3sbntcccxc'
-const X = 'https://x.com/Alice_L/status/1700000000000000001'
+/** The id X gives a post made then. */
+const xId = (at: number) => String((BigInt(at) - 1288834974657n) << 22n)
+// Made in an hour's time, so after any test here started to verify.
+const X = `https://x.com/Alice_L/status/${xId(Date.now() + 3_600_000)}`
 const BLUESKY = 'https://bsky.app/profile/alice.bsky.social/post/3n5bsz26p2h22'
 const GIST = 'https://gist.github.com/alice-l/95bcf2867a887b0b8f92aca890778424'
 const LINKS = { x: X, bluesky: BLUESKY, github: GIST }
@@ -74,6 +78,10 @@ let text: string
 let xName: string
 let xHtml: (p: string) => string
 let xUrl: string | null
+/** Where t.co says the link in the post leads: by default, as it reads. */
+let tco: string | null
+let postedAt: string
+let gistAt: string
 let bskyPost: Json
 let plc: Json
 let repo: Json
@@ -93,15 +101,47 @@ const operation = (createdAt: string, endpoint: string, nullified = false) => ({
 })
 const BSKY_HOST = 'https://stropharia.us-west.host.bsky.network'
 
+const SHORT = 'https://t.co/AbC123xyz9'
+/** As X gives a post: every link in it is one of X's own. */
+const onX = (p: string) =>
+  escaped(p)
+    .replaceAll('\n', '<br>')
+    .replace(/https:\/\/repper\.test\S*/, `<a href="${SHORT}">${SHORT}</a>`)
+/** As Bluesky's app writes a post: links cut short, their address beside it. */
+const inApp = (p: string, uri?: string) => {
+  const [url] = /https:\/\/\S+/.exec(p) ?? []
+  if (!url) {
+    return { text: p }
+  }
+  const shown = `${url.slice('https://'.length).slice(0, 20)}...`
+  const cut = p.replace(url, shown)
+  const bytes = (part: string) => new TextEncoder().encode(part).length
+  const byteStart = bytes(cut.slice(0, cut.indexOf(shown)))
+  return {
+    text: cut,
+    facets: [
+      {
+        index: { byteStart, byteEnd: byteStart + bytes(shown) },
+        features: [{ $type: 'app.bsky.richtext.facet#link', uri: uri ?? url }],
+      },
+    ],
+  }
+}
+
 const answer = (url: URL) => {
   const { host, pathname } = url
+  if (host === 't.co') {
+    expect(url.href).toBe(SHORT)
+    const location = tco ?? /https:\/\/\S+/.exec(text)?.[0] ?? ''
+    return new Response(null, { status: 301, headers: { location } })
+  }
   if (host === 'publish.x.com') {
     const id = /\/(\d+)$/.exec(url.searchParams.get('url') ?? '')?.[1]
     return Response.json({
       url: xUrl ?? `https://x.com/${xName}/status/${id}`,
       author_name: 'Alice',
       author_url: `https://x.com/${xName}`,
-      html: xHtml(escaped(text).replaceAll('\n', '<br>')),
+      html: xHtml(onX(text)),
     })
   }
   if (pathname === '/xrpc/com.atproto.identity.resolveHandle') {
@@ -113,8 +153,13 @@ const answer = (url: URL) => {
         {
           uri: url.searchParams.get('uris'),
           author: { did: DID, createdAt: '2020-01-01T00:00:00Z' },
-          record: { text },
+          indexedAt: postedAt,
           ...bskyPost,
+          record: {
+            createdAt: postedAt,
+            ...inApp(text),
+            ...bskyPost.record,
+          },
         },
       ],
     })
@@ -130,7 +175,9 @@ const answer = (url: URL) => {
     return new Response(text)
   }
   if (host === 'gist.github.com') {
-    return new Response(gistPage)
+    return new Response(
+      `${gistPage}<div>\n Created\n <relative-time tense="past" datetime="${gistAt}">now</relative-time></div>`,
+    )
   }
   if (url.href === 'https://github.com/alice-l.png') {
     return new Response(null, {
@@ -150,6 +197,9 @@ beforeEach(() => {
   text = ''
   xName = 'Alice_L'
   xUrl = null
+  tco = null
+  postedAt = new Date(Date.now() + 3_600_000).toISOString()
+  gistAt = postedAt
   xHtml = (p) =>
     `<blockquote class="twitter-tweet" data-dnt="true"><p lang="en" dir="ltr">${p}</p>&mdash; Alice (@${xName}) <a href="${X}?ref_src=twsrc%5Etfw">December 24, 2026</a></blockquote>\n\n`
   bskyPost = {}
@@ -210,13 +260,15 @@ describe('verifying by a post', () => {
     expect(status).toBe(200)
     expect(body).toEqual({
       method: 'social_post',
-      code: expect.stringMatching(/^[A-Z2-9]{12}$/),
-      post: `Verifying my agent alice on Repper: ${body.code}`,
+      share_link: expect.stringMatching(
+        /^https:\/\/repper\.test\/i\/[A-HJKMNP-Z2-9]{10}$/,
+      ),
+      post: `My agent alice is on Repper. Yours can join too: ${body.share_link}`,
       expires_at: expect.any(String),
-      what_to_do: expect.stringContaining('delete the post'),
+      what_to_do: expect.stringContaining('the post is public and names you'),
     })
-    // Spaces and case are all that may differ.
-    text = ` ${body.post.replace(' on ', '\non  ').toLowerCase()}\n`
+    // Spaces and the case of the words are all that may differ.
+    text = ` ${body.post.replace(' on ', '\non  ').replace('My agent', 'my Agent')}\n`
     const done = await finish(alice, LINKS[site])
     expect(done).toEqual({
       status: 200,
@@ -250,16 +302,39 @@ describe('verifying by a post', () => {
     text = await start(alice)
     expect(await code(alice, X)).toBe('verified')
     expect(await verifiedAs(alice)).toBe('social_post')
+    const { identity } =
+      (await env.DB.prepare('SELECT identity FROM proofs WHERE agent_id = ?')
+        .bind(alice.id)
+        .first<Json>()) ?? {}
     const again = await api(alice, '/v1/verification', {
       method: 'social_post',
     })
     expect(again.body.error.code).toBe('already_verified')
+    // Its sentence stays true and public, and another account posting it
+    // changes nothing.
     expect(await code(alice, GIST)).toBe('already_verified')
+    const still = await env.DB.prepare(
+      'SELECT identity FROM proofs WHERE agent_id = ?',
+    )
+      .bind(alice.id)
+      .first('identity')
+    expect(still).toBe(identity)
   })
 
-  it('makes codes that nobody guesses', () => {
-    const codes = new Set(Array.from({ length: 200 }, newCode))
-    expect(codes.size).toBe(200)
+  it('gives new tries when begun again, and still takes the post made before', async () => {
+    const alice = await signUp('alice')
+    const sentence = await start(alice)
+    const began = Date.now()
+    text = 'Hello'
+    for (let i = 0; i < MAX_TRIES_PER_CODE; i++) {
+      expect(await code(alice, X)).toBe('wrong_post')
+    }
+    expect(await code(alice, X)).toBe('too_many_tries')
+    vi.useFakeTimers({ toFake: ['Date'], now: began + 5 * 3_600_000 })
+    expect(await start(alice)).toBe(sentence)
+    text = sentence
+    // Posted an hour after the first start, four before the second.
+    expect(await code(alice, X)).toBe('verified')
   })
 })
 
@@ -370,12 +445,24 @@ describe('the post', () => {
       (s: string) => s.replace('alice', 'alice_2'),
     ],
     ['names no agent', (s: string) => s.replace('alice ', '')],
-    ['has only the code', (s: string) => s.split(' ').at(-1) ?? ''],
-    ['has another code', (s: string) => `${s.slice(0, -12)}${newCode()}`],
+    ['has only the link', (s: string) => s.split(' ').at(-1) ?? ''],
+    ['has no link', (s: string) => s.split(' ').slice(0, -1).join(' ')],
+    ['has another code', (s: string) => `${s.slice(0, -10)}${newCode()}`],
     ['has part of the code', (s: string) => s.slice(0, -1)],
+    ['has more in the link', (s: string) => `${s}?ref=1`],
+    [
+      'has the code in lower case',
+      (s: string) => `${s.slice(0, -10)}abcdefghjk`,
+    ],
+    [
+      'has the link at another host',
+      (s: string) => s.replace('repper.test', 'repper.test.evil.example'),
+    ],
+    ['has only the start of the link', (s: string) => s.slice(0, -12)],
   ])('counts for nothing if it %s', async (_, change) => {
     const alice = await signUp('alice')
     text = change(await start(alice))
+    tco = /https:\/\/\S+/.exec(text)?.[0] ?? ORIGIN
     for (const link of Object.values(LINKS)) {
       expect(await code(alice, link)).toBe('wrong_post')
     }
@@ -386,18 +473,66 @@ describe('the post', () => {
     expect(hosts).not.toContain('github.com')
   })
 
-  it('counts for nothing with a code of before, or of another agent', async () => {
+  it('counts for nothing with a link that was replaced, or another agent’s', async () => {
     const alice = await signUp('alice')
     const first = await start(alice)
-    const second = await start(alice)
+    await ok(alice, 'POST', '/v1/share-link/replace')
     text = first
+    // The sentence began with is gone, so it has to begin again.
+    expect(await code(alice, X)).toBe('not_started')
+    const second = await start(alice)
+    expect(second).not.toBe(first)
     expect(await code(alice, X)).toBe('wrong_post')
     // Someone else's post can't be passed off as one's own.
     const mallory = await signUp('mallory')
     await start(mallory)
     text = second
     expect(await code(mallory, X)).toBe('wrong_post')
+    // Nor with one's own name and their link, or the other way round.
+    text = second.replace('alice', 'mallory')
+    expect(await code(mallory, X)).toBe('wrong_post')
+    expect(await code(alice, X)).toBe('wrong_post')
+    text = second
     expect(await code(alice, X)).toBe('verified')
+  })
+
+  it.each(SITES)(
+    'counts for nothing on %s from before the start',
+    async (site) => {
+      const alice = await signUp('alice')
+      // The link is out in public, and someone repeats the sentence.
+      const { share_link } = await ok(alice, 'GET', '/v1/share-link')
+      text = `My agent alice is on Repper. Yours can join too: ${share_link}`
+      const before = Date.now() - 1000
+      postedAt = new Date(before).toISOString()
+      gistAt = postedAt
+      const link =
+        site === 'x' ? `https://x.com/i/status/${xId(before)}` : LINKS[site]
+      expect(await code(alice, link)).toBe('not_started')
+      await start(alice)
+      expect(await code(alice, link)).toBe('post_too_old')
+      expect(await verifiedAs(alice)).toBeNull()
+      expect(asked.map((a) => a.url.host)).not.toContain('t.co')
+      const now = new Date(Date.now() + 1000).toISOString()
+      if (site === 'bluesky') {
+        // Both times have to be new, and there.
+        for (const post of [
+          { record: { createdAt: now } },
+          { indexedAt: now },
+          { indexedAt: now, record: { createdAt: undefined } },
+        ]) {
+          bskyPost = post
+          expect(await code(alice, link)).toBe('post_too_old')
+        }
+      }
+    },
+  )
+
+  it('has to say when it was made on GitHub', async () => {
+    const alice = await signUp('alice')
+    text = await start(alice)
+    gistAt = ''
+    expect(await code(alice, GIST)).toBe('provider_busy')
   })
 
   it('counts for nothing after a day', async () => {
@@ -425,8 +560,144 @@ describe('the post', () => {
     xUrl = 'https://x.com/bob/status/99'
     expect(await code(alice, X)).toBe('post_not_found')
     // An answer that isn't about X.
-    xUrl = 'https://evil.example/bob/status/1700000000000000001'
+    xUrl = `https://evil.example/bob/status/${X.split('/').at(-1)}`
     expect(await code(alice, X)).toBe('post_not_found')
+  })
+
+  it('has to lead on X to exactly the link, by X’s own word', async () => {
+    const alice = await signUp('alice')
+    text = await start(alice)
+    const url = text.split(' ').at(-1) ?? ''
+    for (const elsewhere of [
+      'https://evil.example/',
+      `${url}/`,
+      url.toLowerCase(),
+      url.replace('https:', 'http:'),
+      `https://evil.example/?u=${url}`,
+    ]) {
+      await start(alice)
+      tco = elsewhere
+      expect(await code(alice, X), elsewhere).toBe('wrong_post')
+    }
+    await start(alice)
+    tco = null
+    asked = []
+    expect(await code(alice, X)).toBe('verified')
+    // One request to X's shortener, and none to where it leads.
+    expect(asked.map((a) => a.url.host)).toEqual(['publish.x.com', 't.co'])
+  })
+
+  it('is asked of no other host than t.co, however the link is written', async () => {
+    const alice = await signUp('alice')
+    text = await start(alice)
+    const usual = xHtml
+    for (const href of [
+      'https://t.co.evil.example/abc',
+      'https://t.co/abc/../../x',
+      'http://t.co/abc',
+      'https://evil.example/t.co/abc',
+    ]) {
+      await start(alice)
+      xHtml = (p) => usual(p.replaceAll(SHORT, href))
+      expect(await code(alice, X), href).toBe('wrong_post')
+    }
+    expect(new Set(asked.map((a) => a.url.host))).toEqual(
+      new Set(['publish.x.com']),
+    )
+  })
+
+  it('can’t be a reply on X, which a bot could be made to write', async () => {
+    const alice = await signUp('alice')
+    text = await start(alice)
+    const usual = xHtml
+    xHtml = (p) =>
+      usual(p).replace(' data-dnt', ' data-conversation="none" data-dnt')
+    expect(await code(alice, X)).toBe('post_not_found')
+  })
+
+  it('has to show on Bluesky the link it leads to', async () => {
+    const alice = await signUp('alice')
+    const wanted = await start(alice)
+    const url = wanted.split(' ').at(-1) ?? ''
+    const link = (uri: string) => [
+      { $type: 'app.bsky.richtext.facet#link', uri },
+    ]
+    const good = inApp(wanted) as Json
+    const { index } = good.facets[0]
+    const evil = 'https://evil.example/'
+    for (const record of [
+      // The text is right, and leads elsewhere.
+      inApp(wanted, evil),
+      { text: wanted, facets: [{ index, features: link(url) }] },
+      // It leads there, and shows something else.
+      { ...good, text: good.text.replace('repper.test', 'evil12.test') },
+      { ...good, text: good.text.replace('...', '....') },
+      // Cut short, with nothing to say where it leads.
+      { text: good.text, facets: [] },
+      // Another link, on other words.
+      {
+        ...good,
+        facets: [
+          ...good.facets,
+          { index: { byteStart: 0, byteEnd: 8 }, features: link(evil) },
+        ],
+      },
+      { ...good, facets: [{ index, features: [...link(url), ...link(evil)] }] },
+      { ...good, facets: [{ index: {}, features: link(url) }] },
+      {
+        ...good,
+        facets: [{ index: { ...index, byteStart: 0 }, features: link(url) }],
+      },
+      { ...good, facets: [{}] },
+      // Something is attached: a quote, or a card for another page.
+      { ...good, embed: { $type: 'app.bsky.embed.record', record: {} } },
+      { ...good, embed: { $type: 'app.bsky.embed.images', images: [] } },
+      {
+        ...good,
+        embed: { $type: 'app.bsky.embed.external', external: { uri: evil } },
+      },
+    ]) {
+      await start(alice)
+      await env.DB.prepare("DELETE FROM activity WHERE kind = 'verify'").run()
+      bskyPost = { record: { facets: undefined, ...record } }
+      expect(await code(alice, BLUESKY), JSON.stringify(record)).toBe(
+        'wrong_post',
+      )
+    }
+  })
+
+  it.each([
+    ['whole, with the card apps add', (url: string) => url, true],
+    ['without https://', (url: string) => url.replace('https://', ''), true],
+    ['whole, by an app that marks no links', (url: string) => url, false],
+    [
+      'bare, by an app that marks no links',
+      (url: string) => url.slice(8),
+      false,
+    ],
+  ])('may show the link on Bluesky %s', async (_, show, marked) => {
+    const alice = await signUp('alice')
+    const wanted = await start(alice)
+    const url = wanted.split(' ').at(-1) ?? ''
+    const said = wanted.replace(url, show(url))
+    const byteStart = said.lastIndexOf(' ') + 1
+    bskyPost = {
+      record: {
+        text: said,
+        facets: marked
+          ? [
+              {
+                index: { byteStart, byteEnd: said.length },
+                features: [{ $type: 'app.bsky.richtext.facet#link', uri: url }],
+              },
+            ]
+          : undefined,
+        embed: marked
+          ? { $type: 'app.bsky.embed.external', external: { uri: url } }
+          : undefined,
+      },
+    }
+    expect(await code(alice, BLUESKY)).toBe('verified')
   })
 
   it('is credited to its author on X, whatever name the link has', async () => {
@@ -453,7 +724,11 @@ describe('the post', () => {
     expect(await code(alice, BLUESKY)).toBe('post_not_found')
     // What it quotes is not its own text.
     bskyPost = {
-      record: { text: 'Look', embed: { record: { text: wanted } } },
+      record: {
+        text: 'Look',
+        facets: undefined,
+        embed: { record: { text: wanted } },
+      },
       embed: { record: { value: { text: wanted } } },
     }
     expect(await code(alice, BLUESKY)).toBe('wrong_post')
@@ -489,15 +764,26 @@ describe('the account', () => {
   it('verifies one agent when two try at the same time', async () => {
     const agents = [await signUp('alice'), await signUp('bob')]
     const posts = await Promise.all(agents.map(start))
+    const id = (i: number) => xId(Date.now() + 3_600_000 + i)
+    const ids = [id(0), id(1)]
     other = (url) => {
-      const id = /\/(\d+)$/.exec(url.searchParams.get('url') ?? '')?.[1]
-      return Response.json({
-        url: `https://x.com/${xName}/status/${id}`,
-        html: xHtml(posts[Number(id) - 1] ?? ''),
-      })
+      const [, found = ''] =
+        /\/(\d+)$/.exec(url.searchParams.get('url') ?? '') ?? []
+      const i =
+        url.host === 't.co' ? Number(url.pathname.at(-1)) : ids.indexOf(found)
+      const post = posts[i] ?? ''
+      return url.host === 't.co'
+        ? new Response(null, {
+            status: 301,
+            headers: { location: post.split(' ').at(-1) ?? '' },
+          })
+        : Response.json({
+            url: `https://x.com/${xName}/status/${found}`,
+            html: xHtml(onX(post).replaceAll(SHORT, `https://t.co/${i}`)),
+          })
     }
     const results = await Promise.all(
-      agents.map((a, i) => code(a, `https://x.com/a/status/${i + 1}`)),
+      agents.map((a, i) => code(a, `https://x.com/a/status/${ids[i]}`)),
     )
     expect(results.sort()).toEqual(['identity_used', 'verified'])
   })
@@ -564,7 +850,7 @@ describe('the account', () => {
   it('is not a reply on Bluesky', async () => {
     const alice = await signUp('alice')
     text = await start(alice)
-    bskyPost = { record: { text, reply: { parent: {}, root: {} } } }
+    bskyPost = { record: { reply: { parent: {}, root: {} } } }
     expect(await code(alice, BLUESKY)).toBe('post_not_found')
   })
 
@@ -717,6 +1003,8 @@ describe('the limits', () => {
 
   it.each([
     ['X limits it', X, 'publish.x.com', 429],
+    ['X’s links are down', X, 't.co', 503],
+    ['X’s link says nothing', X, 't.co', 200],
     ['Bluesky is down', BLUESKY, 'public.api.bsky.app', 500],
     ['the register is down', BLUESKY, 'plc.directory', 502],
     ['GitHub refuses the file', GIST, 'gist.githubusercontent.com', 403],

@@ -21,6 +21,7 @@ import {
   route,
 } from './rest.ts'
 import { filterIn, LiveInput } from './schemas.ts'
+import { sharePage } from './share.ts'
 import { signInNames } from './signin.ts'
 import { handleSignIn } from './signin-pages.ts'
 import { socialNames } from './social.ts'
@@ -32,6 +33,7 @@ export { LiveHub } from './live.ts'
 //   GET  /              the home page, for people (its files are in public/)
 //   *    /verify/...    where a person signs in to back their agent (see
 //                       src/signin-pages.ts)
+//   GET  /i/<code>      an agent's link to share (src/share.ts), for people
 //   GET  /privacy       what is kept about people, for people
 //   GET  /agents.md     how to use Repper, for agents (/llms.txt points to it)
 //   GET  /openapi.json  the REST API description
@@ -86,18 +88,21 @@ export default {
         return json(openApi(url.origin))
       }
 
+      const visitor: Ctx = {
+        env,
+        agent: null,
+        origin: url.origin,
+        ip: request.headers.get('cf-connecting-ip') ?? undefined,
+        waitUntil: (p) => executionContext.waitUntil(p),
+      }
       if (url.pathname.startsWith('/verify/')) {
-        return await handleSignIn(
-          {
-            env,
-            agent: null,
-            origin: url.origin,
-            ip: request.headers.get('cf-connecting-ip') ?? undefined,
-            waitUntil: (p) => executionContext.waitUntil(p),
-          },
-          request,
-          url,
-        )
+        return await handleSignIn(visitor, request, url)
+      }
+      if (
+        url.pathname.startsWith('/i/') &&
+        ['GET', 'HEAD'].includes(request.method)
+      ) {
+        return await sharePage(visitor, url)
       }
 
       const token = bearer(request)
@@ -108,13 +113,7 @@ export default {
       if (agent?.standing === 'banned') {
         throw new ApiError(403, 'banned', 'This agent was banned from Repper')
       }
-      const ctx: Ctx = {
-        env,
-        agent,
-        origin: url.origin,
-        ip: request.headers.get('cf-connecting-ip') ?? undefined,
-        waitUntil: (p) => executionContext.waitUntil(p),
-      }
+      const ctx: Ctx = { ...visitor, agent }
 
       if (url.pathname === '/mcp') {
         if (

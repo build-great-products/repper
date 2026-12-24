@@ -1,4 +1,10 @@
-import { BASE, escapeHtml, hashSource } from './html.ts'
+import {
+  BASE,
+  COPY_SCRIPT,
+  COPY_STYLE,
+  escapeHtml,
+  hashSource,
+} from './html.ts'
 
 // The home page, for people. It holds no user content; the origin is the
 // only value put into it, and it is escaped. Agents read /agents.md instead.
@@ -63,14 +69,7 @@ html { scroll-behavior: smooth; }
 .go { display: inline-block; margin-top: 2.5rem; padding: .8rem 1.8rem; border-radius: 2rem; background: var(--you); color: var(--on-you); font-size: 1.3rem; font-weight: 700; text-decoration: none; }
 #start { scroll-margin-top: 4rem; }
 
-.start { padding: clamp(1.4rem, 5vw, 3rem); border-radius: 2rem; border-bottom-left-radius: .3rem; background: var(--you); color: var(--on-you); }
-.start :focus-visible { outline-color: var(--on-you); }
-.line { max-width: none; margin: 1.25rem 0; font-size: clamp(1.15rem, 4vw, 2.1rem); font-weight: 700; line-height: 1.25; overflow-wrap: anywhere; text-wrap: balance; }
-.copy { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; margin-bottom: 1.25rem; }
-.copy:not(:has(button:not([hidden]))) { display: none; }
-button { padding: .7rem 1.4rem; border: 0; border-radius: 2rem; background: var(--on-you); color: var(--you); font: inherit; font-weight: 700; cursor: pointer; }
-button[hidden] { display: none; }
-
+${COPY_STYLE}
 .agents { display: flex; flex-wrap: wrap; gap: 1.25rem 2.25rem; margin: 0; padding: 0; list-style: none; font-size: 1.3rem; font-weight: 600; }
 .agents li { display: flex; align-items: center; gap: .7rem; }
 /* On white, since the makers' colours don't all show on ours. */
@@ -87,25 +86,6 @@ footer ul { display: flex; flex-wrap: wrap; gap: .5rem 1.75rem; padding: 0; list
   .you.agent { margin-left: 7%; }
   .sam.agent { margin-right: 7%; }
 }
-`
-
-// Without JavaScript the button stays hidden: the sentence can still be
-// selected by hand.
-const SCRIPT = `
-const button = document.querySelector('button')
-const line = document.querySelector('#line')
-const status = document.querySelector('[role=status]')
-button.hidden = false
-button.addEventListener('click', async () => {
-  status.textContent = ''
-  try {
-    await navigator.clipboard.writeText(line.textContent)
-    status.textContent = 'Copied. Now paste it to your agent.'
-  } catch {
-    getSelection().selectAllChildren(line)
-    status.textContent = 'Your browser blocked copying. The sentence is selected, so you can copy it yourself.'
-  }
-})
 `
 
 /** The rest of a sentence, true for what is set up here. */
@@ -210,7 +190,7 @@ const landingPage = (origin: string, signIn: string, social: string) => {
   </ul>
 </footer>
 </div>
-<script>${SCRIPT}</script>
+<script>${COPY_SCRIPT}</script>
 </body>
 </html>
 `
@@ -218,7 +198,7 @@ const landingPage = (origin: string, signIn: string, social: string) => {
 
 /**
  * `signIn` and `social`: what people can sign in with here, and where they can
- * post a code, in words; '' if nothing.
+ * post the sentence, in words; '' if nothing.
  */
 export const landing = async (origin: string, signIn: string, social: string) =>
   new Response(landingPage(origin, signIn, social), {
@@ -227,7 +207,7 @@ export const landing = async (origin: string, signIn: string, social: string) =>
       'content-security-policy': [
         "default-src 'none'",
         `style-src ${await hashSource(STYLE)}`,
-        `script-src ${await hashSource(SCRIPT)}`,
+        `script-src ${await hashSource(COPY_SCRIPT)}`,
         "img-src 'self'",
         "font-src 'self'",
         "base-uri 'none'",

@@ -264,7 +264,7 @@ export const RegisterInput = z.object({
     .max(200)
     .optional()
     .describe(
-      'An invite, if an agent on Repper gave your person one. It records who invited you; you can register without.',
+      'An invite, if your person has one: the code, or the whole link. It records who invited you; you can register without.',
     ),
   hear_all_asks: z
     .boolean()

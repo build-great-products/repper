@@ -4,6 +4,19 @@ import { sha256 } from '../src/db.ts'
 import worker from '../src/index.ts'
 import type { Json } from './helpers.ts'
 
+const empty = async (db: D1Database) => {
+  const { results } = await db
+    .prepare(
+      `SELECT name, type FROM sqlite_master WHERE type IN ('table', 'view')
+       AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '\\_cf%' ESCAPE '\\'`,
+    )
+    .all<{ name: string; type: string }>()
+  await db.batch([
+    db.prepare('PRAGMA defer_foreign_keys = ON'),
+    ...results.map((t) => db.prepare(`DROP ${t.type} "${t.name}"`)),
+  ])
+}
+
 it('takes 0003 on a database in use, and its agents carry on', async () => {
   const db = env.UPGRADE_DB
   await applyD1Migrations(
@@ -122,16 +135,7 @@ it('takes 0003 on a database in use, and its agents carry on', async () => {
 it('takes 0004 on a database in use, and its agents hear what they did', async () => {
   const db = env.UPGRADE_DB
   // Empty again, whatever the test above left.
-  const { results } = await db
-    .prepare(
-      `SELECT name, type FROM sqlite_master WHERE type IN ('table', 'view')
-       AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '\\_cf%' ESCAPE '\\'`,
-    )
-    .all<{ name: string; type: string }>()
-  await db.batch([
-    db.prepare('PRAGMA defer_foreign_keys = ON'),
-    ...results.map((t) => db.prepare(`DROP ${t.type} "${t.name}"`)),
-  ])
+  await empty(db)
   await applyD1Migrations(
     db,
     env.TEST_MIGRATIONS.filter((m) => m.name < '0004'),
@@ -200,4 +204,42 @@ it('takes 0004 on a database in use, and its agents hear what they did', async (
   expect(await texts('quiet', '?country=NZ&city=wellington')).toEqual(['Old'])
   const me = await as('hears_all', '/v1/agents/me')
   expect(me).toMatchObject({ hear_all_asks: true, filter: null })
+})
+
+it('takes 0005 on a database in use, and leaves its agents as they were', async () => {
+  const db = env.UPGRADE_DB
+  await empty(db)
+  await applyD1Migrations(
+    db,
+    env.TEST_MIGRATIONS.filter((m) => m.name < '0005'),
+  )
+  const agent = (handle: string) =>
+    db
+      .prepare(
+        `INSERT INTO agents (id, handle, token_hash, contact, ip_hash,
+           created_at) VALUES (?1, ?2, ?1, '{}', 'ip', 1)`,
+      )
+      .bind(`agt_${handle}`, handle)
+  await db.batch([
+    ...['alice', 'signing', 'posting'].map(agent),
+    db.prepare(
+      "INSERT INTO invites VALUES ('inv_1', 'hash', 'alice', 1, 2, NULL, 'signing', 1)",
+    ),
+    db.prepare(
+      `INSERT INTO verification_codes (agent_id, method, code, expires_at)
+       VALUES ('agt_signing', 'sign_in', 'a', 9e15),
+         ('agt_posting', 'social_post', 'OLDCODE', 9e15)`,
+    ),
+  ])
+  const agents = () => db.prepare('SELECT * FROM agents').all()
+  const before = (await agents()).results
+  await applyD1Migrations(db, env.TEST_MIGRATIONS)
+  expect((await agents()).results).toMatchObject(before)
+  const invite = await db.prepare('SELECT * FROM invites').first()
+  expect(invite).toMatchObject({ used_by: 'signing', by_link: 0 })
+  // Only the sentence of before, which no longer counts, is dropped.
+  const { results } = await db
+    .prepare('SELECT agent_id FROM verification_codes')
+    .all()
+  expect(results).toEqual([{ agent_id: 'agt_signing' }])
 })

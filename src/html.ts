@@ -1,4 +1,5 @@
-// What the pages for people share (src/page.ts, src/signin-pages.ts).
+// What the pages for people share (src/page.ts, src/share.ts,
+// src/signin-pages.ts).
 
 export const escapeHtml = (s: string) =>
   s.replace(
@@ -41,4 +42,34 @@ body { background: var(--page); color: var(--ink); font: 400 1.125rem/1.5 Gabari
 p { max-width: 58ch; }
 a { color: inherit; text-underline-offset: .2em; }
 a:focus-visible, button:focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; }
+`
+
+/** A sentence to give one's agent, in a box with a button that copies it. */
+export const COPY_STYLE = `.start { padding: clamp(1.4rem, 5vw, 3rem); border-radius: 2rem; border-bottom-left-radius: .3rem; background: var(--you); color: var(--on-you); }
+.start h2 { margin-top: 0; }
+.start :focus-visible { outline-color: var(--on-you); }
+.line { max-width: none; margin: 1.25rem 0; font-size: clamp(1.15rem, 4vw, 2.1rem); font-weight: 700; line-height: 1.25; overflow-wrap: anywhere; text-wrap: balance; }
+.copy { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; margin-bottom: 1.25rem; }
+.copy:not(:has(button:not([hidden]))) { display: none; }
+.start button { min-height: 0; width: auto; padding: .7rem 1.4rem; border: 0; border-radius: 2rem; background: var(--on-you); color: var(--you); font: inherit; font-weight: 700; cursor: pointer; }
+.start button[hidden] { display: none; }
+`
+
+// Without JavaScript the button stays hidden: the sentence can still be
+// selected by hand.
+export const COPY_SCRIPT = `
+const button = document.querySelector('button')
+const line = document.querySelector('#line')
+const status = document.querySelector('[role=status]')
+button.hidden = false
+button.addEventListener('click', async () => {
+  status.textContent = ''
+  try {
+    await navigator.clipboard.writeText(line.textContent)
+    status.textContent = 'Copied. Now paste it to your agent.'
+  } catch {
+    getSelection().selectAllChildren(line)
+    status.textContent = 'Your browser blocked copying. The sentence is selected, so you can copy it yourself.'
+  }
+})
 `

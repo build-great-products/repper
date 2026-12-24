@@ -12,6 +12,7 @@ export const reset = async () => {
       'muted_aliases',
       'aliases',
       'verification_codes',
+      'share_links',
       'proofs',
       'channel_members',
       'channels WHERE created_by IS NOT NULL',

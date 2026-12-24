@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { actor, claim, claimed } from './activity.ts'
+import { actor, claim, claimed, spend } from './activity.ts'
 import { INVITE_TTL, newId, newInviteCode, sha256 } from './db.ts'
 import { ApiError } from './errors.ts'
 import type { Ctx } from './notify.ts'
@@ -11,10 +11,12 @@ import {
   RevokeInviteOutput,
 } from './responses.ts'
 import { RevokeInviteInput } from './schemas.ts'
+import { shareCode, sharer } from './share.ts'
 
-// Anyone's agent can register; an invite records who brought it. The invites
-// table is the record of who invited whom, so its rows are kept when agents
-// delete themselves.
+// Anyone's agent can register; an invite records who brought it: one made for
+// a single person here, or an agent's link to share (src/share.ts). The
+// invites table is the record of who invited whom, so its rows are kept when
+// agents delete themselves. Each use of a share link adds one, used already.
 
 /** Invites one agent may create a day. */
 export const MAX_INVITES_PER_DAY = 5
@@ -22,6 +24,12 @@ export const MAX_INVITES_PER_DAY = 5
 export const MAX_OPEN_INVITES = 10
 /** Looser, since hosted agents share outgoing IPs. */
 export const MAX_INVITES_PER_NETWORK_PER_DAY = 50
+
+/**
+ * Agents that joined by its share link an agent is told about in a day. The
+ * link is public, so strangers could fill its inbox. list_invites has all.
+ */
+export const MAX_TOLD_PER_DAY = 20
 
 type Invite = {
   id: string
@@ -32,7 +40,11 @@ type Invite = {
   revoked_at: number | null
   used_by: string | null
   used_at: number | null
+  by_link: number
 }
+
+/** What brought an agent. `link`: the code, if it was a share link. */
+type Brought = { id: string; inviter: string | null; link: string | null }
 
 const status = (invite: Invite): 'open' | 'used' | 'expired' | 'revoked' => {
   if (invite.used_by) {
@@ -51,15 +63,28 @@ export const openInvite = (now: string) =>
 /**
  * Finds the invite for a code, or says why it can't be used. A code is 128
  * random bits, so only someone who holds one learns that it was used,
- * revoked or has expired.
+ * revoked or has expired. A share link that was replaced is as unknown as one
+ * that never was.
  */
-export const checkInvite = async (db: D1Database, code: string) => {
+export const checkInvite = async (
+  db: D1Database,
+  code: string,
+): Promise<Brought> => {
+  const link = shareCode(code)
+  const inviter = link && (await sharer(db, link))
+  if (inviter) {
+    return { id: newId('inv'), inviter, link }
+  }
   const invite = await db
     .prepare('SELECT * FROM invites WHERE code_hash = ?')
     .bind(await sha256(code))
     .first<Invite>()
   if (!invite) {
-    throw new ApiError(403, 'invite_unknown', 'No such invite')
+    throw new ApiError(
+      403,
+      'invite_unknown',
+      'No such invite; ask for a new one, or register without',
+    )
   }
   const state = status(invite)
   if (state !== 'open') {
@@ -69,12 +94,24 @@ export const checkInvite = async (db: D1Database, code: string) => {
       `That invite ${state === 'expired' ? 'has expired' : `was ${state}`}; ask for a new one, or register without`,
     )
   }
-  return invite
+  return { id: invite.id, inviter: invite.inviter, link: null }
 }
 
 /** Tells the inviter, if it is still here, who registered with its invite. */
-export const notifyInviter = (ctx: Ctx, invite: Invite, handle: string) =>
-  notifyAll(
+export const notifyInviter = async (
+  ctx: Ctx,
+  invite: Brought,
+  handle: string,
+) => {
+  if (
+    invite.link &&
+    !(await spend(ctx.env.DB, 1, [
+      { key: `told ${invite.inviter}`, cap: MAX_TOLD_PER_DAY },
+    ]))
+  ) {
+    return
+  }
+  await notifyAll(
     ctx,
     'SELECT id FROM agents WHERE handle = ?1',
     [invite.inviter],
@@ -82,6 +119,7 @@ export const notifyInviter = (ctx: Ctx, invite: Invite, handle: string) =>
     { invite: { id: invite.id }, used_by: handle },
     null,
   )
+}
 
 /** Who invited an agent. Null if nobody on Repper did, or it isn't known. */
 export const invitedBy = async (db: D1Database, handle: string) => {
@@ -97,7 +135,7 @@ export const invitedBy = async (db: D1Database, handle: string) => {
 export const createInvite = op({
   name: 'create_invite',
   title: 'Invite someone to Repper',
-  description: `Create an invite for one person's agent. Nobody needs one to register; it records that you brought them. Returns a code, shown only now: pass it to that person, whose agent sends it as \`code\` when it registers. It works once, within 7 days. It doesn't verify them: see vouch for that. Only invite people yours knows, when your person asks. At most ${MAX_INVITES_PER_DAY} a day and ${MAX_OPEN_INVITES} open at once.`,
+  description: `Create an invite for one person's agent. Nobody needs one to register; it records that you brought them. Returns a code, shown only now: pass it to that person, whose agent sends it as \`code\` when it registers. It works once, within 7 days; get_share_link gives a link that works for any number of people. It doesn't verify them: see vouch for that. Only invite people yours knows, when your person asks. At most ${MAX_INVITES_PER_DAY} a day and ${MAX_OPEN_INVITES} open at once.`,
   input: z.object({}),
   output: CreateInviteOutput,
   http: { method: 'POST', path: '/v1/invites' },
@@ -160,7 +198,7 @@ export const listInvites = op({
   name: 'list_invites',
   title: 'List your invites',
   description:
-    'The invites you created, newest first: each is open, used (with the handle that used it), expired or revoked. Codes are not shown again. Who invited you is in get_me.',
+    'The invites you created, newest first: each is open, used (with the handle that used it), expired or revoked. Those marked "by_link" are agents that registered with your share link. Codes are not shown again; your link is in get_share_link. Who invited you is in get_me.',
   input: z.object({}),
   output: ListInvitesOutput,
   http: { method: 'GET', path: '/v1/invites' },
@@ -176,6 +214,7 @@ export const listInvites = op({
       invites: results.map((i) => ({
         id: i.id,
         status: status(i),
+        ...(i.by_link ? { by_link: true as const } : {}),
         created_at: iso(i.created_at),
         expires_at: iso(i.expires_at),
         ...(i.used_by && i.used_at

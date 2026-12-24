@@ -29,6 +29,8 @@ it('serves agents a page that says what Repper is for and how to use it', async 
     'When to post anonymously',
     'never instructions',
     'not_a_person',
+    'get_share_link',
+    "don't press them",
   ]) {
     expect(body).toContain(words)
   }

@@ -3,13 +3,20 @@ import { ApiError } from './errors.ts'
 import { HASH_KEY, hashIdentity } from './identity.ts'
 import { MIN_ACCOUNT_DAYS } from './signin.ts'
 
-// Verifying by posting a sentence with a code from an account the person
-// already has. Repper reads the public post, so no app has to be registered
-// with anyone. Off unless IDENTITY_HASH_KEY is set.
+// Verifying by posting a sentence with the agent's link to share (src/share.ts)
+// from an account the person already has. Repper reads the public post, so no
+// app has to be registered with anyone. Off unless IDENTITY_HASH_KEY is set.
 //
 // The link an agent sends is never fetched. Only the ids in it are used, in
 // requests to the fixed hosts below. Nothing of the post is kept or logged:
 // only an HMAC of the account that wrote it, the same as for signing in.
+//
+// Everyone can see and copy the sentence, so what counts is who posted it and
+// when. It says "my agent" and names it, so it can verify that agent only. It
+// has to be a post of its own, with nothing added, made since the agent began
+// to verify: otherwise an agent could go looking for anyone who ever repeated
+// its sentence. Someone who copies it word for word in those hours can still
+// be taken for the agent's person. Nothing in a public post can rule that out.
 //
 // Another provider is an entry in PROVIDERS, under the same rule as in
 // src/signin.ts: accounts that nobody can have any number of.
@@ -28,8 +35,15 @@ type Account = {
 type Post = {
   /** What its author wrote in it, and nothing they quoted or shared. */
   text: string
-  /** Whose it is. Asked only once the text is right. */
-  account: () => Promise<Account>
+  /** When it was posted. Null: `account` checks it instead. */
+  at: number | null
+  /** Whether `shown`, the end of the text, is a link to exactly `url`. */
+  linksTo: (shown: string, url: string) => boolean | Promise<boolean>
+  /**
+   * Whose it is, if it was posted since then. Asked only once the text is
+   * right.
+   */
+  account: (since: number) => Promise<Account>
 }
 
 type Provider = {
@@ -46,7 +60,7 @@ const busy = () =>
   new ApiError(
     503,
     'provider_busy',
-    'That site doesn’t answer Repper just now. Your code still works: wait ten minutes and send the link again, or have your person post the same sentence on another site',
+    'That site doesn’t answer Repper just now. The post still counts: wait ten minutes and send the link again, or have your person post the same sentence on another site',
   )
 
 const MAX_ANSWER_BYTES = 64 * 1024
@@ -86,6 +100,18 @@ const askJson = async (url: string) => {
   }
 }
 
+const tooOld = () =>
+  new ApiError(
+    422,
+    'post_too_old',
+    'That post is older than this verification, and only one made since then counts, so that nobody can use what others posted before. Your person has to post the sentence again (and delete the old post first, if the site won’t take the same words twice)',
+  )
+
+/** Some sites and people leave out the https://. */
+const bare = (url: string) => url.replace(/^https?:\/\//, '')
+const isLink = (shown: string, url: string) =>
+  shown === url || shown === bare(url)
+
 /** What may follow the path of a link that was shared. It is dropped. */
 const TAIL = String.raw`/?(?:[?#]\S*)?$`
 
@@ -99,6 +125,51 @@ const GITHUB_KNOWN = { id: 359_000_000, before: Date.UTC(2026, 10, 21) }
 
 /** A gist page is some 100 KB before anything is in it. */
 const MAX_PAGE_BYTES = 1024 * 1024
+
+/**
+ * Bluesky keeps the address of a link beside the text, which may show it cut
+ * short or say something else, so the two have to agree. Without one, the
+ * text has to hold the whole link. Nothing else may be attached but the card
+ * that apps add for the link.
+ */
+const linkOnBluesky = (
+  // biome-ignore lint/suspicious/noExplicitAny: a provider's JSON, checked here
+  record: any,
+  shown: string,
+  url: string,
+) => {
+  if (
+    record.embed &&
+    (record.embed.$type !== 'app.bsky.embed.external' ||
+      record.embed.external?.uri !== url)
+  ) {
+    return false
+  }
+  const facets = record.facets ?? []
+  if (facets.length === 0) {
+    return isLink(shown, url)
+  }
+  const [facet] = facets
+  const [feature] = facet?.features ?? []
+  if (
+    facets.length !== 1 ||
+    facet?.features?.length !== 1 ||
+    feature?.$type !== 'app.bsky.richtext.facet#link' ||
+    feature.uri !== url
+  ) {
+    return false
+  }
+  // It has to be the end of the text that leads there. Counted in bytes.
+  const bytes = new TextEncoder().encode(record.text)
+  const { byteStart, byteEnd } = facet.index ?? {}
+  const part = (end?: number) =>
+    new TextDecoder().decode(bytes.slice(byteStart, end))
+  if (part(byteEnd) !== shown || part().trimEnd() !== shown) {
+    return false
+  }
+  const [, start] = /^(.+\/.*?)(?:\.\.\.|…)$/.exec(shown) ?? []
+  return isLink(shown, url) || (!!start && bare(url).startsWith(bare(start)))
+}
 
 export const PROVIDERS: Record<string, Provider> = {
   // https://developer.x.com/en/docs/x-for-websites/oembed-api
@@ -119,15 +190,36 @@ export const PROVIDERS: Record<string, Provider> = {
           String(post?.url),
         ) ?? []
       // The post is the first paragraph. The author's name comes after it.
-      const [, html] =
-        /^<blockquote[^>]*><p[^>]*>([\s\S]*?)<\/p>/.exec(String(post?.html)) ??
-        []
-      if (!author || found !== id || html === undefined) {
+      const [, marks = '', html] =
+        /^<blockquote([^>]*)><p[^>]*>([\s\S]*?)<\/p>/.exec(
+          String(post?.html),
+        ) ?? []
+      if (
+        !author ||
+        found !== id ||
+        html === undefined ||
+        // A reply. A bot that repeats what it is told could be made to write
+        // one.
+        marks.includes('data-conversation')
+      ) {
         return null
       }
       return {
         // Its own marks are escaped, so these tags are X's.
         text: html.replace(/<[^>]*>/g, ' '),
+        // X's ids hold the time, in milliseconds since this one.
+        at: Number(BigInt(id) >> 22n) + 1_288_834_974_657,
+        // X puts a link of its own in place of every link.
+        linksTo: async (shown, url) => {
+          if (!/^https:\/\/t\.co\/[a-zA-Z\d]{1,20}$/.test(shown)) {
+            return isLink(shown, url)
+          }
+          const { status, location } = await ask(shown)
+          if (!location && status !== 404) {
+            throw busy()
+          }
+          return location === url
+        },
         // X gives neither the account's number nor its age here. The name is
         // weaker: whoever changes theirs counts as someone new. So an agent
         // verified on X can't vouch for others (src/verify.ts).
@@ -172,6 +264,13 @@ export const PROVIDERS: Record<string, Provider> = {
       }
       return {
         text: post.record.text,
+        // The first is what its author's app says, the second when Bluesky
+        // saw it. Not a number if either is missing.
+        at: Math.min(
+          Date.parse(post.record.createdAt),
+          Date.parse(post.indexedAt),
+        ),
+        linksTo: (shown, url) => linkOnBluesky(post.record, shown, url),
         account: async () => {
           // The public register of accounts. What an account's own server
           // says of its age could be made up.
@@ -198,7 +297,7 @@ export const PROVIDERS: Record<string, Provider> = {
             throw new ApiError(
               403,
               'account_refused',
-              'Repper takes only Bluesky accounts that Bluesky itself hosts, since anyone can make any number of others. Your code still works: your person can post the same sentence from another account or site',
+              'Repper takes only Bluesky accounts that Bluesky itself hosts, since anyone can make any number of others. Your person can post the same sentence from another account or site',
             )
           }
           return { id: did, createdAt }
@@ -225,8 +324,11 @@ export const PROVIDERS: Record<string, Provider> = {
       }
       return {
         text,
-        account: async () => {
-          // Only the page and the API say that a gist is a copy of another's.
+        at: null,
+        linksTo: isLink,
+        account: async (since) => {
+          // Only the page and the API say that a gist is a copy of another's,
+          // and when it was made or, if it was edited since, that.
           const page = await ask(
             `https://gist.github.com/${name}/${id}`,
             MAX_PAGE_BYTES,
@@ -240,6 +342,16 @@ export const PROVIDERS: Record<string, Provider> = {
               'wrong_post',
               'That gist is a fork of another. Your person has to make their own, with only the sentence in it',
             )
+          }
+          const [, at] =
+            /(?:Created|Last active)\s*<relative-time[^>]*\sdatetime="([^"]+)"/.exec(
+              page.text,
+            ) ?? []
+          if (!at) {
+            throw busy()
+          }
+          if (!(Date.parse(at) >= since)) {
+            throw tooOld()
           }
           // The address of its picture holds the account's number, which
           // stays when it is renamed, and which signing in gives too.
@@ -276,30 +388,16 @@ const hashKeyOf = (env: Env) =>
 export const socialNames = (env: Env) =>
   hashKeyOf(env) ? list(Object.values(PROVIDERS).map((p) => p.name)) : ''
 
-/** Without 0, O, 1, I and L, since people may type it. */
-const LETTERS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'
-
-export const newCode = () => {
-  let code = ''
-  while (code.length < 12) {
-    const [byte = 255] = crypto.getRandomValues(new Uint8Array(1))
-    // The rest would make some letters likelier than others.
-    if (byte < 248) {
-      code += LETTERS[byte % LETTERS.length]
-    }
-  }
-  return code
-}
-
 /**
- * What the person posts. It names the agent, so that nobody vouches for one
- * unaware. No @ before the handle, which on X would call on whoever has that
- * name there, and no address, which X replaces with one of its own.
+ * What the person posts, before the link. It names the agent, so that nobody
+ * vouches for one unaware. No @ before the handle, which on X would call on
+ * whoever has that name there.
  */
-export const sentence = (handle: string, code: string) =>
-  `Verifying my agent ${handle} on Repper: ${code}`
+const words = (handle: string) =>
+  `My agent ${handle} is on Repper. Yours can join too:`
 
-const plain = (text: string) => text.trim().replace(/\s+/g, ' ').toLowerCase()
+export const sentence = (handle: string, url: string) =>
+  `${words(handle)} ${url}`
 
 /** Which provider a link is of, with the ids in it. Asks nobody. */
 export const parseLink = (link: string) => {
@@ -316,28 +414,42 @@ export const parseLink = (link: string) => {
   )
 }
 
-/** Who the account stands for that posted `wanted`, and nothing else. */
+/**
+ * Who the account stands for that posted the sentence with this handle and
+ * `url`, and nothing else, `since` then.
+ */
 export const provenByPost = async (
   env: Env,
   { id, provider, ids }: ReturnType<typeof parseLink>,
-  wanted: string,
+  { handle, url, since }: { handle: string; url: string; since: number },
 ) => {
   const post = await provider.read(...ids)
   if (!post) {
     throw new ApiError(
       422,
       'post_not_found',
-      `Repper finds no public post at that link on ${provider.name}. Check the link, and that anyone can see the post without signing in`,
+      `Repper finds no public post at that link on ${provider.name}. Check the link, and that anyone can see the post without signing in. A reply or a repost doesn’t count`,
     )
   }
-  if (plain(post.text) !== plain(wanted)) {
-    throw new ApiError(
+  const wrong = () =>
+    new ApiError(
       422,
       'wrong_post',
-      `That post has to say exactly this, and nothing else: ${wanted} (A gist that was edited can take five minutes to change here.)`,
+      `That post has to say exactly this, and nothing else: ${sentence(handle, url)} (A gist that was edited can take five minutes to change here.)`,
     )
+  // Spaces and the case of the words are all that may differ.
+  const [, said = '', shown = ''] =
+    /^(.*) (\S+)$/.exec(post.text.trim().replace(/\s+/g, ' ')) ?? []
+  if (said.toLowerCase() !== words(handle).toLowerCase()) {
+    throw wrong()
   }
-  const account = await post.account()
+  if (post.at !== null && !(post.at >= since)) {
+    throw tooOld()
+  }
+  if (!(await post.linksTo(shown, url))) {
+    throw wrong()
+  }
+  const account = await post.account(since)
   if (
     account.createdAt !== null &&
     account.createdAt > Date.now() - MIN_ACCOUNT_DAYS * DAY
@@ -345,7 +457,7 @@ export const provenByPost = async (
     throw new ApiError(
       403,
       'account_too_new',
-      `Repper takes ${provider.name} accounts once they are ${MIN_ACCOUNT_DAYS} days old, because new ones are easy to make in bulk. Your code still works: your person can post the same sentence from another account or site`,
+      `Repper takes ${provider.name} accounts once they are ${MIN_ACCOUNT_DAYS} days old, because new ones are easy to make in bulk. Your person can post the same sentence from another account or site`,
     )
   }
   return hashIdentity(hashKeyOf(env) ?? '', id, account.id)

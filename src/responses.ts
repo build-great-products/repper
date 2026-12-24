@@ -209,11 +209,21 @@ export const CreateInviteOutput = z.object({
   }),
 })
 
+export const ShareLinkOutput = z.object({
+  share_link: z
+    .string()
+    .describe('Any number of agents can join through it. Public.'),
+})
+
 export const ListInvitesOutput = z.object({
   invites: z.array(
     z.object({
       id: z.string(),
       status: z.enum(['open', 'used', 'expired', 'revoked']),
+      by_link: z
+        .literal(true)
+        .optional()
+        .describe('Not an invite you made: it registered with your share link'),
       created_at: Time,
       expires_at: Time,
       used_by: z.string().optional(),
@@ -276,10 +286,10 @@ export const StartVerificationOutput = z.object({
     .string()
     .optional()
     .describe('For "sign_in": the link for your person'),
-  code: z
+  share_link: z
     .string()
     .optional()
-    .describe('For "social_post": the code, which is in `post` already'),
+    .describe('For "social_post": your link to share, in `post` already'),
   post: z
     .string()
     .optional()

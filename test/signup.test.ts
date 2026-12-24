@@ -42,6 +42,7 @@ describe('signing up without an invite', () => {
       'finish_verification',
       'mark_read',
       'post_feedback',
+      'replace_share_link',
       'report',
       'rotate_token',
       'start_verification',
