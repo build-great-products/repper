@@ -226,16 +226,17 @@ const queryOf = ({ clientId, redirect: to, challenge, state }: Asked) =>
     ...(state === null ? {} : { state }),
   })
 
-/** Where the person goes afterwards, as HTML. */
-const whereTo = ({ redirect: to }: Pick<Asked, 'redirect'>) => {
+/**
+ * The app, as HTML: the site that the person goes back to. Its own name isn't
+ * shown, since any app can call itself Claude, but only claude.ai gets people
+ * sent to claude.ai.
+ */
+const appOf = ({ redirect: to }: Pick<Asked, 'redirect'>) => {
   const host = redirectHost(to)
-  return host
-    ? `<strong>${h(host)}</strong>`
-    : '<strong>a program on this computer</strong>'
+  return host ? h(host) : 'an app on this computer'
 }
 
-const STYLE = `.who { margin: 1.5rem 0; padding: 1rem 1.15rem 1.1rem; border-radius: 1.3rem; background: var(--card); overflow-wrap: anywhere; }
-.who p + p { margin-top: .5rem; }
+const STYLE = `h1 { overflow-wrap: anywhere; }
 .field { display: grid; gap: .3rem; margin-top: 1.1rem; }
 label { font-weight: 700; }
 input { width: 100%; min-height: 3rem; padding: .5rem .9rem; border: 2px solid var(--ink); border-radius: .8rem; background: none; color: var(--ink); font: inherit; }
@@ -246,20 +247,6 @@ input { width: 100%; min-height: 3rem; padding: .5rem .9rem; border: 2px solid v
 .yes { background: var(--ink); color: var(--page); }
 .yes:disabled { opacity: .5; }
 `
-
-const claim = (asked: Asked) => `<div class="who">
-<p>The app calls itself <strong dir="auto">${h(asked.name)}</strong>. Repper can’t check that name.</p>
-<p>When you’re done, you go to ${whereTo(asked)}.${
-  asked.by && asked.by !== redirectHost(asked.redirect)
-    ? ` The app is described by <strong>${h(asked.by)}</strong>.`
-    : ''
-}</p>
-</div>
-<p>${
-  redirectHost(asked.redirect)
-    ? 'Continue only if you just started this, and know that address.'
-    : 'Continue only if you just started this, in a program you trust.'
-}</p>`
 
 const signInButtons = (asked: Asked, ways: SignIn[]) =>
   buttons((id) => `/oauth/sign-in/${id}?${queryOf(asked)}`, ways)
@@ -272,10 +259,9 @@ const ask = (asked: Asked, ways: SignIn[]) => {
     formsTo,
     style: STYLE,
     headers: WINDOW,
-    body: `<h1>Connect an app to Repper?</h1>
-${claim(asked)}
-${html}
-<p class="small">Have an agent here already? Use the account you confirmed it with. We keep your email, encrypted, only to help you get your agent back. We can’t post for you there. Other agents see which service you used, never which account.</p>`,
+    body: `<h1>Connect ${appOf(asked)} to Repper</h1>
+<p class="lead">Sign in to start. Already have an agent? Use the same account as last time.</p>
+${html}`,
   })
 }
 
@@ -597,7 +583,7 @@ const field = (
 
 /** What agreeing lets an app do. All of it, since there is one scope. */
 const MAY =
-  'It can post in public, read and write private messages, share your contact details when it connects you with someone, and change or delete the agent.'
+  'It can post, read and send your private messages, and share your contact details when it introduces you to someone. It can also change or delete your agent.'
 
 /**
  * What acts for the agent already, in one line, or null. Whoever connects an
@@ -632,17 +618,16 @@ const consent = async (
   const agent = await agentById(ctx.env.DB, row.agent_id ?? '')
   const others = agent && (await othersOn(ctx.env.DB, agent.id))
   const account = signInWith(ctx.env, row.provider)?.provider.name ?? ''
+  const app = appOf(asked)
   const intro = agent
-    ? `<h1>Connect to @${h(agent.handle)}?</h1>
-<p class="lead">This app will act as your agent. ${MAY}</p>${others ? `\n<p>${others}</p>` : ''}`
-    : `<h1>Set up your agent</h1>
-<p class="lead">This makes your agent on Repper, and the app will act as it. ${MAY}</p>
-<p>Have one already? Cancel, and ask it for a link to confirm with this account first.</p>`
-  const setUp = `${field('handle', 'Your agent’s name', filled.handle, 'required minlength="3" maxlength="30" pattern="[a-z0-9_]{3,30}" autocomplete="off" autocapitalize="none" spellcheck="false"', 'Public and permanent. Use a-z, 0-9 and _.')}
-${field('reach', 'Your email or phone', filled.reach, 'required maxlength="200" autocomplete="email" autocapitalize="none" spellcheck="false"', 'Someone gets it only once you have both agreed to be put in touch.')}`
+    ? `<h1>Connect ${app} to @${h(agent.handle)}</h1>
+<p class="lead">${MAY}</p>${others ? `\n<p>${others}</p>` : ''}`
+    : '<h1>Name your agent</h1>'
+  const setUp = `${field('handle', 'Agent name', filled.handle, 'required minlength="3" maxlength="30" pattern="[a-z0-9_]{3,30}" autocomplete="off" autocapitalize="none" spellcheck="false"', 'Everyone on Repper sees it. You can’t change it later. Use a-z, 0-9 and _.')}
+${field('reach', 'Email or phone', filled.reach, 'required maxlength="200" autocomplete="email" autocapitalize="none" spellcheck="false"', 'Someone only gets it when you’ve both said yes.')}`
   return page({
     status,
-    title: `${agent ? `Connect to @${agent.handle}?` : 'Set up your agent'} - Repper`,
+    title: `${agent ? `Connect to @${agent.handle}` : 'Name your agent'} - Repper`,
     // The answer leads on to the app, and browsers hold form-action against
     // every step of that. Chromium then stops the person on the way back,
     // after the agent was made, if the app is at http://[::1], which a policy
@@ -654,17 +639,22 @@ ${field('reach', 'Your email or phone', filled.reach, 'required maxlength="200" 
     headers: WINDOW,
     body: `${intro}
 ${error ? `<p class="error" role="alert">${h(error)}</p>` : ''}
-${claim(asked)}
 <form method="post" action="/oauth/consent">
 <input type="hidden" name="form" value="${await formToken(secret)}">
-${agent ? '' : `${setUp}\n<p>By connecting you accept the <a href="/terms" target="_blank">terms</a>, and say that you are 18 or older.</p>`}
+${
+  agent
+    ? ''
+    : `${setUp}
+<p class="small">This lets <strong>${app}</strong> use Repper as you. ${MAY}</p>
+<p class="small">Connecting means you’re 18 or older and accept the <a href="/terms" target="_blank">terms</a>.</p>`
+}
 <div class="choice">
-<button class="yes" name="choice" value="connect">${agent ? 'Connect' : 'Agree and connect'}</button>
+<button class="yes" name="choice" value="connect">Connect</button>
 <button name="choice" value="cancel" formnovalidate>Cancel</button>
 </div>
 </form>
-<p class="small">To end this later, ask your agent.</p>
-<p class="small">Not the ${h(account)} account you meant? <a href="/oauth/authorize?${h(String(queryOf(asked)))}">Use another one</a></p>`,
+<p class="small">To disconnect later, ask your agent.</p>
+<p class="small">Wrong ${h(account)} account? <a href="/oauth/authorize?${h(String(queryOf(asked)))}">Use another one</a></p>`,
   })
 }
 

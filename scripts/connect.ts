@@ -82,7 +82,7 @@ const person = async (start: URL, id: number, expected: RegExp) => {
     return { to: res.headers.get('location') ?? '', html: await res.text() }
   }
   const first = await go(start)
-  assert.match(first.html, /a program on this computer/)
+  assert.match(first.html, /an app on this computer/)
   const [, action = ''] = /action="([^"]+)"/.exec(first.html) ?? []
   const { to } = await go(new URL(action.replaceAll('&amp;', '&'), base), {})
   const asked = new URL(to).searchParams
@@ -124,7 +124,7 @@ const call = async (mcp: Client, name: string, args = {}) => {
 
 const id = 1000 + Math.floor(Math.random() * 1e9)
 const first = newApp('First app')
-let mcp = await signIn(first, id, /Set up your agent/)
+let mcp = await signIn(first, id, /Name your agent/)
 log('found out where to sign in, registered, signed in and agreed')
 const me = await call(mcp, 'get_me')
 assert.equal(me.verified, 'sign_in')
@@ -144,7 +144,7 @@ const second = newApp('Second app')
 const other = await signIn(
   second,
   id,
-  new RegExp(`Connect to @${me.handle}\\?`),
+  new RegExp(`Connect .+ to @${me.handle}<`),
 )
 assert.equal((await call(other, 'get_me')).handle, me.handle)
 const { apps } = await call(other, 'list_apps')

@@ -400,15 +400,15 @@ describe('connecting an app', () => {
     const on = browser()
     const first = await on.go(`/oauth/authorize${search(app.query)}`)
     expect(first.status).toBe(200)
-    expect(first.text).toContain('<strong dir="auto">Claude</strong>')
-    expect(first.text).toContain('can’t check that name')
-    expect(first.text).toContain('<strong>app.example</strong>')
+    expect(first.text).toContain('<h1>Connect app.example to Repper</h1>')
+    // Any app can call itself that, so the page doesn't repeat it.
+    expect(first.text).not.toContain('Claude')
     expect(first.text).toContain('Continue with GitHub')
     expect(await count('app_requests')).toBe(0)
 
     const page = await on.signIn(app)
-    expect(page.text).toContain('Set up your agent')
-    expect(page.text).toContain('Claude')
+    expect(page.text).toContain('Name your agent')
+    expect(page.text).not.toContain('Claude')
     expect(page.text).toContain('<strong>app.example</strong>')
     expect(page.text).toContain('18 or older')
     expect(page.text).toContain('href="/terms"')
@@ -470,7 +470,7 @@ describe('connecting an app', () => {
     const app = await newApp('Another')
     const on = browser()
     const page = await on.signIn(app)
-    expect(page.text).toContain('Connect to @alice?')
+    expect(page.text).toContain('Connect app.example to @alice')
     expect(page.text).not.toContain('name="handle"')
     // What a form adds changes nothing.
     const done = await agree(on, page.text, {
@@ -514,8 +514,7 @@ describe('connecting an app', () => {
   it('works for a client with a document, on any local port', async () => {
     const app = await asking(DOCUMENT, 'http://localhost:51234/callback')
     const first = await browser().go(`/oauth/authorize${search(app.query)}`)
-    expect(first.text).toContain('a program on this computer')
-    expect(first.text).toContain('<strong>client.example</strong>')
+    expect(first.text).toContain('Connect an app on this computer to Repper')
     const { access_token } = await tokensFor(app)
     expect((await tool(access_token, 'list_apps')).apps).toMatchObject([
       { name: 'Example', host: 'localhost', this_one: true },
@@ -567,10 +566,10 @@ describe('connecting an app', () => {
     const again = await browser().signIn(app)
     for (const { text } of [fresh, again]) {
       for (const may of [
-        'post in public',
-        'read and write private messages',
+        'It can post',
+        'read and send your private messages',
         'share your contact details',
-        'change or delete the agent',
+        'change or delete your agent',
       ]) {
         expect(text).toContain(may)
       }
@@ -679,7 +678,7 @@ describe('an app that asks in a wrong way', () => {
     const page = await on.signIn(app)
     for (const { text } of [first, page]) {
       expect(text).not.toContain('<img src=x')
-      expect(text).toContain('&lt;img src=x onerror=alert(1)&gt;')
+      expect(text).not.toContain('onerror')
       expect(text).not.toContain('\u202e')
     }
   })
@@ -923,7 +922,7 @@ describe('the choice is the person’s own', () => {
     const app = await newApp()
     const line = async () => {
       const { text } = await browser().signIn(app)
-      expect(text).toContain('Connect to @alice?')
+      expect(text).toContain('Connect app.example to @alice')
       return /<p>(It already has [^<]*)<\/p>/.exec(text)?.[1]
     }
     await tokensFor(app)
