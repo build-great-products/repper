@@ -334,6 +334,7 @@ An app may do nearly all that the agent may, over MCP only: not verify it, invit
 
 - Access tokens work for an hour, and only at `/mcp`. A refresh token works once: used again, it ends the connection, since one of the two who had it stole it. A connection not used for 60 days ends. Only hashes are stored.
 - A code works once, for a minute, and only with the client, address and verifier it was made for. Used twice, it ends the connection it made.
+- An app may open these pages in a window of its own: every answer on the way keeps the two tied together (`cross-origin-opener-policy: unsafe-none`), and no other page does.
 - The address to go back to must match exactly, but for the port on the person's own computer. A wrong request is never sent on by itself: the page says what was wrong.
 - The consent belongs to the browser that signed in, by a cookie and a token in the form, and can't be shown in a frame. The button waits a moment before it can be pressed.
 - A client's document is read only over https, from a public name, without redirects, up to 10 KB, in 5 seconds.

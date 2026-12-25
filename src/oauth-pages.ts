@@ -87,32 +87,19 @@ const secretFrom = (request: Request) =>
     .find((c) => c.startsWith(`${COOKIE}=`))
     ?.slice(COOKIE.length + 1)
 
-/**
- * Some apps open these pages in a window of their own and wait to hear from
- * it. Any other policy cuts the two apart, also once the person is back.
- */
-const WINDOW = { 'cross-origin-opener-policy': 'unsafe-none' }
-
-const tell = (
-  status: number,
-  title: string,
-  sentences: string[],
-  headers: Record<string, string> = {},
-) => message(status, title, sentences, { ...WINDOW, ...headers })
-
 const expired = () =>
-  tell(
+  message(
     400,
     'Signing in didn’t finish',
     [
       'Signing in took too long, or ended in a different browser.',
       'Go back to your app and connect Repper again.',
     ],
-    { 'set-cookie': FORGET },
+    FORGET,
   )
 
 const NOT_FROM_HERE = () =>
-  tell(403, 'Start from your app', [
+  message(403, 'Start from your app', [
     'You came here from another site, so nothing was done. Go back to your app and connect Repper again.',
   ])
 
@@ -265,7 +252,6 @@ const ask = (asked: Asked, ways: SignIn[]) => {
     title: 'Connect an app to Repper',
     formsTo,
     style: STYLE,
-    headers: WINDOW,
     body: `<h1>Connect ${appOf(asked)} to Repper</h1>
 <p class="lead">Sign in to start. Already have an agent? Use the same account as last time.</p>
 ${html}`,
@@ -286,7 +272,7 @@ const refuse = (
     title: `${title} - Repper`,
     formsTo: ways.length ? formsTo : undefined,
     style: STYLE,
-    headers: { ...WINDOW, 'set-cookie': FORGET },
+    setCookie: FORGET,
     body: `<h1>${h(title)}</h1>
 ${sentences.map((s) => `<p class="lead">${h(s)}</p>`).join('\n')}
 ${ways.length ? `<p>To try again, or with another account:</p>\n${html}` : ''}`,
@@ -304,12 +290,11 @@ const sayNo = async (ctx: Ctx, browser: string, asked: Asked) => {
       error_description: 'The person chose not to connect',
     }),
     FORGET,
-    WINDOW,
   )
 }
 
 const tooManyToday = () =>
-  tell(429, 'Too many tries today', ['Try again tomorrow.'])
+  message(429, 'Too many tries today', ['Try again tomorrow.'])
 
 const leave = async (ctx: Ctx, asked: Asked, signIn: SignIn) => {
   const db = ctx.env.DB
@@ -353,7 +338,7 @@ const leave = async (ctx: Ctx, asked: Asked, signIn: SignIn) => {
       Date.now() + SIGN_IN_TTL,
     )
     .run()
-  return redirect(url, cookie(secret, SIGN_IN_TTL), WINDOW)
+  return redirect(url, cookie(secret, SIGN_IN_TTL))
 }
 
 type Row = {
@@ -546,11 +531,7 @@ const comeBack = async (
     await tellSearchers(ctx, backed.agent_id).catch(console.error)
   }
   // Away from the address with the code in it.
-  return redirect(
-    `${url.origin}/oauth/consent`,
-    cookie(secret, CONSENT_TTL),
-    WINDOW,
-  )
+  return redirect(`${url.origin}/oauth/consent`, cookie(secret, CONSENT_TTL))
 }
 
 const pick = (words: string) => {
@@ -674,7 +655,6 @@ ${field('reach', 'Email or phone', filled.reach, 'required maxlength="200" autoc
     formsTo: 'anywhere',
     style: box ? STYLE + TICK_STYLE : STYLE,
     script: SCRIPT,
-    headers: WINDOW,
     body: `${intro}
 ${error ? `<p class="error" role="alert">${h(error)}</p>` : ''}
 <form method="post" action="/oauth/consent">
@@ -854,7 +834,7 @@ const decide = async (
       return expired()
     }
   }
-  return redirect(answerTo(asked, ctx.origin, { code }), FORGET, WINDOW)
+  return redirect(answerTo(asked, ctx.origin, { code }), FORGET)
 }
 
 const consentForm = async (ctx: Ctx, request: Request) => {
@@ -885,14 +865,23 @@ export const isConnecting = ({ pathname, searchParams }: URL) =>
 
 /** Answers those; every answer is a page for a person, or leads to one. */
 export const handleConnect = async (ctx: Ctx, request: Request, url: URL) => {
+  const res = await answer(ctx, request, url)
+  // Some apps open these pages in a window of their own and wait to hear from
+  // it. Any other policy cuts the two apart, also once the person is back, and
+  // one answer on the way that has another is enough.
+  res.headers.set('cross-origin-opener-policy', 'unsafe-none')
+  return res
+}
+
+const answer = async (ctx: Ctx, request: Request, url: URL) => {
   const { success } = await ctx.env.UNVERIFIED_LIMITER.limit({
     key: `connect ${ipKey(ctx.ip)}`,
   })
   if (!success) {
-    return tell(429, 'Too many tries', ['Wait a minute, then try again.'])
+    return message(429, 'Too many tries', ['Wait a minute, then try again.'])
   }
   const nowhere = () =>
-    tell(404, 'There is nothing here', [
+    message(404, 'There is nothing here', [
       'To connect Repper, start from your app.',
     ])
   try {
@@ -933,7 +922,6 @@ export const handleConnect = async (ctx: Ctx, request: Request, url: URL) => {
       return page({
         status: 400,
         title: 'This app didn’t ask in the right way - Repper',
-        headers: WINDOW,
         body: `<h1>This app didn’t ask in the right way</h1>
 <p class="lead">Nothing was connected. Whoever makes the app has to fix this.</p>
 <p>What was wrong: ${h(error.message)}.</p>
@@ -941,12 +929,12 @@ ${error.back ? `<p><a href="${h(error.back)}">Go back to ${h(redirectHost(error.
       })
     }
     if (error instanceof ApiError && error.status === 429) {
-      return tell(429, 'Too many new agents today', [
+      return message(429, 'Too many new agents today', [
         `Repper takes ${MAX_REGISTRATIONS_PER_NETWORK_PER_DAY} new agents a day from one network. Try again tomorrow, or from another network.`,
       ])
     }
     console.error(error)
-    return tell(500, 'Something went wrong', [
+    return message(500, 'Something went wrong', [
       'Go back to your app and try again in a while.',
     ])
   }

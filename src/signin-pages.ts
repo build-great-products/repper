@@ -106,7 +106,7 @@ type Page = {
    * the policy.
    */
   formsTo?: string
-  headers?: Record<string, string>
+  setCookie?: string
 }
 
 /** A page for people. Holds nothing it didn't escape. */
@@ -115,7 +115,7 @@ export const page = async ({
   body,
   status,
   formsTo,
-  headers,
+  setCookie,
   head,
   style = '',
   script,
@@ -147,8 +147,8 @@ ${script ? `<script>${script}</script>\n` : ''}</body>
     {
       status: status ?? 200,
       headers: {
-        ...headers,
         ...PRIVATE,
+        ...(setCookie ? { 'set-cookie': setCookie } : {}),
         'content-type': 'text/html; charset=utf-8',
         'content-security-policy': [
           "default-src 'none'",
@@ -178,14 +178,10 @@ const PRIVATE = {
   'x-robots-tag': 'noindex',
 }
 
-export const redirect = (
-  location: string,
-  setCookie: string,
-  headers?: Record<string, string>,
-) =>
+export const redirect = (location: string, setCookie: string) =>
   new Response(null, {
     status: 303,
-    headers: { ...PRIVATE, ...headers, location, 'set-cookie': setCookie },
+    headers: { ...PRIVATE, location, 'set-cookie': setCookie },
   })
 
 /** A page with a heading and plain sentences, none of them HTML. */
@@ -193,12 +189,12 @@ export const message = (
   status: number,
   title: string,
   sentences: string[],
-  headers?: Record<string, string>,
+  setCookie?: string,
 ) =>
   page({
     status,
     title: `${title} - Repper`,
-    headers,
+    setCookie,
     body: `<h1>${escapeHtml(title)}</h1>\n${sentences.map((s) => `<p class="lead">${escapeHtml(s)}</p>`).join('\n')}`,
   })
 
@@ -208,7 +204,7 @@ const linkGone = () =>
     'If your agent still needs you to sign in, ask your agent for a new link.',
   ])
 
-const notFinished = (headers?: Record<string, string>) =>
+const notFinished = (setCookie?: string) =>
   message(
     400,
     'Signing in didn’t finish',
@@ -216,7 +212,7 @@ const notFinished = (headers?: Record<string, string>) =>
       'Signing in took too long, or ended in a different browser.',
       'Open the link from your agent again, and stay in one browser.',
     ],
-    headers,
+    setCookie,
   )
 
 const slowDown = () =>
@@ -296,7 +292,7 @@ const askAgain = (
     status,
     title: `${title} - Repper`,
     formsTo: ways.length ? formsTo : undefined,
-    headers: { 'set-cookie': cookie('', 0) },
+    setCookie: cookie('', 0),
     body: `<h1>${escapeHtml(title)}</h1>
 ${sentences.map((s) => `<p class="lead">${escapeHtml(s)}</p>`).join('\n')}
 ${ways.length ? `<p>To confirm that <strong>${escapeHtml(`@${link.handle}`)}</strong> is your agent:</p>\n${html}` : ''}`,
@@ -422,7 +418,7 @@ const comeBack = async (
   }
   const issuer = url.searchParams.get('iss')
   if (issuer && provider.issuer && issuer !== provider.issuer) {
-    return notFinished({ 'set-cookie': cookie('', 0) })
+    return notFinished(cookie('', 0))
   }
   let account: Awaited<ReturnType<typeof finishSignIn>>
   try {
