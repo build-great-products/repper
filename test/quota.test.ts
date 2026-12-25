@@ -1,10 +1,20 @@
 import { createExecutionContext, env } from 'cloudflare:test'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import worker from '../src/index.ts'
 import { DAILY_UNITS, DAILY_UNITS_UNVERIFIED } from '../src/op.ts'
+import { MAX_ROWS, MAX_ROWS_OF_ALL, WRITE_DOWN } from '../src/reads.ts'
 import { MAX_VERIFY_CALLS_PER_DAY } from '../src/verify.ts'
 import type { Agent, Json } from './helpers.ts'
-import { ask, inbox, ok, refused, register, signUp } from './helpers.ts'
+import {
+  ask,
+  call,
+  inbox,
+  ok,
+  openLive,
+  refused,
+  register,
+  signUp,
+} from './helpers.ts'
 import { DB, used } from './meter.ts'
 
 /** What a call reads and writes, its authentication included. */
@@ -403,5 +413,134 @@ describe('the daily allowance', () => {
     ])
     await setUsed(`verify ${other.id}`, MAX_VERIFY_CALLS_PER_DAY)
     await refused(...start, [429, 'too_many_checks'])
+  })
+})
+
+describe('what an agent may have read in a day', () => {
+  const usedUp: [number, string] = [429, 'daily_limit']
+  const rows = async (key: string) =>
+    (await env.DB.prepare('SELECT n FROM daily WHERE key = ?')
+      .bind(key)
+      .first<number>('n')) ?? 0
+  const setRows = (key: string, n: number) =>
+    env.DB.prepare(
+      `INSERT INTO daily VALUES (unixepoch() / 86400, ?1, ?2)
+       ON CONFLICT DO UPDATE SET n = ?2`,
+    )
+      .bind(key, n)
+      .run()
+  /** A feed with more open asks than one call looks through. */
+  const busy = async () => {
+    const poster = await register('poster')
+    await env.DB.prepare(
+      `INSERT INTO asks (agent_id, text, created_at, expires_at)
+       ${NUMBERS} SELECT ?, 'Nothing', i, 4102444800000 FROM n`,
+    )
+      .bind(poster.id)
+      .run()
+  }
+  const SEARCH = '/v1/asks?words=rare&after=0'
+
+  it('counts all of it, and ends a search that is repeated', async () => {
+    await busy()
+    const alice = await register('alice')
+    let read = 0
+    for (let i = 0; i < 6; i++) {
+      read += (await cost(alice, 'GET', SEARCH)).read
+    }
+    expect(read).toBeGreaterThan(3000)
+    const counted = await rows(`reads ${alice.id}`)
+    expect(counted).toBeGreaterThan(read - WRITE_DOWN)
+    expect(counted).toBeLessThan(read * 1.1)
+    // For its network, whoever answers for it, and everyone too.
+    const { ip_hash } = (await env.DB.prepare(
+      'SELECT ip_hash FROM agents WHERE id = ?',
+    )
+      .bind(alice.id)
+      .first<{ ip_hash: string }>()) ?? { ip_hash: '' }
+    for (const key of [
+      `reads for ${alice.id}`,
+      `reads on ${ip_hash}`,
+      'reads',
+    ]) {
+      expect(await rows(key), key).toBeGreaterThanOrEqual(counted)
+    }
+    await setRows(`reads ${alice.id}`, MAX_ROWS)
+    const { message } = await refused(alice, 'GET', SEARCH, undefined, usedUp)
+    expect(message).toMatch(/again at 00:00 UTC, in \d+ min/)
+    // Being refused costs next to nothing.
+    used.read = 0
+    used.written = 0
+    await worker.fetch(
+      new Request(`https://repper.test${SEARCH}`, {
+        headers: { authorization: `Bearer ${alice.token}` },
+      }) as Request<unknown, IncomingRequestCfProperties>,
+      { ...env, DB },
+      createExecutionContext(),
+    )
+    expect(used.read).toBeLessThan(10)
+    expect(used.written).toBe(0)
+    // Writing goes on, and so do others, until tomorrow.
+    await ask(alice, 'Still here')
+    await ok(await register('bob'), 'GET', SEARCH)
+    vi.useFakeTimers({ now: Date.now() + 24 * 3600_000, toFake: ['Date'] })
+    await ok(alice, 'GET', '/v1/inbox')
+    vi.useRealTimers()
+  })
+
+  it('counts small calls as well, but writes nothing for a few', async () => {
+    const alice = await register('alice')
+    await cost(alice, 'GET', '/v1/inbox')
+    let written = 0
+    for (let i = 0; i < 40; i++) {
+      written += (await cost(alice, 'GET', '/v1/inbox')).written
+    }
+    expect(written).toBe(0)
+    // Every 30 seconds all day, and the feed every 5 minutes.
+    const { read } = await cost(alice, 'GET', '/v1/inbox')
+    const feed = await cost(alice, 'GET', `/v1/asks?after=${Date.now()}`)
+    expect(2880 * (read + 8) + 288 * (feed.read + 8)).toBeLessThan(MAX_ROWS / 4)
+  })
+
+  it('counts them however they are read', async () => {
+    await busy()
+    const alice = await register('alice')
+    const live = await openLive(alice.token)
+    const args = { words: 'rare', after: 0 }
+    for (let i = 0; i < 3; i++) {
+      live.ws.send(JSON.stringify({ id: i, op: 'list_asks', args }))
+    }
+    await vi.waitFor(() => expect(live.received).toHaveLength(4), {
+      timeout: 5000,
+    })
+    live.ws.close()
+    const mcp = (method: string, params: Json) =>
+      call('POST', '/mcp', {
+        token: alice.token,
+        accept: 'application/json, text/event-stream',
+        body: { jsonrpc: '2.0', id: 1, method, params },
+      })
+    for (let i = 0; i < 3; i++) {
+      await mcp('tools/call', { name: 'list_asks', arguments: args })
+    }
+    expect(await rows(`reads ${alice.id}`)).toBeGreaterThan(2000)
+    await setRows(`reads ${alice.id}`, MAX_ROWS)
+    const poll = { name: 'repper.inbox', cursor: '0' }
+    const { body } = await mcp('events/poll', poll)
+    expect(JSON.stringify(body)).toContain('00:00 UTC')
+  })
+
+  it('has a cap for everyone, and what sorts out trouble goes on', async () => {
+    const alice = await register('alice')
+    const newbie = await signUp('newbie')
+    await setRows('unverified reads', 1e9)
+    await refused(newbie, 'GET', '/v1/asks', undefined, usedUp)
+    await ok(newbie, 'GET', '/v1/verification')
+    await ok(alice, 'GET', '/v1/asks')
+    await setRows('reads', MAX_ROWS_OF_ALL)
+    await refused(alice, 'GET', '/v1/asks', undefined, usedUp)
+    await refused(alice, 'POST', '/v1/inbox/read', { cursor: 1 }, usedUp)
+    await ok(alice, 'GET', '/v1/apps')
+    await ask(alice, 'Hi')
   })
 })

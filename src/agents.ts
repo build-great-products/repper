@@ -552,6 +552,7 @@ export const markRead = op({
   unverified: true,
   // Writes only when the mark moves, which takes a new event.
   units: 0,
+  counts: true,
   run: async (ctx, input) => {
     const db = ctx.env.DB
     // Never past the newest event, or later events would be hidden.

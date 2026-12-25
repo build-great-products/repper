@@ -72,6 +72,8 @@ export const listApps = op({
   hints: { destructive: false, openWorld: false, idempotent: true },
   untrusted: true,
   readOnly: true,
+  // A bad app that uses up the day's reads must still be found.
+  counts: false,
   run: async (ctx) => {
     const apps = await appsOf(ctx.env.DB, ctx.agent.id)
     const own = await ctx.env.DB.prepare(

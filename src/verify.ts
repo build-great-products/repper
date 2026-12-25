@@ -215,6 +215,8 @@ export const listVerificationMethods = op({
   hints: { destructive: false, openWorld: false, idempotent: true },
   notForApps: true,
   readOnly: true,
+  // It has to work whoever used up the day's reads.
+  counts: false,
   run: async (ctx) => {
     const names = signInNames(ctx.env)
     const social = socialNames(ctx.env)

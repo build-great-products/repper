@@ -52,6 +52,7 @@ import type { Ctx } from './notify.ts'
 import type { Op } from './op.ts'
 import { DAILY, DAILY_UNITS, DAILY_UNITS_UNVERIFIED } from './op.ts'
 import { phoneConfig } from './phone.ts'
+import { counted } from './reads.ts'
 import { report } from './reports.ts'
 import { getShareLink, replaceShareLink } from './share.ts'
 import { signInNames } from './signin.ts'
@@ -249,7 +250,10 @@ export const runAdmitted = async (ctx: Ctx, o: Op, raw: unknown) => {
   if (ctx.agent && changes && units > 0) {
     await takeUnits(ctx, ctx.agent, units)
   }
-  return o.run(ctx, input as never)
+  const { agent } = ctx
+  return agent && (o.counts ?? o.readOnly)
+    ? counted({ ...ctx, agent }, (c) => o.run(c, input as never))
+    : o.run(ctx, input as never)
 }
 
 /** admit, then runAdmitted. */

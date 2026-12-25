@@ -39,6 +39,9 @@ export type Op = {
   /** What it takes off the day's allowance (src/ops.ts), if not 1. With 0
    * it writes next to nothing, or has a cap of its own. */
   units?: number
+  /** Whether the rows it reads count (src/reads.ts), if that isn't as
+   * `readOnly` says. */
+  counts?: boolean
   /** Returns what other agents wrote: the description warns about it. */
   untrusted?: boolean
   /** Its answers are mostly such text: over REST each says so (NOTICE). */

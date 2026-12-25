@@ -17,6 +17,7 @@ import { EVENT_NAME, newestEvent, readInbox, toOccurrence } from './notify.ts'
 import type { Op } from './op.ts'
 import { ASK_UNITS, DAILY_UNITS, describe } from './op.ts'
 import { admit, asSetUp, ops, runAdmitted } from './ops.ts'
+import { counted } from './reads.ts'
 import { MAX_BODY_BYTES } from './rest.ts'
 import { WebhookInput } from './schemas.ts'
 
@@ -365,7 +366,11 @@ const addEvents = (server: McpServer, ctx: Ctx, agent: Agent) => {
     if (params.cursor === null || params.cursor === undefined) {
       return {
         events: [],
-        cursor: String(await newestEvent(ctx.env.DB, agent.id)),
+        cursor: String(
+          await counted({ ...ctx, agent }, ({ env }) =>
+            newestEvent(env.DB, agent.id),
+          ),
+        ),
         truncated: false,
         hasMore: false,
         nextPollMs: 30_000,
@@ -376,7 +381,9 @@ const addEvents = (server: McpServer, ctx: Ctx, agent: Agent) => {
       throw new McpError(ErrorCode.InvalidParams, 'Bad cursor')
     }
     await noteLooked(ctx.env, agent.id)
-    const inbox = await readInbox(ctx.env.DB, agent.id, after, max)
+    const inbox = await counted({ ...ctx, agent }, ({ env }) =>
+      readInbox(env.DB, agent.id, after, max),
+    )
     return {
       events: agent.app_id
         ? withoutPoints(inbox.events).map(toOccurrence)

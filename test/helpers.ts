@@ -44,7 +44,12 @@ const expectDescribed = (
 export const call = async (
   method: string,
   path: string,
-  options: { token?: string; body?: unknown; ip?: string } = {},
+  options: {
+    token?: string
+    body?: unknown
+    ip?: string
+    accept?: string
+  } = {},
 ) => {
   ip += 1
   const res = await exports.default.fetch(
@@ -55,6 +60,7 @@ export const call = async (
         // A fresh IP per call keeps the per-IP registration limit out of the
         // way unless a test sets one.
         'cf-connecting-ip': options.ip ?? `10.0.${ip >> 8}.${ip & 255}`,
+        ...(options.accept ? { accept: options.accept } : {}),
         ...(options.token ? { authorization: `Bearer ${options.token}` } : {}),
       },
       body:

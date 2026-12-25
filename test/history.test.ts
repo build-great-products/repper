@@ -480,7 +480,7 @@ describe('a long history', () => {
     }
   })
 
-  it('costs no more to look at than a short one, and writes nothing', async () => {
+  it('costs no more to look at than a short one, and hardly writes', async () => {
     const alice = await register('alice')
     const bob = await register('bob')
     const theirs = await ask(bob, CLEANER_ASK)
@@ -533,7 +533,8 @@ describe('a long history', () => {
         createExecutionContext(),
       )
       expect(res.status, await res.text()).toBe(200)
-      expect(used.written, query).toBe(0)
+      // But for what it read, added up and written down now and then.
+      expect([0, 4], query).toContain(used.written)
       return used.read
     }
     const costs: Record<string, number> = {}

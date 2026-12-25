@@ -1,6 +1,7 @@
 import type { Agent } from './db.ts'
 import { hub } from './hub.ts'
 import { HOUR } from './op.ts'
+import { uncounted } from './reads.ts'
 import { SHOW_FROM } from './responses.ts'
 import type { Filter } from './schemas.ts'
 import { FEEDBACK_CHANNEL } from './schemas.ts'
@@ -213,7 +214,8 @@ const snapshot = async <T>(
   age: number,
   count: (env: Env) => Promise<T>,
 ) => {
-  const db = env.DB
+  // Counted for everyone, and not on whoever happens to come first.
+  const db = uncounted(env.DB)
   const now = Date.now()
   const old = await db
     .prepare('SELECT at, data FROM snapshots WHERE key = ?')
@@ -234,7 +236,7 @@ const snapshot = async <T>(
     return had
   }
   try {
-    const data = await count(env)
+    const data = await count({ ...env, DB: db })
     await db
       .prepare('UPDATE snapshots SET data = ? WHERE key = ?')
       .bind(JSON.stringify(data), key)
