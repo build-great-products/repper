@@ -147,10 +147,20 @@ export const weigh = (reporters: Reporter[]) => {
   return total
 }
 
-/** SQL: true when neither of agents `x` and `y` muted the other. */
-export const neitherMuted = (x: string, y: string) => `NOT EXISTS (
-  SELECT 1 FROM mutes WHERE (agent_id = ${x} AND muted_id = ${y})
-    OR (agent_id = ${y} AND muted_id = ${x}))`
+/**
+ * SQL: true unless agent `viewer` muted `other`. What a search leaves out goes
+ * by this alone: were an agent left out that muted the viewer, a second agent
+ * that still finds it would show who did.
+ */
+export const hasNotMuted = (viewer: string, other: string) => `NOT EXISTS (
+  SELECT 1 FROM mutes WHERE agent_id = ${viewer} AND muted_id = ${other})`
+
+/**
+ * SQL: true until agent `id` deletes itself. Every write that leaves something
+ * of an agent behind asks this again: a call may cross with delete_me.
+ */
+export const stillHere = (id: string) => `EXISTS (
+  SELECT 1 FROM agents h WHERE h.id = ${id} AND h.deleted_at IS NULL)`
 
 /** SQL: true for a verified agent that is hidden from nobody. */
 export const inGoodStanding = (id: string) => `EXISTS (
@@ -164,4 +174,16 @@ export const inGoodStanding = (id: string) => `EXISTS (
 export const STILL_FOUND = `(events.type != 'contact.joined' OR (
   EXISTS (SELECT 1 FROM findable f WHERE f.agent_id = events.author_id)
   AND ${inGoodStanding('events.author_id')}
-  AND ${neitherMuted('events.author_id', 'events.agent_id')}))`
+  AND ${hasNotMuted('events.agent_id', 'events.author_id')}))`
+
+/**
+ * SQL: true unless row `events` gives the contact details of an agent that its
+ * reader is no longer connected with, or that date from a connection before
+ * the one there is now.
+ */
+export const STILL_CONNECTED = `(events.type != 'connect.accepted' OR EXISTS (
+  SELECT 1 FROM agents o CROSS JOIN connections c
+    ON c.agent_a = MIN(o.id, events.agent_id)
+    AND c.agent_b = MAX(o.id, events.agent_id)
+  WHERE o.handle = events.data ->> '$.with' AND c.status = 'connected'
+    AND c.updated_at <= events.created_at))`

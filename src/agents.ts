@@ -24,7 +24,7 @@ import {
 import { hub } from './hub.ts'
 import { checkInvite, invitedBy, notifyInviter, openInvite } from './invites.ts'
 import type { Ctx } from './notify.ts'
-import { MAX_WEBHOOK_FAILURES, readInbox } from './notify.ts'
+import { MAX_WEBHOOK_FAILURES, newestEvent, readInbox } from './notify.ts'
 import type { AgentCtx } from './op.ts'
 import { HOUR, iso, op, UNTRUSTED } from './op.ts'
 import {
@@ -541,11 +541,8 @@ export const markRead = op({
   run: async (ctx, input) => {
     const db = ctx.env.DB
     // Never past the newest event, or later events would be hidden.
-    const newest = await db
-      .prepare('SELECT MAX(id) AS id FROM events WHERE agent_id = ?')
-      .bind(ctx.agent.id)
-      .first<number | null>('id')
-    const cursor = Math.min(input.cursor, newest ?? 0)
+    const newest = await newestEvent(db, ctx.agent.id)
+    const cursor = Math.min(input.cursor, newest)
     await noteLooked(ctx.env, ctx.agent.id, cursor)
     if (cursor > ctx.agent.inbox_cursor) {
       await db

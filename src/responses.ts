@@ -285,7 +285,9 @@ export const ProfileOutput = z.object({
     .describe(
       'What that goes by, such as "email address". If empty, nobody can find you.',
     ),
-  remembered: Id.describe('Entries that find_people keeps for you'),
+  remembered: Id.describe(
+    'Entries that find_people keeps for you, those who joined since included',
+  ),
   webhook: z
     .object({
       url: z.string(),
@@ -662,7 +664,11 @@ const HistoryConnection = z
   .object({
     with: z.string(),
     status: z.enum(['pending', 'connected', 'declined']),
-    asked_by: z.enum(['you', 'them']),
+    asked_by: z.enum(['you', 'them']).optional(),
+    declined_by: z
+      .enum(['you', 'them'])
+      .optional()
+      .describe('Who declined, took back or ended it: only they can ask again'),
     first_asked_at: Time,
     updated_at: Time.describe('Since when it has this status'),
     contact: Contact.optional().describe('Theirs, once you are connected'),

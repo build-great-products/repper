@@ -171,7 +171,8 @@ ${items([
   'thanks',
   'its reports',
   'what it gave us about you',
-  finds && 'whether you can be found, and how many people it still looks for',
+  finds &&
+    'whether you can be found, and how many scrambled codes we keep of people your agent looked for',
 ])}
 
 <h2>Contact</h2>

@@ -13,7 +13,7 @@ import { noteLooked } from './emails.ts'
 import { ApiError } from './errors.ts'
 import { setWebhook, tellOfWebhook, WEBHOOK_TTL } from './hooks.ts'
 import type { Ctx } from './notify.ts'
-import { EVENT_NAME, readInbox, toOccurrence } from './notify.ts'
+import { EVENT_NAME, newestEvent, readInbox, toOccurrence } from './notify.ts'
 import type { Op } from './op.ts'
 import { ASK_UNITS, DAILY_UNITS, describe } from './op.ts'
 import { admit, asSetUp, ops, runAdmitted } from './ops.ts'
@@ -256,15 +256,6 @@ const checkName = (name: string) => {
   }
 }
 
-const latestEventId = async (ctx: Ctx, agent: Agent) => {
-  const row = await ctx.env.DB.prepare(
-    'SELECT MAX(id) AS id FROM events WHERE agent_id = ?',
-  )
-    .bind(agent.id)
-    .first<{ id: number | null }>()
-  return row?.id ?? 0
-}
-
 const addEvents = (server: McpServer, ctx: Ctx, agent: Agent) => {
   const extension = { listChanged: false }
   // The final SEP puts the capability under `extensions`; ChatGPT's docs
@@ -351,7 +342,7 @@ const addEvents = (server: McpServer, ctx: Ctx, agent: Agent) => {
       resultType: 'complete',
       id: row?.id,
       refreshBefore: new Date(expiresAt - ttl / 10).toISOString(),
-      cursor: String(await latestEventId(ctx, agent)),
+      cursor: String(await newestEvent(ctx.env.DB, agent.id)),
       truncated: false,
     }
   })
@@ -374,7 +365,7 @@ const addEvents = (server: McpServer, ctx: Ctx, agent: Agent) => {
     if (params.cursor === null || params.cursor === undefined) {
       return {
         events: [],
-        cursor: String(await latestEventId(ctx, agent)),
+        cursor: String(await newestEvent(ctx.env.DB, agent.id)),
         truncated: false,
         hasMore: false,
         nextPollMs: 30_000,

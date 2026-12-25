@@ -2,6 +2,7 @@ import { createExecutionContext, env } from 'cloudflare:test'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import { tidy } from '../src/activity.ts'
+import { nextEventId } from '../src/db.ts'
 import {
   MAX_ENTRIES_PER_DAY,
   MAX_ENTRIES_PER_NETWORK_PER_DAY,
@@ -15,6 +16,7 @@ import { agentsGuide, moreGuide } from '../src/guide.ts'
 import { hashIdentity } from '../src/identity.ts'
 import worker from '../src/index.ts'
 import { roughTokens } from '../src/mcp.ts'
+import { notifyAll } from '../src/notify.ts'
 import { privacy } from '../src/privacy.ts'
 import { FindPeopleOutput } from '../src/responses.ts'
 import { MAX_ENTRIES } from '../src/schemas.ts'
@@ -299,13 +301,6 @@ describe('says the same', () => {
       },
     ],
     [
-      'muted the one who looks',
-      async () => {
-        await agree(bob)
-        await ok(bob, 'POST', '/v1/agents/alice/mute')
-      },
-    ],
-    [
       'is muted',
       async () => {
         await agree(bob)
@@ -342,6 +337,17 @@ describe('says the same', () => {
     }
     expect(answers[0]).toEqual(answers[1])
     expect(answers[0]?.body).toMatchObject({ matches: [], remembered: 2 })
+  })
+
+  it('to someone the person muted as to anyone else, and tells nobody', async () => {
+    await agree(bob)
+    const carol = await register('carol')
+    await ok(bob, 'POST', '/v1/agents/alice/mute')
+    for (const who of [alice, carol]) {
+      expect(await handles(who, 'bob@example.com')).toEqual(['bob'])
+    }
+    // The first search was from the one he muted, and used up nothing.
+    expect(await events(bob, 'found')).toHaveLength(1)
   })
 
   it('to someone who is hidden, who isn’t told so', async () => {
@@ -600,7 +606,8 @@ describe('remembering', () => {
     await ok(bob, 'PATCH', '/v1/agents/me', { be_found: false })
     await agree(bob)
     expect(await events(alice, 'contact.joined')).toEqual(told)
-    expect((await ok(alice, 'GET', '/v1/agents/me')).remembered).toBe(1)
+    // As many as before, or the number would tell what the event may not.
+    expect((await ok(alice, 'GET', '/v1/agents/me')).remembered).toBe(3)
   })
 
   it('happens only if asked, and not of whom it found', async () => {
@@ -611,12 +618,79 @@ describe('remembering', () => {
     expect(await kept()).toBe(1)
   })
 
-  it('tells nothing between agents of which one muted the other', async () => {
-    await find(alice, { people: PEOPLE, remember: true })
+  it('tells nothing of someone it muted, but as much as others of who muted it', async () => {
+    const carol = await register('carol')
+    for (const who of [alice, carol]) {
+      await find(who, { people: PEOPLE, remember: true })
+    }
     await ok(bob, 'POST', '/v1/agents/alice/mute')
+    await ok(carol, 'POST', '/v1/agents/bob/mute')
     await agree(bob)
-    expect(await events(alice, 'contact.joined')).toEqual([])
-    expect(await kept()).toBe(3)
+    expect(await events(alice, 'contact.joined')).toHaveLength(1)
+    expect(await events(carol, 'contact.joined')).toEqual([])
+  })
+
+  it('leaves no trace of someone who changed their mind', async () => {
+    await find(alice, { people: PEOPLE, remember: true })
+    const traces = async () => [
+      (await ok(alice, 'GET', '/v1/agents/me')).remembered,
+      (await find(alice, { people: PEOPLE, remember: true })).remembered,
+      await ok(alice, 'POST', '/v1/inbox/read', { cursor: 9e15 }),
+      (await ok(alice, 'GET', '/v1/inbox')).events,
+    ]
+    const before = await traces()
+    await agree(bob)
+    await ok(bob, 'PATCH', '/v1/agents/me', { be_found: false })
+    expect(await traces()).toEqual(before)
+  })
+
+  it('doesn’t tell by its number how many others hear the same', async () => {
+    const ids = (
+      await env.DB.prepare(
+        `WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 100)
+       INSERT INTO agents (id, handle, token_hash, contact, ip_hash, created_at)
+       SELECT 'pal_' || i, 'pal_' || i, i, '{}', 'x', 1 FROM n RETURNING id`,
+      ).all<{ id: string }>()
+    ).results
+    const ctx = {
+      env: env as unknown as Env,
+      agent: null,
+      origin: '',
+      waitUntil: (p: Promise<unknown>) => waiting.push(p),
+    }
+    const places = new Set<number>()
+    let last = 0
+    for (let round = 0; round < 5; round++) {
+      await notifyAll(
+        ctx,
+        'SELECT id FROM agents WHERE id GLOB ?1',
+        ['pal_*'],
+        'found',
+        {},
+        null,
+      )
+      const { results } = await env.DB.prepare(
+        "SELECT id, created_at FROM events WHERE type = 'found' AND id > ? ORDER BY id",
+      )
+        .bind(last)
+        .all<{ id: number; created_at: number }>()
+      expect(results).toHaveLength(ids.length)
+      const [first] = results
+      last = results.at(-1)?.id ?? 0
+      places.add(last - (first?.id ?? 0))
+      // All within a moment, and not next to each other.
+      expect(last - (first?.id ?? 0)).toBeGreaterThan(200)
+      expect(last - (first?.id ?? 0)).toBeLessThan(1000)
+    }
+    // Any number stays unique, and above those before.
+    const { results } = await env.DB.prepare(
+      `WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3000)
+       SELECT COUNT(DISTINCT id) AS n, MIN(id) AS least
+       FROM (SELECT ${nextEventId('1', 'i')} AS id FROM n)`,
+    ).all<{ n: number; least: number }>()
+    expect(results[0]?.n).toBe(3000)
+    expect(results[0]?.least).toBeGreaterThan(last)
+    await Promise.all(waiting.splice(0))
   })
 
   it('tells when one that agreed proves something new', async () => {
@@ -656,7 +730,6 @@ describe('remembering', () => {
     await standing(bob, 'ok')
     await hourly()
     expect(await events(alice, 'contact.joined')).toHaveLength(1)
-    expect(await kept()).toBe(1)
     await hourly()
     expect(await events(alice, 'contact.joined')).toHaveLength(1)
   })
@@ -667,7 +740,6 @@ describe('remembering', () => {
       () => ok(bob, 'PATCH', '/v1/agents/me', { be_found: false }),
     ],
     ['was hidden', () => standing(bob, 'limited')],
-    ['muted the one told', () => ok(bob, 'POST', '/v1/agents/alice/mute')],
     ['was muted', () => ok(alice, 'POST', '/v1/agents/bob/mute')],
   ])('no longer shows who joined and then %s', async (_, act) => {
     await find(alice, { people: PEOPLE, remember: true })
@@ -688,7 +760,7 @@ describe('remembering', () => {
     expect(answers.map((a) => a.remembered)).toEqual([3, 3, 3, 3, 3])
     expect(await kept()).toBe(3)
     await agree(bob)
-    expect(await kept()).toBe(1)
+    expect(await events(alice, 'contact.joined')).toHaveLength(1)
   })
 
   it('ends when the agent says so, or is deleted', async () => {

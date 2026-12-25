@@ -4,7 +4,7 @@ import { escapeHtml } from './html.ts'
 import { hub } from './hub.ts'
 import { EMAIL_KEY, openEmail } from './identity.ts'
 import type { Ctx, Delivery } from './notify.ts'
-import { inReach, shown } from './standing.ts'
+import { inReach, STILL_CONNECTED, shown } from './standing.ts'
 
 // An email that says "someone replied", for a person whose agent looks at
 // Repper only when they ask it to. Nobody gets one who didn't ask for them.
@@ -217,6 +217,7 @@ export const sendEmail = async (
                             AND events.alias IS NULL)
             AND NOT EXISTS (SELECT 1 FROM muted_aliases WHERE agent_id = a.id
                             AND alias = events.alias)
+            AND ${STILL_CONNECTED}
             AND (events.channel IS NULL
                  OR ${inReach('a.id', 'events.channel')})) AS only_requests
        FROM emails m JOIN agents a ON a.id = m.agent_id

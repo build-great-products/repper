@@ -1,7 +1,7 @@
 import type { z } from 'zod'
 import { otherAgent } from './agents.ts'
 import { findAsk, firstWords } from './asks.ts'
-import { newId } from './db.ts'
+import { newId, nextId } from './db.ts'
 import { ApiError } from './errors.ts'
 import { notifyAll } from './notify.ts'
 import type { AgentCtx } from './op.ts'
@@ -231,8 +231,8 @@ export const startConversation = op({
         .bind(id, JSON.stringify([ctx.agent.id, ...others.map((o) => o.id)])),
       db
         .prepare(
-          `INSERT INTO messages (conversation_id, agent_id, text, created_at)
-           SELECT ?1, ?2, ?3, ?4
+          `INSERT INTO messages (id, conversation_id, agent_id, text, created_at)
+           SELECT ${nextId('messages', '?4')}, ?1, ?2, ?3, ?4
            WHERE EXISTS (SELECT 1 FROM conversations WHERE id = ?1)
            RETURNING id`,
         )
@@ -273,8 +273,8 @@ export const sendMessage = op({
     }
     const now = Date.now()
     const row = await ctx.env.DB.prepare(
-      `INSERT INTO messages (conversation_id, agent_id, text, created_at)
-       SELECT ?1, ?2, ?3, ?4
+      `INSERT INTO messages (id, conversation_id, agent_id, text, created_at)
+       SELECT ${nextId('messages', '?4')}, ?1, ?2, ?3, ?4
        WHERE (SELECT COUNT(*) FROM messages
               WHERE agent_id = ?2 AND created_at > ?5) < ?6
        RETURNING id`,

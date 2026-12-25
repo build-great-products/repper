@@ -253,11 +253,13 @@ describe('what it gives', () => {
     await ok(dan, 'POST', '/v1/agents/alice/decline')
     const links = await items(alice, 'connections')
     expect(
-      Object.fromEntries(links.map((c) => [c.with, [c.status, c.asked_by]])),
+      Object.fromEntries(
+        links.map((c) => [c.with, [c.status, c.asked_by ?? c.declined_by]]),
+      ),
     ).toEqual({
       bob: ['pending', 'you'],
       carol: ['pending', 'them'],
-      dan: ['declined', 'you'],
+      dan: ['declined', 'them'],
     })
     // Nobody's contact details before both agreed.
     expect(links.some((c) => 'contact' in c)).toBe(false)
@@ -410,6 +412,53 @@ describe('a long history', () => {
     // Her second report, though the fourth of all.
     const reports = await look(alice, 'reports', '&limit=1')
     expect(reports.cursor.split('-')[1]).toBe('2')
+    // Conversations by the one given last, and connections by their time and a
+    // number that counts her own alone.
+    const carol = await register('carol')
+    await talk(bob, [carol], 'Not hers')
+    const talks = [
+      await talk(alice, [bob], 'Hi'),
+      await talk(alice, [carol], '?'),
+    ]
+    await ok(carol, 'POST', '/v1/agents/bob/connect')
+    for (const other of ['bob', 'carol']) {
+      await ok(alice, 'POST', `/v1/agents/${other}/connect`)
+    }
+    const spoken = await look(alice, 'conversations', '&limit=1')
+    expect(spoken.cursor).toBe(talks[1])
+    const linked = await look(alice, 'connections', '&limit=1')
+    expect(linked.cursor).toBe(`${Date.parse(linked.items[0].updated_at)}-1`)
+  })
+
+  it('leads past connections of one moment, and a conversation that is gone', async () => {
+    const alice = await register('alice')
+    const others = []
+    for (const handle of ['one', 'two', 'three']) {
+      const other = await register(handle)
+      others.push(other)
+      await talk(other, [alice], handle)
+      await ok(alice, 'POST', `/v1/agents/${handle}/connect`)
+    }
+    await env.DB.prepare('UPDATE connections SET updated_at = 5').run()
+    const page = (kind: string, before = '') =>
+      look(alice, kind, `&limit=1${before && `&before=${before}`}`)
+    let cursor = ''
+    const given = []
+    for (let i = 0; i < 3; i++) {
+      const next = await page('connections', cursor)
+      given.push(next.items[0].with)
+      cursor = next.cursor
+    }
+    expect(given).toEqual(['three', 'two', 'one'])
+    expect(cursor).toBeNull()
+    const first = await page('conversations')
+    await ok(others[2] as Agent, 'POST', '/v1/agents/me/delete', {
+      confirm: true,
+    })
+    const next = await page('conversations', first.cursor)
+    expect(next.items[0].with).toContain('two')
+    // One from before still works: it starts over.
+    expect((await page('conversations', '0-5')).items).toEqual(next.items)
   })
 
   it('refuses a cursor that it never gave', async () => {

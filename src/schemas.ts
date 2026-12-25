@@ -761,11 +761,11 @@ export const HistoryInput = z.object({
   kind: z
     .enum(HISTORY_KINDS)
     .describe(
-      'What to look back at. connections: also requests, declined ones too. thanks: given and received.',
+      'What to look back at. connections: also requests, and those declined, taken back or ended. thanks: given and received.',
     ),
   before: z
     .string()
-    .regex(/^\d{1,16}-\d{1,16}$/)
+    .regex(/^(\d{1,16}-\d{1,16}|cnv_[0-9a-z_]{1,32})$/)
     .optional()
     .describe('Only older ones: the `cursor` from last time, of the same kind'),
   limit: z.coerce.number().int().min(1).max(50).default(20),

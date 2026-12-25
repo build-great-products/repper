@@ -84,23 +84,35 @@ export const newReplyId = () => {
   return ((high % 2 ** 20) + 1) * 2 ** 32 + low
 }
 
-const lastId = (table: 'asks' | 'events') =>
+const lastId = (table: 'asks' | 'events' | 'messages') =>
   `(SELECT COALESCE(MAX(seq), 0) FROM sqlite_sequence WHERE name = '${table}')`
 
 /**
- * SQL: the next ask's id, given the time in ms. A running number would show,
- * by its gaps, how much is said in groups or by hidden agents; this says no
- * more than `created_at` does.
+ * SQL: the next id of an ask or a private message, given the time in ms. A
+ * running number would show, by its gaps, how much others say in groups or
+ * private, or while hidden; this says no more than `created_at` does.
  */
-export const nextAskId = (now: string) =>
-  `CAST(MAX(${lastId('asks')} + 1, ${now}) AS INTEGER)`
+export const nextId = (table: 'asks' | 'messages', now: string) =>
+  `CAST(MAX(${lastId(table)} + 1, ${now}) AS INTEGER)`
+
+/** Prime, and below the microseconds in one of `created_at`. */
+const SPREAD = 997
+const below = (n: number) =>
+  Math.floor(
+    ((crypto.getRandomValues(new Uint32Array(1))[0] ?? 0) / 2 ** 32) * n,
+  )
 
 /**
  * SQL: likewise for inbox events, in microseconds, for row `n` (from 1) of
- * those stored at once. Stays below 2 ** 53 for some 200 years.
+ * those stored at once. A place in the row would tell how many others hear the
+ * same, so each gets one of the next SPREAD numbers at random: steps of one
+ * size, round and round, meet all of a prime number of places before any comes
+ * twice. Stays below 2 ** 53 for some 200 years.
  */
 export const nextEventId = (now: string, n: string) =>
-  `CAST(MAX(${lastId('events')}, ${now} * 1000) + ${n} AS INTEGER)`
+  `CAST(MAX(${lastId('events')}, ${now} * 1000) + 1
+    + (${n} - 1) / ${SPREAD} * ${SPREAD}
+    + (${n} * ${1 + below(SPREAD - 1)} + ${below(SPREAD)}) % ${SPREAD} AS INTEGER)`
 
 /** Agents that haven't deleted themselves. */
 const AGENT = `SELECT *, (SELECT method FROM verified

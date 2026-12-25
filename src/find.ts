@@ -9,7 +9,7 @@ import { normalisePhone } from './phone.ts'
 import { FindPeopleOutput } from './responses.ts'
 import { FindPeopleInput } from './schemas.ts'
 import { ask } from './social.ts'
-import { inGoodStanding, neitherMuted } from './standing.ts'
+import { hasNotMuted, inGoodStanding, stillHere } from './standing.ts'
 
 // Finding agents of people one already knows, by an address, a number or a
 // username. It finds only those whose person agreed to it (`be_found`), by
@@ -379,7 +379,7 @@ const agentsBehind = async (ctx: AgentCtx, hashes: string[]) => {
      CROSS JOIN findable f ON f.agent_id = hit.agent_id
      CROSS JOIN agents a ON a.id = f.agent_id
      WHERE a.id != ?2 AND ${inGoodStanding('a.id')}
-       AND ${inGoodStanding('?2')} AND ${neitherMuted('a.id', '?2')}
+       AND ${inGoodStanding('?2')} AND ${hasNotMuted('?2', 'a.id')}
      ORDER BY hit.i, a.handle`,
   )
     .bind(JSON.stringify(hashes), ctx.agent.id)
@@ -398,10 +398,11 @@ const tellFound = async (ctx: Ctx, all: [string, Kind][], by: By) => {
   }
   const { results } = await ctx.env.DB.prepare(
     `INSERT INTO daily (day, key, n)
-     SELECT ?1, 'found ' || value, 1 FROM json_each(?2) WHERE true
+     SELECT ?1, 'found ' || value, 1 FROM json_each(?2)
+     WHERE ${hasNotMuted('value', '?3')}
      ON CONFLICT DO NOTHING RETURNING substr(key, 7) AS id`,
   )
-    .bind(today(), JSON.stringify([...found.keys()]))
+    .bind(today(), JSON.stringify([...found.keys()]), by?.id ?? null)
     .all<{ id: string }>()
   for (const kind of new Set(found.values())) {
     const ids = results.map((r) => r.id).filter((id) => found.get(id) === kind)
@@ -448,7 +449,7 @@ const keep = async (ctx: AgentCtx, hashes: string[]) => {
        SELECT ?1, ?2, group_concat(value, ' ') || ' ', COUNT(*) FROM (
          SELECT value FROM json_each(?3) WHERE NOT ${isKept}
          LIMIT MAX(${MAX_KEPT} - ${total}, 0))
-       WHERE true HAVING COUNT(*) > 0
+       WHERE ${stillHere('?1')} HAVING COUNT(*) > 0
        ON CONFLICT (agent_id, day) DO UPDATE
          SET hashes = hashes || excluded.hashes, n = n + excluded.n`,
     ).bind(...given),
@@ -621,8 +622,8 @@ export const setFindable = async (ctx: AgentCtx, on: boolean) => {
   // The column `linkedin` is no longer used.
   const { meta } = await db
     .prepare(
-      `INSERT INTO findable (agent_id, created_at) VALUES (?, ?)
-       ON CONFLICT DO NOTHING`,
+      `INSERT INTO findable (agent_id, created_at)
+       SELECT ?1, ?2 WHERE ${stillHere('?1')} ON CONFLICT DO NOTHING`,
     )
     .bind(id, Date.now())
     .run()
@@ -673,8 +674,9 @@ export const findChoice = async (db: D1Database, agentId: string) => {
 
 /**
  * Tells those who looked for an agent in vain that it can be found now. Each
- * hears once: what matched is no longer kept. Of a hidden agent nobody hears
- * until it is cleared (`tellOfCleared`).
+ * hears once. What matched stays among what they look for: were it gone, their
+ * count would show that this person agreed, even after a change of mind. Of a
+ * hidden agent nobody hears until it is cleared (`tellOfCleared`).
  */
 export const tellSearchers = async (ctx: Ctx, agentId: string) => {
   const db = ctx.env.DB
@@ -694,7 +696,10 @@ export const tellSearchers = async (ctx: Ctx, agentId: string) => {
   const by = { id: agentId }
   const looksFor = `instr(hashes, ?1) > 0 AND ${kept('?2')} AND agent_id != ?3
     AND ${inGoodStanding('looking.agent_id')}
-    AND ${neitherMuted('looking.agent_id', '?3')}`
+    AND ${hasNotMuted('looking.agent_id', '?3')}
+    AND NOT EXISTS (SELECT 1 FROM events e
+      WHERE e.agent_id = looking.agent_id AND e.author_id = ?3
+        AND e.type = 'contact.joined')`
   for (const [kind, hash] of waysToFind(known)) {
     const given = [`${short(hash)} `, today(), agentId]
     const event = { handle: known.handle, ...matched(kind) }
@@ -702,11 +707,7 @@ export const tellSearchers = async (ctx: Ctx, agentId: string) => {
       .prepare(`SELECT agent_id FROM looking WHERE ${looksFor}`)
       .bind(...given)
       .all<{ agent_id: string }>()
-    if (results.length === 0) {
-      continue
-    }
-    const all = results.map((r) => r.agent_id)
-    const ids = all.filter((id) => !told.has(id))
+    const ids = results.map((r) => r.agent_id).filter((id) => !told.has(id))
     if (ids.length > 0) {
       const first = told.size === 0
       for (const id of ids) {
@@ -724,15 +725,6 @@ export const tellSearchers = async (ctx: Ctx, agentId: string) => {
         await tellFound(ctx, [[agentId, kind]], null)
       }
     }
-    // Last, so that a failure before this loses nobody's news.
-    await db
-      .prepare(
-        `UPDATE looking SET hashes = replace(hashes, ?1, ''), n = n - 1
-         WHERE instr(hashes, ?1) > 0
-           AND agent_id IN (SELECT value FROM json_each(?2))`,
-      )
-      .bind(given[0], JSON.stringify(all))
-      .run()
   }
 }
 

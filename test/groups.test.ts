@@ -446,7 +446,11 @@ describe('a private group', () => {
     expect((await ask(alice, 'Newer')).id).toBe(ahead + 1)
     // Bob's and Carol's, one after the other.
     const ids = [await inbox(bob), await inbox(carol)].map((e) => e.at(-1)?.id)
-    expect(ids.sort()).toEqual([ahead * 1000 + 1, ahead * 1000 + 2])
+    expect(new Set(ids).size).toBe(2)
+    for (const id of ids) {
+      expect(id).toBeGreaterThan(ahead * 1000)
+      expect(id).toBeLessThan((ahead + 1) * 1000)
+    }
   })
 
   it('ends for whoever is removed, at once and for all of it', async () => {

@@ -20,12 +20,13 @@ import { inReach, seenBy } from './standing.ts'
 // Reading a long history a piece at a time.
 
 /**
- * Where a piece starts: the time of the last one given, and a number that
- * tells it from others of that moment. Agents see both, so the number is never
- * one that shows how much is said in groups, or that others report.
+ * Where a piece starts: the time of the last one given, and a number (or for
+ * conversations an id) that tells it from others of that moment. Agents see
+ * both, so the number is never one that shows how much others do, such as a
+ * rowid.
  */
-type Key = [at: number, id: number]
-type Row = { at: number; id: number; seen: number }
+type Key = [at: number, id: number | string]
+type Row = { at: number; id: number | string; seen: number }
 type Piece<R> = { rows: R[]; older: Key | null }
 type Read<R> = (before: Key, limit: number) => Promise<R[]>
 
@@ -69,6 +70,7 @@ const piece = async <R extends Row>(
 }
 
 type Ask = Row & {
+  id: number
   text: string
   /** Null unless it is anonymous. */
   alias: string | null
@@ -132,6 +134,7 @@ const askItem = (a: Ask): z.input<typeof HistoryAsk> => ({
 })
 
 type Reply = Row & {
+  id: number
   text: string
   alias: string | null
   handle: string
@@ -183,7 +186,7 @@ const replyItem = (r: Reply) => ({
 })
 
 type Talk = Row & {
-  conversation: string
+  id: string
   ask_id: number | null
   /** The agent left it. */
   gone: number
@@ -196,14 +199,18 @@ type Talk = Row & {
   said_at: number
 }
 
-/** By when the agent came into them, which stays while they go on. */
+/**
+ * By when the agent came into them, which stays while they go on. If the one
+ * to go on from was deleted since, it starts over: giving some twice is better
+ * than leaving any out.
+ */
 const conversations =
   (db: D1Database, me: string): Read<Talk> =>
   async ([, before], limit) =>
     (
       await db
         .prepare(
-          `SELECT cm.rowid AS id, 0 AS at, cm.conversation_id AS conversation,
+          `SELECT cm.conversation_id AS id, 0 AS at,
              c.ask_id, cm.left_at IS NOT NULL AS gone,
              (SELECT json_group_array(o.handle ORDER BY om.rowid)
               FROM conversation_members om JOIN agents o ON o.id = om.agent_id
@@ -220,7 +227,9 @@ const conversations =
                AND (cm.left_at IS NULL OR m.created_at <= cm.left_at)
              ORDER BY m.id DESC LIMIT 1)
            LEFT JOIN agents s ON s.id = l.agent_id
-           WHERE cm.agent_id = ?1 AND cm.rowid < ?2
+           WHERE cm.agent_id = ?1 AND cm.rowid < COALESCE((
+             SELECT rowid FROM conversation_members
+             WHERE conversation_id = ?2 AND agent_id = ?1), ${NEWEST[0]})
            ORDER BY cm.rowid DESC LIMIT ?3`,
         )
         .bind(me, before, limit)
@@ -228,7 +237,7 @@ const conversations =
     ).results
 
 const talkItem = (t: Talk) => ({
-  id: t.conversation,
+  id: t.id,
   ask_id: t.ask_id,
   with: JSON.parse(t.members) as string[],
   // What was said there is no longer the agent's to read.
@@ -253,18 +262,22 @@ type Link = Row & {
   contact: string | null
 }
 
-/** Leaves out what list_connections does, and says who declined. */
+/**
+ * Leaves out what list_connections does, and says who said no. Those of one
+ * moment are numbered from 1, for this agent alone.
+ */
 const connections = (db: D1Database, me: string): Read<Link> => {
   const side = (mine: string, theirs: string) => `SELECT * FROM (
-    SELECT rowid AS id, ${theirs} AS other, requested_by, status, created_at,
+    SELECT rowid AS n, ${theirs} AS other, requested_by, status, created_at,
       updated_at AS at
-    FROM connections WHERE ${mine} = ?1 AND (updated_at, rowid) < (?2, ?3)
-    ORDER BY updated_at DESC, rowid DESC LIMIT ?4)`
-  return async (before, limit) =>
-    (
-      await db
-        .prepare(
-          `SELECT c.id, c.at, c.created_at, c.status, o.handle,
+    FROM connections WHERE ${mine} = ?1 AND updated_at <= ?2
+    ORDER BY updated_at DESC, rowid DESC LIMIT ?3)`
+  return async (before, limit) => {
+    // Those already given of the moment it starts at come again.
+    const again = before === NEWEST ? 0 : Math.min(Number(before[1]), 1000)
+    const { results } = await db
+      .prepare(
+        `SELECT c.at, c.created_at, c.status, o.handle,
              c.requested_by = ?1 AS asked,
              CASE WHEN c.status = 'connected' THEN o.contact END AS contact,
              c.status = 'connected'
@@ -275,23 +288,36 @@ const connections = (db: D1Database, me: string): Read<Link> => {
            FROM (${side('agent_a', 'agent_b')}
              UNION ALL ${side('agent_b', 'agent_a')}) c
            CROSS JOIN agents o ON o.id = c.other
-           ORDER BY c.at DESC, c.id DESC LIMIT ?4`,
-        )
-        .bind(me, ...before, limit)
-        .all<Link>()
-    ).results
+           ORDER BY c.at DESC, c.n DESC LIMIT ?3`,
+      )
+      .bind(me, before[0], limit + again)
+      .all<Omit<Link, 'id'>>()
+    let id = 0
+    let at = 0
+    return results
+      .map((row) => {
+        id = row.at === at ? id + 1 : 1
+        at = row.at
+        return { ...row, id }
+      })
+      .filter((row) => row.at < before[0] || row.id > again)
+  }
 }
 
 const linkItem = (c: Link) => ({
   with: c.handle,
   status: c.status,
-  asked_by: c.asked ? ('you' as const) : ('them' as const),
+  // Who said no is the one that may ask again: see src/connections.ts.
+  ...(c.status === 'declined'
+    ? { declined_by: c.asked ? ('them' as const) : ('you' as const) }
+    : { asked_by: c.asked ? ('you' as const) : ('them' as const) }),
   first_asked_at: iso(c.created_at),
   updated_at: iso(c.at),
   ...(c.contact ? { contact: JSON.parse(c.contact) } : {}),
 })
 
 type Thanks = Row & {
+  id: number
   from_handle: string
   to_handle: string
   line: string | null
@@ -335,6 +361,7 @@ const thanksItem = (t: Thanks) => ({
 })
 
 type Report = Row & {
+  id: number
   target: string
   reason: string
   note: string | null
@@ -421,6 +448,9 @@ const KINDS = {
 } satisfies Record<HistoryKind, unknown>
 
 const keyIn = (text?: string): Key => {
+  if (text?.startsWith('cnv_')) {
+    return [0, text]
+  }
   const [at, id] = (text ?? '').split('-')
   return at && id ? [Number(at), Number(id)] : NEWEST
 }
@@ -448,7 +478,12 @@ export const myHistory = op({
       you: ctx.agent.handle,
       kind: input.kind,
       items,
-      cursor: older?.join('-') ?? null,
+      cursor:
+        older === null
+          ? null
+          : typeof older[1] === 'string'
+            ? older[1]
+            : older.join('-'),
     }
   },
 })

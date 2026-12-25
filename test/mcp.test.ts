@@ -380,6 +380,15 @@ describe('MCP Events (SEP-3415)', () => {
       name: 'repper.inbox',
       data: { type: 'ask.reply' },
     })
+    // Where it is "now" says nothing of what the agent doesn't see.
+    await env.DB.prepare('UPDATE agents SET standing = ? WHERE id = ?')
+      .bind('shadow-banned', bob.id)
+      .run()
+    const hidden: Json = await client.request(
+      { method: 'events/poll', params: { name: 'repper.inbox', cursor: null } },
+      Loose,
+    )
+    expect(hidden.cursor).toBe(start.cursor)
     // Each subscribe verified the endpoint (again, the second time), and
     // the event went to it.
     await vi.waitFor(() =>

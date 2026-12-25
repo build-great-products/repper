@@ -3,7 +3,7 @@ import type { Caps, Kind } from './activity.ts'
 import { actor, claim, claimed } from './activity.ts'
 import { findChannel } from './channels.ts'
 import type { Agent } from './db.ts'
-import { newAlias, newId, newReplyId, nextAskId } from './db.ts'
+import { newAlias, newId, newReplyId, nextId } from './db.ts'
 import { ApiError } from './errors.ts'
 import type { Subject } from './filter.ts'
 import { fits, subject } from './filter.ts'
@@ -284,7 +284,7 @@ export const publish = async (
       .prepare(
         `INSERT INTO asks (id, agent_id, text, kind, channel, location, alias,
            created_at, expires_at, unseen, anywhere)
-         SELECT ${nextAskId('?7')}, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ${unseen('?1', '?6')}, ?10
+         SELECT ${nextId('asks', '?7')}, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ${unseen('?1', '?6')}, ?10
          WHERE ${claimed('?9')} AND ${inReach('?1', '?4')}
          RETURNING id`,
       )

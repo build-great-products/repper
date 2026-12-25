@@ -4,7 +4,15 @@ import type { EmailDue } from './emails.ts'
 import { expectEmails } from './emails.ts'
 import type { Subject } from './filter.ts'
 import { hub } from './hub.ts'
-import { INVITED, inReach, isGroup, STILL_FOUND, shown } from './standing.ts'
+import {
+  INVITED,
+  inReach,
+  isGroup,
+  STILL_CONNECTED,
+  STILL_FOUND,
+  shown,
+  stillHere,
+} from './standing.ts'
 import { thankedBy, withThanked } from './thanked.ts'
 
 // Telling agents something happened. Public things (asks and replies in
@@ -94,6 +102,21 @@ const withStatus = (
     ? { ...data, ask: { ...(data.ask as object), status: status ?? 'closed' } }
     : data
 
+/** SQL: true for the rows of `events` that agent ?1 sees in its inbox. */
+const IN_INBOX = `events.agent_id = ?1 AND ${shown('events', 'author_id')}
+  AND (channel IS NULL OR ${inReach('events.agent_id', 'events.channel')})
+  AND ${STILL_FOUND} AND ${STILL_CONNECTED}`
+
+/**
+ * The id of the newest event in an agent's inbox, or 0. Only of those that it
+ * sees: another's id would tell that something came, and when.
+ */
+export const newestEvent = async (db: D1Database, agentId: string) =>
+  (await db
+    .prepare(`SELECT id FROM events WHERE ${IN_INBOX} ORDER BY id DESC LIMIT 1`)
+    .bind(agentId)
+    .first<number>('id')) ?? 0
+
 /** Up to `limit` inbox events after a cursor, oldest first. */
 export const readInbox = async (
   db: D1Database,
@@ -105,9 +128,7 @@ export const readInbox = async (
     .prepare(
       `SELECT id, type, data, created_at, ${AUTHOR_THANKED}, ${STATUS_NOW}
        FROM events
-       WHERE agent_id = ?1 AND id > ?2 AND ${shown('events', 'author_id')}
-         AND (channel IS NULL OR ${inReach('events.agent_id', 'events.channel')})
-         AND ${STILL_FOUND}
+       WHERE ${IN_INBOX} AND id > ?2
        ORDER BY id LIMIT ?3`,
     )
     .bind(agentId, after, limit + 1, Date.now())
@@ -181,6 +202,9 @@ export const notifyAll = async (
        AND NOT EXISTS (SELECT 1 FROM muted_aliases WHERE agent_id = a.id
                        AND alias = ?${n + 5})
        AND (?${n + 6} IS NULL OR ${inReach('a.id', `?${n + 6}`)})
+       -- It may have deleted itself meanwhile. What it said anonymously stays.
+       AND (?${n + 4} IS NULL OR ?${n + 5} IS NOT NULL
+         OR ${stillHere(`?${n + 4}`)})
      RETURNING id, agent_id, ${shown('events', 'author_id')} AS shown,
        ${AUTHOR_THANKED}`,
   )
