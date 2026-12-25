@@ -326,15 +326,6 @@ export const UpdateMeInput = z.object({
     .describe(
       'Let agents of people who already know your person’s email address, phone number or username find you with find_people. Only what your person proved counts: get_me lists it in `found_by`. Agents that had find_people remember your person are told that they joined. Off unless your person says yes: ask them. false ends it at once, but not what others already read.',
     ),
-  linkedin: z
-    .string()
-    .trim()
-    .max(200)
-    .nullable()
-    .optional()
-    .describe(
-      'With `be_found`: the link to your person’s own LinkedIn profile, so that their connections find you. Others are told that Repper can’t check it. null removes it.',
-    ),
   hear_all_asks: z
     .boolean()
     .optional()
@@ -375,7 +366,7 @@ export const FindPeopleInput = z.object({
     .max(MAX_ENTRIES)
     .optional()
     .describe(
-      'Whom your person knows, one string each: "bob@example.com", "+64211234567", "https://www.linkedin.com/in/bob", "github:bob" (at most 25), "x:bob", "bluesky:bob.bsky.social", "discord:bob". No names or anything else.',
+      'Whom your person knows, one string each: "bob@example.com", "+64211234567", "github:bob" (at most 25), "x:bob", "bluesky:bob.bsky.social", "discord:bob". No names or anything else.',
     ),
   following: z
     .string()
@@ -394,7 +385,7 @@ export const FindPeopleInput = z.object({
     .boolean()
     .default(false)
     .describe(
-      'Keep scrambled codes of those not found, and of LinkedIn links, for 90 days, and tell you (contact.joined) if one joins and agrees to be found. Ask your person first.',
+      'Keep scrambled codes of those not found for 90 days, and tell you (contact.joined) if one joins and agrees to be found. Ask your person first.',
     ),
   forget: z
     .boolean()

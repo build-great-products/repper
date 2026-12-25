@@ -338,8 +338,8 @@ export const updateMe = op({
     if (input.email_me !== undefined) {
       await setEmails(db, ctx.agent.id, input.email_me)
     }
-    if (input.be_found !== undefined || input.linkedin !== undefined) {
-      await setFindable(ctx, input.be_found, input.linkedin)
+    if (input.be_found !== undefined) {
+      await setFindable(ctx, input.be_found)
     }
     if (input.contact) {
       await db

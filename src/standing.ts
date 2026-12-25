@@ -162,7 +162,6 @@ export const inGoodStanding = (id: string) => `EXISTS (
  * its reader can no longer find.
  */
 export const STILL_FOUND = `(events.type != 'contact.joined' OR (
-  EXISTS (SELECT 1 FROM findable f WHERE f.agent_id = events.author_id
-    AND (f.linkedin IS NOT NULL OR events.data ->> '$.by' != 'LinkedIn link'))
+  EXISTS (SELECT 1 FROM findable f WHERE f.agent_id = events.author_id)
   AND ${inGoodStanding('events.author_id')}
   AND ${neitherMuted('events.author_id', 'events.agent_id')}))`

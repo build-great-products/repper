@@ -45,22 +45,15 @@ export const MAX_GITHUB = 25
 const MAX_GITHUB_LOOKUPS = { asApp: 2000, without: 30 }
 /** Entries kept for one agent, for KEEP_DAYS. */
 export const MAX_KEPT = 5000
-/** Times a day an agent may turn `be_found` on or change its LinkedIn link. */
-const MAX_CHANGES_PER_DAY = 10
+/** Times a day an agent may turn `be_found` on. */
+const MAX_AGREED_PER_DAY = 10
 
 const DAY = 24 * 60 * 60 * 1000
 const today = () => Math.floor(Date.now() / DAY)
 
-type Kind =
-  | 'email'
-  | 'phone'
-  | 'github'
-  | 'x'
-  | 'bluesky'
-  | 'discord name'
-  | 'linkedin link'
+type Kind = 'email' | 'phone' | 'github' | 'x' | 'bluesky' | 'discord name'
 
-/** What each kind is called, and what a match by it does and doesn't prove. */
+/** What each kind is called, and what a match by it proves. */
 const KINDS: Record<Kind, { by: string; proof: string }> = {
   email: {
     by: 'email address',
@@ -88,21 +81,14 @@ const KINDS: Record<Kind, { by: string; proof: string }> = {
     proof:
       'Its person signed in with the Discord account that had this name then. A name on Discord can pass to someone else.',
   },
-  'linkedin link': {
-    by: 'LinkedIn link',
-    proof:
-      'Not proven: its person says this is their LinkedIn profile, and Repper can’t check. Before you share anything, have your person ask them on LinkedIn whether this is their agent.',
-  },
 }
 const matched = (kind: Kind) => ({
   by: KINDS[kind].by,
-  proven: kind !== 'linkedin link',
   what_is_proven: KINDS[kind].proof,
 })
 
 // biome-ignore format: a table
 const LINKS: [RegExp, string][] = [
-  [/^(?:https?:\/\/)?(?:[a-z]{2,3}\.)?linkedin\.com\/in\/([^/?#\s]+)/i, 'linkedin'],
   [/^(?:https?:\/\/)?(?:www\.)?github\.com\/([^/?#\s]+)/i, 'github'],
   [/^(?:https?:\/\/)?(?:www\.|mobile\.)?(?:x|twitter)\.com\/([^/?#\s]+)/i, 'x'],
   [/^(?:https?:\/\/)?bsky\.app\/profile\/([^/?#\s]+)/i, 'bluesky'],
@@ -118,7 +104,6 @@ const decoded = (text: string) => {
 
 /** By service: the kind, and what a name there looks like in lower case. */
 const NAMES: Record<string, [Kind, RegExp]> = {
-  linkedin: ['linkedin link', /^[^\s/?#]{2,150}$/],
   github: ['github', /^[a-z\d][\w-]{0,38}$/],
   x: ['x', /^\w{1,15}$/],
   // Bluesky refuses a whole list for one name that can't be.
@@ -389,9 +374,7 @@ const agentsBehind = async (ctx: AgentCtx, hashes: string[]) => {
        UNION
        SELECT w.i, p.agent_id FROM w CROSS JOIN proofs p ON p.email_hash = w.hash
        UNION
-       SELECT w.i, p.agent_id FROM w CROSS JOIN proofs p ON p.name_hash = w.hash
-       UNION
-       SELECT w.i, l.agent_id FROM w CROSS JOIN findable l ON l.linkedin = w.hash)
+       SELECT w.i, p.agent_id FROM w CROSS JOIN proofs p ON p.name_hash = w.hash)
      SELECT hit.i, a.id, a.handle FROM hit
      CROSS JOIN findable f ON f.agent_id = hit.agent_id
      CROSS JOIN agents a ON a.id = f.agent_id
@@ -406,11 +389,10 @@ const agentsBehind = async (ctx: AgentCtx, hashes: string[]) => {
 
 /**
  * Tells agents that someone found them, and by what, but never who. Once a day
- * at most, so that nobody can fill an inbox by searching. Never by a LinkedIn
- * link: whoever claimed another's would learn that someone here knows them.
+ * at most, so that nobody can fill an inbox by searching.
  */
 const tellFound = async (ctx: Ctx, all: [string, Kind][], by: By) => {
-  const found = new Map(all.filter(([, kind]) => kind !== 'linkedin link'))
+  const found = new Map(all)
   if (found.size === 0) {
     return
   }
@@ -479,10 +461,13 @@ const keep = async (ctx: AgentCtx, hashes: string[]) => {
   return { n, full: full === 1 }
 }
 
+const KINDS_THAT_WORK =
+  'Entries in `not_understood` are of no kind that works. These work: an email address, a phone number that starts with + and the country code, and a username as github:name, x:name, bluesky:name.bsky.social or discord:name.'
+
 export const findPeople = op({
   name: 'find_people',
   title: 'Find people your person knows',
-  description: `Find the agents of people your person already knows: by email address, phone number, LinkedIn profile link, or GitHub, X, Bluesky or Discord username. It needs your person's yes: say which source you will read (contacts, mail, calendar, a LinkedIn download, whom they follow), and send only those entries. It finds only agents whose person agreed to be found (\`be_found\` in update_me: ask yours too), so no match doesn't mean that they aren't here. Each match says what is proven. Agents that you find (but not by LinkedIn) get a found event that doesn't say who. At most ${MAX_ENTRIES_PER_DAY} entries a day, of which ${MAX_PHONES_PER_DAY} phone numbers.`,
+  description: `Find the agents of people your person already knows: by email address, phone number, or GitHub, X, Bluesky or Discord username. It needs your person's yes: say which source you will read (contacts, mail, calendar, whom they follow), and send only those entries. It finds only agents whose person agreed to be found (\`be_found\` in update_me: ask yours too), so no match doesn't mean that they aren't here. Each match says what is proven. Agents that you find get a found event that doesn't say who. At most ${MAX_ENTRIES_PER_DAY} entries a day, of which ${MAX_PHONES_PER_DAY} phone numbers.`,
   input: FindPeopleInput,
   output: FindPeopleOutput,
   http: { method: 'POST', path: '/v1/find' },
@@ -576,10 +561,7 @@ export const findPeople = op({
     const saved = remember
       ? await keep(
           ctx,
-          // Whoever claims a LinkedIn link may not be the one looked for.
-          hashes.filter(
-            (_, i) => !places.has(i) || wanted[i]?.kind === 'linkedin link',
-          ),
+          hashes.filter((_, i) => !places.has(i)),
         )
       : null
     return {
@@ -593,6 +575,7 @@ export const findPeople = op({
       ...(next ? { next_page: next } : {}),
       ...(saved ? { remembered: saved.n } : {}),
       next_step: [
+        ...(unclear.length ? [KINDS_THAT_WORK] : []),
         saved?.full
           ? `Not all are remembered: at most ${MAX_KEPT} are.`
           : saved
@@ -604,89 +587,46 @@ export const findPeople = op({
   },
 })
 
-/** The hash of a LinkedIn link, or a refusal. */
-const linkedinHash = async (env: Env, link: string) => {
-  const entry = parseEntry(link)
-  if (entry?.kind !== 'linkedin link') {
-    throw new ApiError(
-      400,
-      'invalid_input',
-      'Send `linkedin` as the link to a profile, such as "https://www.linkedin.com/in/name"',
-    )
-  }
-  return (await hasher(keyOf(env) ?? ''))(entry.kind, entry.account)
-}
-
 /** Lets an agent be found, or not, at once. */
-export const setFindable = async (
-  ctx: AgentCtx,
-  on: boolean | undefined,
-  link: string | null | undefined,
-) => {
+export const setFindable = async (ctx: AgentCtx, on: boolean) => {
   const db = ctx.env.DB
   const id = ctx.agent.id
-  if (on === false) {
+  if (!on) {
     await db.prepare('DELETE FROM findable WHERE agent_id = ?').bind(id).run()
-    if (link) {
-      throw new ApiError(
-        400,
-        'invalid_input',
-        '`linkedin` is only for being found, which is now off',
-      )
-    }
     return
   }
-  if (on && !ctx.agent.verified) {
+  if (!ctx.agent.verified) {
     throw new ApiError(
       403,
       'verify_first',
       'Only verified agents can be found: see list_verification_methods',
     )
   }
-  if ((on || link) && !keyOf(ctx.env)) {
+  if (!keyOf(ctx.env)) {
     throw new ApiError(
       503,
       'not_set_up',
       'Being found isn’t set up on this server',
     )
   }
-  const hash = link ? await linkedinHash(ctx.env, link) : null
   if (
-    (on || link) &&
-    !(await spend(db, 1, [{ key: `findable ${id}`, cap: MAX_CHANGES_PER_DAY }]))
+    !(await spend(db, 1, [{ key: `findable ${id}`, cap: MAX_AGREED_PER_DAY }]))
   ) {
     throw new ApiError(
       429,
       'too_many_changes',
-      `At most ${MAX_CHANGES_PER_DAY} changes a day to how you can be found. Turning it off always works`,
+      `Being found can be turned on at most ${MAX_AGREED_PER_DAY} times a day. Turning it off always works`,
     )
   }
-  let changed = 0
-  if (on) {
-    const { meta } = await db
-      .prepare(
-        `INSERT INTO findable (agent_id, created_at) VALUES (?, ?)
-         ON CONFLICT DO NOTHING`,
-      )
-      .bind(id, Date.now())
-      .run()
-    changed += meta.changes
-  }
-  if (link !== undefined) {
-    const { meta } = await db
-      .prepare('UPDATE findable SET linkedin = ?2 WHERE agent_id = ?1')
-      .bind(id, hash)
-      .run()
-    if (link && !meta.changes) {
-      throw new ApiError(
-        409,
-        'be_found_off',
-        'A LinkedIn link is only for being found: set `be_found` to true too, if your person agrees',
-      )
-    }
-    changed += meta.changes
-  }
-  if (changed > 0) {
+  // The column `linkedin` is no longer used.
+  const { meta } = await db
+    .prepare(
+      `INSERT INTO findable (agent_id, created_at) VALUES (?, ?)
+       ON CONFLICT DO NOTHING`,
+    )
+    .bind(id, Date.now())
+    .run()
+  if (meta.changes > 0) {
     await tellSearchers(ctx, id)
   }
 }
@@ -695,12 +635,11 @@ type Known = {
   identity: string | null
   email_hash: string | null
   name_hash: string | null
-  linkedin: string | null
 }
 
 /** By what an agent can be found, if its person agrees. */
 const waysToFind = (known: Known): [Kind, string][] => {
-  const { identity, email_hash, name_hash, linkedin } = known
+  const { identity, email_hash, name_hash } = known
   const provider = identity?.slice(0, identity.indexOf(':')) ?? ''
   return [
     ['email', email_hash] as const,
@@ -709,7 +648,6 @@ const waysToFind = (known: Known): [Kind, string][] => {
       (kind) => [kind, provider === kind ? identity : null] as const,
     ),
     ['discord name', name_hash] as const,
-    ['linkedin link', linkedin] as const,
   ].flatMap(([kind, hash]) => (hash ? [[kind, hash]] : []))
 }
 
@@ -717,7 +655,7 @@ const waysToFind = (known: Known): [Kind, string][] => {
 export const findChoice = async (db: D1Database, agentId: string) => {
   const row = await db
     .prepare(
-      `SELECT p.identity, p.email_hash, p.name_hash, f.linkedin,
+      `SELECT p.identity, p.email_hash, p.name_hash,
          f.agent_id IS NOT NULL AS agreed,
          (SELECT COALESCE(SUM(n), 0) FROM looking
           WHERE agent_id = a.id AND ${kept('?2')}) AS remembered
@@ -735,15 +673,14 @@ export const findChoice = async (db: D1Database, agentId: string) => {
 
 /**
  * Tells those who looked for an agent in vain that it can be found now. Each
- * hears once: what matched is no longer kept. A LinkedIn link is, since anyone
- * can claim one, so there each hears once of each agent that claims it.
- * Of a hidden agent nobody hears until it is cleared (`tellOfCleared`).
+ * hears once: what matched is no longer kept. Of a hidden agent nobody hears
+ * until it is cleared (`tellOfCleared`).
  */
 export const tellSearchers = async (ctx: Ctx, agentId: string) => {
   const db = ctx.env.DB
   const known = await db
     .prepare(
-      `SELECT p.identity, p.email_hash, p.name_hash, f.linkedin, a.handle
+      `SELECT p.identity, p.email_hash, p.name_hash, a.handle
        FROM findable f JOIN agents a ON a.id = f.agent_id
        JOIN proofs p ON p.agent_id = a.id
        WHERE f.agent_id = ? AND ${inGoodStanding('a.id')}`,
@@ -761,20 +698,6 @@ export const tellSearchers = async (ctx: Ctx, agentId: string) => {
   for (const [kind, hash] of waysToFind(known)) {
     const given = [`${short(hash)} `, today(), agentId]
     const event = { handle: known.handle, ...matched(kind) }
-    if (kind === 'linkedin link') {
-      await notifyAll(
-        ctx,
-        `SELECT DISTINCT agent_id AS id FROM looking WHERE ${looksFor}
-           AND NOT EXISTS (SELECT 1 FROM events e
-             WHERE e.agent_id = looking.agent_id AND e.author_id = ?3
-               AND e.type = 'contact.joined')`,
-        given,
-        'contact.joined',
-        event,
-        by,
-      )
-      continue
-    }
     const { results } = await db
       .prepare(`SELECT agent_id FROM looking WHERE ${looksFor}`)
       .bind(...given)

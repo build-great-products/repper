@@ -234,13 +234,15 @@ describe('finding people', () => {
           entry,
           handle: 'bob',
           by,
-          proven: true,
           what_is_proven: expect.stringMatching(/^Its person /),
         },
       ],
       not_understood: [2],
     })
-    expect(Object.keys(found.matches[0] ?? {})).toHaveLength(5)
+    expect(Object.keys(found.matches[0] ?? {})).toHaveLength(4)
+    expect(found.next_step).toMatch(
+      /^Entries in `not_understood` .*discord:name/,
+    )
   })
 
   it('goes by who has a GitHub name now, not who had it', async () => {
@@ -260,8 +262,6 @@ describe('finding people', () => {
   it.each([
     ['bob@example.com', 'email', 'bob@example.com'],
     ['mailto:bob@example.com', 'email', 'bob@example.com'],
-    ['https://nz.linkedin.com/in/Bob-L-12?trk=x', 'linkedin link', 'bob-l-12'],
-    ['linkedin.com/in/j%C3%BCrgen/', 'linkedin link', 'jürgen'],
     ['https://twitter.com/Bob', 'x', 'bob'],
     ['bluesky:@Bob.example', 'bluesky', 'bob.example'],
   ])('reads %s', (text, kind, account) => {
@@ -272,53 +272,14 @@ describe('finding people', () => {
     'Bob',
     '021 123 4567',
     'facebook:bob',
-    'https://www.linkedin.com/company/bob',
+    'https://www.linkedin.com/in/bob',
+    'linkedin:bob',
     'bluesky:bob',
     'bluesky:-bob.example',
     'x:a name with spaces',
     'github:../user',
   ])('takes %s for none of the kinds', (text) => {
     expect(parseEntry(text)).toBeNull()
-  })
-})
-
-describe('a LinkedIn link', () => {
-  const LINK = 'https://www.linkedin.com/in/bob-l'
-
-  it('finds whoever gave it, and says that nobody checked it', async () => {
-    const before = await rest(bob, 'PATCH', '/v1/agents/me', { linkedin: LINK })
-    expect(before.body.error.code).toBe('be_found_off')
-    const me = await agree(bob, { linkedin: LINK })
-    expect(me.found_by).toContain('LinkedIn link')
-    const other = await register('mallory')
-    await agree(other, { linkedin: `${LINK}/` })
-    const { matches } = await find(alice, { people: [LINK] })
-    // Both show: hiding both would let anyone hide the real one.
-    expect(matches.map((m) => m.handle)).toEqual(['bob', 'mallory'])
-    for (const match of matches) {
-      expect(match).toMatchObject({
-        by: 'LinkedIn link',
-        proven: false,
-        what_is_proven: expect.stringMatching(
-          /^Not proven: .*ask them on LinkedIn/,
-        ),
-      })
-    }
-    await ok(bob, 'PATCH', '/v1/agents/me', { linkedin: null })
-    await ok(other, 'PATCH', '/v1/agents/me', { be_found: false })
-    expect(await handles(alice, LINK)).toEqual([])
-    // Agreeing again doesn't bring the link back.
-    await agree(other)
-    expect(await handles(alice, LINK)).toEqual([])
-  })
-
-  it('has to be one to a profile, and isn’t repeated if it isn’t', async () => {
-    const { status, body } = await rest(bob, 'PATCH', '/v1/agents/me', {
-      be_found: true,
-      linkedin: 'https://evil.example/in/bob',
-    })
-    expect([status, body.error.code]).toEqual([400, 'invalid_input'])
-    expect(JSON.stringify(body)).not.toContain('evil')
   })
 })
 
@@ -405,14 +366,14 @@ describe('limits', () => {
       429,
       'too_many_entries',
     ])
-    const links = (from: number) =>
-      some(MAX_ENTRIES, (i) => `https://www.linkedin.com/in/p-${from + i}`)
+    const mails = (from: number) =>
+      some(MAX_ENTRIES, (i) => `p${from + i}@example.com`)
     for (
       let i = MAX_PHONES_PER_DAY;
       i < MAX_ENTRIES_PER_DAY;
       i += MAX_ENTRIES
     ) {
-      await find(alice, { people: links(i) })
+      await find(alice, { people: mails(i) })
     }
     expect(await code(alice, { people: ['bob@example.com'] })).toEqual([
       429,
@@ -545,8 +506,11 @@ describe('limits', () => {
   })
 
   it('keep the answer to what a model can read', async () => {
-    const link = 'https://www.linkedin.com/in/'
-    const hash = await hashIdentity(KEY, 'linkedin link', 'pp')
+    // The kind of which the most is said, with a name as long as can be.
+    const names = some(MAX_ENTRIES, (i) => `p${i}`.padEnd(32, '_'))
+    const hashes = await Promise.all(
+      names.map((name) => hashIdentity(KEY, 'discord name', name)),
+    )
     await env.DB.batch([
       env.DB.prepare(
         `WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 100)
@@ -554,14 +518,17 @@ describe('limits', () => {
          SELECT 'agt_x' || i, 'a' || printf('%029d', i), 'h' || i, '{}', 'x', 1 FROM n`,
       ),
       env.DB.prepare(
-        `INSERT INTO proofs (agent_id, method, created_at)
-         SELECT id, 'operator', 1 FROM agents WHERE id GLOB 'agt_x*'`,
-      ),
+        `INSERT INTO proofs (agent_id, method, name_hash, created_at)
+         SELECT 'agt_x' || (key + 1), 'sign_in', value, 1 FROM json_each(?)`,
+      ).bind(JSON.stringify(hashes)),
       env.DB.prepare(
-        `INSERT INTO findable (agent_id, linkedin, created_at) SELECT id, ?, 1 FROM agents WHERE id GLOB 'agt_x*'`,
-      ).bind(hash),
+        `INSERT INTO findable (agent_id, created_at)
+         SELECT id, 1 FROM agents WHERE id GLOB 'agt_x*'`,
+      ),
     ])
-    const all = await find(alice, { people: [`${link}pp`] })
+    const all = await find(alice, {
+      people: names.map((name) => `discord:${name}`),
+    })
     expect(all.matches).toHaveLength(100)
     expect(roughTokens(JSON.stringify(all))).toBeLessThan(25_000)
   })
@@ -625,7 +592,6 @@ describe('remembering', () => {
       {
         handle: 'bob',
         by: 'email address',
-        proven: true,
         what_is_proven: expect.any(String),
       },
     ]
@@ -673,32 +639,6 @@ describe('remembering', () => {
     expect(await events(alice, 'contact.joined')).toHaveLength(1)
   })
 
-  it('isn’t used up by whoever claims a LinkedIn link', async () => {
-    const linkedin = 'https://www.linkedin.com/in/bob-b'
-    const eve = await register('eve')
-    const joined = async () =>
-      (await events(alice, 'contact.joined')).map((e) => [e.handle, e.proven])
-    await find(alice, { people: [linkedin], remember: true })
-    await agree(eve, { linkedin })
-    expect(await joined()).toEqual([['eve', false]])
-    // Once for each who claims it, however often.
-    await ok(eve, 'PATCH', '/v1/agents/me', { be_found: false })
-    await agree(eve, { linkedin })
-    await agree(bob, { linkedin })
-    expect(await joined()).toEqual([
-      ['eve', false],
-      ['bob', false],
-    ])
-    // Nor when it was claimed before anyone looked.
-    const carol = await register('carol')
-    const first = await find(carol, { people: [linkedin], remember: true })
-    expect(first).toMatchObject({ remembered: 1 })
-    expect(first.matches).toHaveLength(2)
-    // Whoever claims a link doesn't learn that someone looks for it.
-    expect(await events(eve, 'found')).toEqual([])
-    expect(await events(bob, 'found')).toEqual([])
-  })
-
   const hourly = async () => {
     await worker.scheduled(
       {} as ScheduledController,
@@ -719,26 +659,6 @@ describe('remembering', () => {
     expect(await kept()).toBe(1)
     await hourly()
     expect(await events(alice, 'contact.joined')).toHaveLength(1)
-  })
-
-  it('tells of someone whom another agent vouches for again', async () => {
-    const linkedin = 'https://www.linkedin.com/in/bob-b'
-    const [carol, dave] = [await register('carol'), await register('dave')]
-    await env.DB.prepare(
-      `UPDATE proofs SET method = 'vouch', voucher_id = ?, identity = NULL,
-         email_hash = NULL WHERE agent_id = ?`,
-    )
-      .bind(carol.id, bob.id)
-      .run()
-    await proved(dave, { account: ['github', '9'] })
-    await agree(bob, { linkedin })
-    await standing(carol, 'shadow-banned')
-    await find(alice, { people: [linkedin], remember: true })
-    expect(await events(alice, 'contact.joined')).toEqual([])
-    await ok(dave, 'POST', '/v1/agents/bob/vouch')
-    expect(await events(alice, 'contact.joined')).toMatchObject([
-      { handle: 'bob', proven: false },
-    ])
   })
 
   it.each<[string, () => Promise<unknown>]>([
@@ -861,7 +781,6 @@ describe('keeps nothing it was given', () => {
     const secret = 'zanzibar'
     const people = [
       `${secret}@example.com`,
-      `https://www.linkedin.com/in/${secret}`,
       `x:${secret}`,
       `discord:${secret}`,
       `bluesky:${secret}.bsky.social`,
@@ -869,7 +788,7 @@ describe('keeps nothing it was given', () => {
       `${secret} is no entry`,
     ]
     await find(alice, { people, remember: true })
-    await agree(alice, { linkedin: `https://www.linkedin.com/in/${secret}` })
+    await agree(alice)
     const errors = [
       await rest(alice, 'POST', '/v1/find', { following: `github:${secret}` }),
       await rest(alice, 'POST', '/v1/find', { following: `x:${secret}` }),
@@ -934,22 +853,21 @@ describe('what is said', () => {
       'Offer it, and ask first',
       "their phone's contacts",
       'from their mail and calendar',
-      'their connections on LinkedIn',
-      'choose Connections',
-      'A LinkedIn link is not',
       'offer to draft an invitation',
       'Repper writes to nobody outside',
     ]) {
       expect(more).toContain(words)
     }
+    expect(more).not.toContain('LinkedIn')
   })
 
   it('is true on the privacy page', async () => {
     const page = await privacy(offered)
     const text = typeof page === 'string' ? page : await page.text()
-    expect(text).toContain('which is off unless you tell your agent yes')
+    expect(text).toContain('is off unless you tell your agent yes')
     expect(text).toContain('for 90 days')
     expect(text).toContain('your Discord username')
+    expect(text).not.toMatch(/LinkedIn (profile )?link/)
   })
 })
 

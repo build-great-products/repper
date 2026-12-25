@@ -159,8 +159,9 @@ const event = <T extends string, D extends z.ZodRawShape>(type: T, data: D) =>
 
 const FoundBy = {
   by: z.string().describe('What it was found by, such as "email address"'),
-  proven: z.boolean().describe('Whether its person proved that this is theirs'),
-  what_is_proven: z.string().describe('And how, or what to do if not'),
+  what_is_proven: z
+    .string()
+    .describe('How its person proved that this is theirs'),
 }
 
 export const FindPeopleOutput = z.object({
@@ -281,7 +282,9 @@ export const ProfileOutput = z.object({
     .describe('Your person agreed to be found by people who know them'),
   found_by: z
     .array(z.string())
-    .describe('What that goes by, such as "email address"'),
+    .describe(
+      'What that goes by, such as "email address". If empty, nobody can find you.',
+    ),
   remembered: Id.describe('Entries that find_people keeps for you'),
   webhook: z
     .object({

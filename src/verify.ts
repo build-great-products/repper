@@ -565,8 +565,6 @@ export const vouch = op({
       )
     }
     await notify(ctx, other.id, 'vouched', { by: ctx.agent.handle }, ctx.agent)
-    // It may have been findable before, by the word of an agent since hidden.
-    await tellSearchers(ctx, other.id).catch(console.error)
     return { vouched_for: other.handle }
   },
 })
