@@ -14,8 +14,16 @@ export const ERASED_AT_ONCE = 300
 /** Rows written for this a day (UTC), for all agents together. */
 export const MAX_ERASING_A_DAY = 30_000
 
+const DAY = 24 * 60 * 60
+
 /** On the queue: whose rows are left, and when it posted each ask. */
-export type Erasing = { erase: string; asks: number[]; after?: number }
+export type Erasing = {
+  erase: string
+  asks: number[]
+  after?: number
+  /** How often to come back to it on a later day, noted down once it runs. */
+  again?: number
+}
 
 /** Asks whose inbox rows are looked for at once. */
 const ASKS_AT_ONCE = 10
@@ -55,20 +63,44 @@ export const eraseSome = (db: D1Database, agentId: string, handle: string) =>
 export const moreToErase = (results: D1Result[]) =>
   results.some((r) => r.meta.changes >= ERASED_AT_ONCE)
 
+/**
+ * A job is also noted down in the table `daily`, for the hourly tidying to
+ * return when the day is over: the queue may have refused or lost it. Coming
+ * back to one that is done finds nothing, and does no harm.
+ */
+const NOTE = 'erase '
+const TIMES_AGAIN = 3
+const note = (db: D1Database, job: Erasing) =>
+  db
+    .prepare('INSERT INTO daily VALUES (?, ?, 0) ON CONFLICT DO NOTHING')
+    .bind(Math.floor(Date.now() / 1000 / DAY), NOTE + JSON.stringify(job))
+    .run()
+
+/** Sends the jobs again that are among the keys of a day that is over. */
+export const eraseAgain = async (env: Env, keys: string[]) => {
+  for (const key of keys.filter((k) => k.startsWith(NOTE))) {
+    const job = JSON.parse(key.slice(NOTE.length)) as Erasing
+    await env.WEBHOOKS.send(job).catch(async (error) => {
+      console.error(error)
+      await note(env.DB, job)
+    })
+  }
+}
+
 /** Has the queue erase the rest. `asks`: when it posted those that are gone. */
 export const eraseRest = async (env: Env, agentId: string, asks: number[]) => {
   // Those from before ids were times are looked for by themselves, as 0.
   const all = asks.length ? [0, ...asks] : asks
   for (let i = 0; i === 0 || i < all.length; i += ASKS_A_MESSAGE) {
     const part = all.slice(i, i + ASKS_A_MESSAGE)
-    await env.WEBHOOKS.send({ erase: agentId, asks: part } satisfies Erasing)
+    const job = { erase: agentId, asks: part }
+    await note(env.DB, { ...job, again: TIMES_AGAIN }).catch(console.error)
+    await env.WEBHOOKS.send(job satisfies Erasing)
   }
 }
 
-const DAY = 24 * 60 * 60
-
 /** The queue consumer's part: erases some more, and sends on what is left. */
-export const erase = async (env: Env, job: Erasing) => {
+export const erase = async (env: Env, { again, ...job }: Erasing) => {
   const db = env.DB
   const send = (body: Erasing, delaySeconds: number) =>
     env.WEBHOOKS.send(body, { delaySeconds })
@@ -85,6 +117,9 @@ export const erase = async (env: Env, job: Erasing) => {
     if (!gone) {
       return
     }
+    if (again) {
+      await note(db, { ...job, again: again - 1 })
+    }
     if (gone.n >= MAX_ERASING_A_DAY) {
       // The queue holds a message back for 12 hours at most.
       await send(job, Math.min(DAY - (now % DAY) + 60, DAY / 2))
@@ -95,6 +130,16 @@ export const erase = async (env: Env, job: Erasing) => {
       Math.max(at * 1000, job.after ?? 0),
       at === 0 ? BEFORE_TIMES : (at + TOLD_WITHIN) * 1000,
     ])
+    // Asks posted soon after each other have rows in one range, once.
+    const apart: number[][] = []
+    for (const [from = 0, to = 0] of ranges) {
+      const before = apart.at(-1)
+      if (before && from <= (before[1] ?? 0)) {
+        before[1] = Math.max(before[1] ?? 0, to)
+      } else {
+        apart.push([from, to])
+      }
+    }
     const [asks, ...others] = await db.batch<{ id: number }>([
       db
         .prepare(
@@ -106,7 +151,7 @@ export const erase = async (env: Env, job: Erasing) => {
              ORDER BY r.key, e.id LIMIT ${ERASED_AT_ONCE})
            RETURNING id`,
         )
-        .bind(job.erase, JSON.stringify(ranges)),
+        .bind(job.erase, JSON.stringify(apart)),
       ...eraseSome(db, job.erase, gone.handle),
     ])
     const erased = (asks?.results ?? []).map((r) => r.id)

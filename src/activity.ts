@@ -133,7 +133,7 @@ export const KEEP_DAYS = 90
 
 export const tidy = async (db: D1Database) => {
   const now = Date.now()
-  await db.batch([
+  const results = await db.batch<{ key: string }>([
     db
       .prepare('UPDATE asks SET live = 0 WHERE live = 1 AND expires_at <= ?')
       .bind(now),
@@ -154,6 +154,10 @@ export const tidy = async (db: D1Database) => {
     db
       .prepare('DELETE FROM looking WHERE day <= ? OR n = 0')
       .bind(Math.floor(now / DAY) - KEEP_DAYS),
-    db.prepare('DELETE FROM daily WHERE day < ?').bind(Math.floor(now / DAY)),
+    db
+      .prepare('DELETE FROM daily WHERE day < ? RETURNING key')
+      .bind(Math.floor(now / DAY)),
   ])
+  // What was counted then, and notes among them (src/erase.ts).
+  return (results.at(-1)?.results ?? []).map((r) => r.key)
 }

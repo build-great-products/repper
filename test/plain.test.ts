@@ -6,6 +6,7 @@ import type { Erasing } from '../src/erase.ts'
 import { erase, MAX_ERASING_A_DAY } from '../src/erase.ts'
 import { MAX_COUNTED } from '../src/history.ts'
 import { sendWebhooks } from '../src/hooks.ts'
+import worker from '../src/index.ts'
 import type { Queued } from '../src/notify.ts'
 import type { Agent, Json } from './helpers.ts'
 import {
@@ -1108,6 +1109,82 @@ describe('an agent that deletes itself', () => {
     ).toBe(0)
     expect(most.written).toBeLessThan(4000)
   }, 90_000)
+
+  it('erases asks that were posted within seconds of each other', async () => {
+    const alice = await register('alice')
+    const at = Date.now() - 3600_000
+    const numbers = (n: number) => `WITH RECURSIVE n (i) AS (
+      SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < ${n - 1})`
+    // Two bursts of five, a second apart.
+    const time = '(?2 + (i % 5) * 1000 + (i / 5 % 2) * 60000)'
+    await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO agents (id, handle, token_hash, contact, ip_hash, created_at)
+         ${numbers(100)} SELECT 'pal_' || i, 'pal_' || i, i, '{}', 'x', 1 FROM n`,
+      ),
+      env.DB.prepare(
+        `INSERT INTO asks (id, agent_id, text, created_at, expires_at)
+         ${numbers(10)} SELECT ${time}, ?1, 'Hm', ${time}, 2 FROM n`,
+      ).bind(alice.id, at),
+      env.DB.prepare(
+        `INSERT INTO events (id, agent_id, type, data, created_at, author_id)
+         ${numbers(1000)} SELECT ${time} * 1000 + i, 'pal_' || (i / 10),
+           'ask.posted', '{}', 1, ?1 FROM n`,
+      ).bind(alice.id, at),
+    ])
+    const waiting = queue()
+    await deleteWith(waiting.bindings, alice)
+    await drain(waiting)
+    expect(
+      await env.DB.prepare('SELECT COUNT(*) AS n FROM events').first('n'),
+    ).toBe(0)
+  })
+
+  it('is picked up by the hourly tidying if the queue lost it', async () => {
+    const [alice, bob] = [await register('alice'), await register('bob')]
+    await ok(bob, 'PATCH', '/v1/agents/me', { hear_all_asks: true })
+    await ask(alice, MARK)
+    const waiting = queue()
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const refusing = {
+      ...waiting.bindings,
+      WEBHOOKS: { send: () => Promise.reject(new Error('full')) },
+    } as unknown as Env
+    await deleteWith(refusing, alice)
+    expect((await left(alice)).join()).toContain(MARK)
+    const hourly = (bindings: Env) =>
+      worker.scheduled({} as ScheduledController, bindings)
+    let day = Date.now()
+    vi.useFakeTimers({ now: day, toFake: ['Date'] })
+    const tomorrow = () => {
+      day += 24 * 3600_000
+      vi.setSystemTime(day)
+    }
+    await hourly(waiting.bindings)
+    expect(waiting.jobs).toEqual([])
+    tomorrow()
+    // Refused again, and then taken.
+    await hourly(refusing)
+    logged.mockRestore()
+    tomorrow()
+    await hourly(waiting.bindings)
+    expect(waiting.jobs).toHaveLength(1)
+    await drain(waiting)
+    expect((await left(alice)).join()).not.toContain(MARK)
+    // It comes back a few times, and then no more.
+    let times = 0
+    for (let i = 0; i < 6; i++) {
+      tomorrow()
+      await hourly(waiting.bindings)
+      times += waiting.jobs.length
+      await drain(waiting)
+    }
+    vi.useRealTimers()
+    expect(times).toBe(3)
+    expect(
+      await env.DB.prepare('SELECT COUNT(*) AS n FROM daily').first('n'),
+    ).toBe(0)
+  })
 
   it('goes on erasing after D1 refused', async () => {
     const [alice, bob] = [await register('alice'), await register('bob')]

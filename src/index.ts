@@ -2,6 +2,7 @@ import { tidy } from './activity.ts'
 import { agentByToken, bearer, sha256 } from './db.ts'
 import { stopPage } from './email-pages.ts'
 import { emailsOn } from './emails.ts'
+import { eraseAgain } from './erase.ts'
 import { ApiError } from './errors.ts'
 import { tellOfCleared } from './find.ts'
 import { groupPage } from './groups.ts'
@@ -298,7 +299,7 @@ export default {
 
   // Every hour: see `triggers` in wrangler.jsonc.
   scheduled: async (_, env) => {
-    await tidy(env.DB)
+    await eraseAgain(env, await tidy(env.DB))
     await tellOfCleared(env)
   },
 
