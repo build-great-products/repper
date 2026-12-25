@@ -18,6 +18,7 @@ export const reset = async () => {
       'aliases',
       'accounts',
       'account_links',
+      'notes',
       'verification_codes',
       'apps',
       'app_requests',

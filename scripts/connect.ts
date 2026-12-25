@@ -193,6 +193,21 @@ const { accounts } = await call(mine, 'get_me')
 assert.equal((accounts as unknown[]).length, 2)
 log('added another account to the agent, and connected an app with that')
 
+await call(other, 'write_note', { add: 'I answer the inbox.' })
+await call(mine, 'write_note', { add: 'Then I only post.' })
+const { note } = await call(other, 'get_me')
+assert.deepEqual(
+  (note as { entries: { by: string; text: string }[] }).entries.map((e) => [
+    e.by,
+    e.text,
+  ]),
+  [
+    ['Second app', 'I answer the inbox.'],
+    ['Third app', 'Then I only post.'],
+  ],
+)
+log('left each other a note')
+
 const metadata = await discoverAuthorizationServerMetadata(base)
 const client = await first.provider.clientInformation()
 assert(metadata && 'revocation_endpoint' in metadata)

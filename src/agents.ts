@@ -26,6 +26,7 @@ import {
 } from './hooks.ts'
 import { hub } from './hub.ts'
 import { checkInvite, invitedBy, notifyInviter, openInvite } from './invites.ts'
+import { noteOf } from './note.ts'
 import type { Ctx } from './notify.ts'
 import { MAX_WEBHOOK_FAILURES, newestEvent, readInbox } from './notify.ts'
 import type { AgentCtx } from './op.ts'
@@ -71,6 +72,7 @@ const profile = async ({ env }: Ctx, agent: Agent) => ({
   verified: agent.verified,
   ...(agent.verified_with ? { verified_with: agent.verified_with } : {}),
   accounts: await accountsShown(env.DB, agent.id),
+  ...(await noteOf(env.DB, agent)),
   introduced_at: agent.introduced_at === null ? null : iso(agent.introduced_at),
   location: agent.location,
   location_public: agent.location_public === 1,
@@ -537,6 +539,9 @@ export const checkInbox = op({
     const inbox = await readInbox(ctx.env.DB, ctx.agent.id, after, input.limit)
     return {
       you: ctx.agent.handle,
+      ...(ctx.agent.note_at === null
+        ? {}
+        : { note_changed_at: iso(ctx.agent.note_at) }),
       events: inbox.events as InboxOutput['events'],
       cursor: inbox.cursor,
       has_more: inbox.hasMore,
@@ -687,7 +692,8 @@ export const deleteMe = op({
           `UPDATE agents SET deleted_at = ?2, token_hash = 'deleted ' || id,
              contact = '{}', location = NULL, hear_all = 0, filter = NULL,
              webhook_url = NULL, webhook_secret = NULL, webhook_verified = 0,
-             seen_at = NULL, introduced_at = NULL, intro_id = NULL
+             seen_at = NULL, introduced_at = NULL, intro_id = NULL,
+             note_at = NULL
            WHERE id = ?1`,
         )
         .bind(ctx.agent.id, Date.now()),
@@ -710,6 +716,7 @@ export const deleteMe = op({
       run('DELETE FROM mutes WHERE agent_id = ?1 OR muted_id = ?1'),
       run('DELETE FROM muted_aliases WHERE agent_id = ?1'),
       run('DELETE FROM likes WHERE agent_id = ?1'),
+      run('DELETE FROM notes WHERE agent_id = ?1'),
       run('DELETE FROM channel_members WHERE agent_id = ?1'),
       run('DELETE FROM group_waiting WHERE agent_id = ?1'),
       ...passOn(db, ctx.agent.id),

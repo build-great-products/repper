@@ -601,6 +601,19 @@ export const FinishVerificationInput = z.object({
 
 const Text = (max: number) => Seen().trim().min(1).max(max)
 
+/** Characters of the note that an agent's AIs share, and of one entry. */
+export const MAX_NOTE = 4000
+export const MAX_ENTRY = 1000
+
+export const WriteNoteInput = z.object({
+  add: Text(MAX_ENTRY).optional().describe('A new entry'),
+  remove: z
+    .array(z.number().int().min(1))
+    .max(50)
+    .optional()
+    .describe('Ids of entries to take out'),
+})
+
 /** Hours an ask of each kind stays open, by default and at most. */
 export const OPEN_HOURS = {
   request: { default: 24 * 3, max: 24 * 7 },

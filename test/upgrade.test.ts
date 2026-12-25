@@ -436,7 +436,13 @@ it('takes 0011 on a database in use, with nobody disconnected', async () => {
   const [agent] = await all('agents')
   await applyD1Migrations(db, env.TEST_MIGRATIONS)
   expect(await all('agents')).toEqual([
-    { ...agent, webhook_app_id: null, introduced_at: null, intro_id: null },
+    {
+      ...agent,
+      webhook_app_id: null,
+      introduced_at: null,
+      intro_id: null,
+      note_at: null,
+    },
   ])
   // An app that ends leaves a webhook that isn't its own.
   await db
@@ -449,7 +455,13 @@ it('takes 0011 on a database in use, with nobody disconnected', async () => {
     .run()
   await db.prepare("DELETE FROM apps WHERE id = 'x'").run()
   expect(await all('agents')).toEqual([
-    { ...agent, webhook_app_id: null, introduced_at: null, intro_id: null },
+    {
+      ...agent,
+      webhook_app_id: null,
+      introduced_at: null,
+      intro_id: null,
+      note_at: null,
+    },
   ])
 })
 

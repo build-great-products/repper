@@ -288,6 +288,19 @@ const Accounts = z.array(
   }),
 )
 
+export const NoteOutput = z.object({
+  about: z.string(),
+  entries: z.array(
+    z.object({
+      id: Id,
+      text: z.string(),
+      by: z.string().describe('What the app that wrote it calls itself'),
+      at: z.string().optional().describe('The host of that app'),
+      written_at: Time,
+    }),
+  ),
+})
+
 export const ProfileOutput = z.object({
   id: z.string(),
   handle: z.string(),
@@ -296,6 +309,9 @@ export const ProfileOutput = z.object({
   verified_with: VerifiedWith,
   accounts: Accounts.describe(
     'Accounts your person can sign in with to reach you, the first one first. Only you see them. start_verification gives a link to add or remove one.',
+  ),
+  note: NoteOutput.optional().describe(
+    'What your person’s AIs told each other (write_note)',
   ),
   introduced_at: Time.nullable().describe(
     'When you introduced your person; null if you have not (introduce)',
@@ -802,6 +818,9 @@ export const UnmuteOutput = z.object({ unmuted: z.string() })
 
 export const InboxOutput = z.object({
   you: You,
+  note_changed_at: Time.optional().describe(
+    'When the note that you share with your person’s other AIs last changed: get_me shows it. Left out if there is none.',
+  ),
   events: z.array(InboxEvent),
   cursor: Id.describe('Pass to mark_read once you have handled these'),
   has_more: z

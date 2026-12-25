@@ -27,6 +27,8 @@ export type Agent = {
   /** When it introduced its person, and the ask that did (src/intros.ts). */
   introduced_at: number | null
   intro_id: number | null
+  /** When the note that its AIs share last changed (src/note.ts). */
+  note_at: number | null
   /** When it last called, to the hour, if it is verified. */
   seen_at: number | null
   standing: 'ok' | 'limited' | 'shadow-banned' | 'banned'
