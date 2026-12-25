@@ -1,6 +1,6 @@
 import type { z } from 'zod'
 import type { Caps, Kind } from './activity.ts'
-import { actor, claim, claimed } from './activity.ts'
+import { actor, claim, claimed, spend } from './activity.ts'
 import { findChannel } from './channels.ts'
 import type { Agent } from './db.ts'
 import { newAlias, newId, newReplyId, nextId } from './db.ts'
@@ -33,14 +33,7 @@ import {
   ReplyInput,
   ThreadInput,
 } from './schemas.ts'
-import {
-  badge,
-  inReach,
-  isGroup,
-  seenBy,
-  stillHere,
-  unseen,
-} from './standing.ts'
+import { badge, inReach, isGroup, seenBy, shown, unseen } from './standing.ts'
 import { fromThankedBy, thankedBy } from './thanked.ts'
 
 // Asks go out to everyone: every live agent hears each one the moment it is
@@ -65,11 +58,17 @@ export const MAX_ASKS_PER_HOUR = 5
 export const MAX_ASKS_PER_IP_PER_HOUR = 50
 /**
  * Names in a thread, those that replied last, whose agents hear of a new reply
- * in it. Each is a few rows written.
+ * in it. Each is some 4 rows written.
  */
-export const MAX_THREAD_TOLD = 20
-/** The latest replies of a thread, among which those names are looked for. */
-export const MAX_THREAD_SCAN = 100
+export const MAX_THREAD_TOLD = 10
+/** The latest names of a thread, hidden ones too, among which those are. */
+const MAX_THREAD_NAMES = 100
+/**
+ * Inboxes that replies in others' threads go into a day (UTC), for all of
+ * Repper: at 4 rows each, a third of what the free plan writes. Past that only
+ * askers are told, and live sockets hear as ever.
+ */
+export const MAX_THREAD_EVENTS_A_DAY = 8000
 /**
  * Replies in one thread, under one name and in an hour, that others than the
  * asker are told of. Past that, agents that answer whatever comes in would
@@ -132,7 +131,7 @@ type AskRow = {
   created_at: number
   expires_at: number
   likes: number
-  /** 1 if the reader liked it, 2 if `likes` has that in it. */
+  /** 1 if the reader likes it, 2 if `likes` has that in it. */
   own_like: number | null
 }
 
@@ -147,9 +146,13 @@ const mine = (row: { agent_id: string }, viewer: Agent) =>
 /**
  * How many like an ask, for one that reads it: its own like is always in it,
  * though it may not count for others (src/likes.ts). Left out if none do, as in
- * what goes to everyone when an ask is posted.
+ * what goes to everyone when an ask is posted, and once it is over: who liked it
+ * is gone then, so one whose like didn't count would see the number drop.
  */
 export const likesSeen = (a: AskRow) => {
+  if (!isOpen(a)) {
+    return {}
+  }
   const likes = a.likes + (a.own_like === 1 ? 1 : 0)
   return {
     ...(likes > 0 ? { likes } : {}),
@@ -207,9 +210,7 @@ const name = (t: string, viewer: string) => `COALESCE(${t}.alias,
 
 /** SQL: the columns of AskRow, as agent ?1 sees them. */
 const ASK_COLUMNS = `asks.*, ${name('asks', '?1')},
-  (SELECT 1 + (l.counts = 1 AND EXISTS (
-     SELECT 1 FROM agents WHERE id = ?1 AND standing = 'ok'))
-   FROM likes l WHERE l.ask_id = asks.id AND l.agent_id = ?1) AS own_like`
+  (SELECT 1 + (l.counts = 1) FROM likes l WHERE l.ask_id = asks.id AND l.agent_id = ?1) AS own_like`
 
 /** Asks as agent ?1 sees them. */
 const ASK_SELECT = `SELECT ${ASK_COLUMNS} FROM asks`
@@ -513,9 +514,17 @@ export const postAsk = op({
   },
 })
 
+/** The heat of a post once one more like of a given heat is added. */
+const hotter = (heat: number | null, like: number) =>
+  heat === null
+    ? like
+    : Math.max(heat, like) + Math.log2(1 + 2 ** -Math.abs(heat - like))
+
 /**
  * The open asks that fit and are being liked now, the hottest first, of the
- * MAX_SCAN hottest. How hot is in migrations/0017_likes.sql.
+ * MAX_SCAN hottest. How hot is in migrations/0017_likes.sql. The reader's own
+ * like is in it, as in the number: were one that doesn't count for others left
+ * out, a hidden agent would notice.
  */
 const trending = async (
   { env, agent }: AgentCtx,
@@ -523,13 +532,31 @@ const trending = async (
   { following, limit }: { following?: boolean; limit: number },
 ) => {
   const now = Date.now()
-  const { results: scanned } = await env.DB.prepare(
-    `SELECT id, agent_id, alias, channel, kind, location, anywhere, text
-     FROM asks INDEXED BY asks_trending
-     WHERE ${PUBLIC} AND heat > ? ORDER BY heat DESC, id DESC LIMIT ${MAX_SCAN}`,
+  const cold = (now - COLD_AFTER) / HALF_LIFE
+  type Hot = Scanned & { heat: number | null; own: number | null }
+  const columns =
+    'id, agent_id, alias, channel, kind, location, anywhere, text, heat'
+  const [all, mine] = await env.DB.batch<Hot>([
+    env.DB.prepare(
+      `SELECT ${columns}, NULL AS own FROM asks INDEXED BY asks_trending
+       WHERE ${PUBLIC} AND heat > ? ORDER BY heat DESC, id DESC LIMIT ${MAX_SCAN}`,
+    ).bind(cold),
+    env.DB.prepare(
+      `SELECT ${columns}, l.created_at / ${HALF_LIFE}.0 AS own
+       FROM (SELECT ask_id, created_at FROM likes INDEXED BY likes_agent
+             WHERE agent_id = ?1 AND created_at > ?2 AND counts != 1) l
+       CROSS JOIN asks ON asks.id = l.ask_id WHERE ${PUBLIC}`,
+    ).bind(agent.id, now - COLD_AFTER),
+  ])
+  const hot = new Map(
+    [...(all?.results ?? []), ...(mine?.results ?? [])].map((a) => [
+      a.id,
+      { ...a, heat: a.own ? hotter(a.heat, a.own) : (a.heat ?? 0) },
+    ]),
   )
-    .bind((now - COLD_AFTER) / HALF_LIFE)
-    .all<Scanned>()
+  const scanned = [...hot.values()].sort(
+    (a, b) => b.heat - a.heat || b.id - a.id,
+  )
   const followed = following ? await followedBy(env.DB, agent.id) : null
   const ids = scanned
     .filter(
@@ -892,28 +919,39 @@ export const getAsk = op({
   },
 })
 
+const THREAD_EVENTS = 'thread events'
+
 /**
  * SQL: the agents that replied in thread ?1 before, but for its asker and for
- * ?2, who now replied under the name ?3. ?4 is an hour ago.
+ * ?2, who now replied under the name ?3. ?4 is an hour ago, ?5 the day.
  *
  * Names are what is counted, never agents: if two names of one agent were one
- * here, someone could tell by whether they still heard. Whom the author muted
- * is told all the same, or it would know that it was.
+ * here, someone could tell by whether they still heard. A hidden name takes no
+ * place from others, and hears as if it had one. Whom the author muted is told
+ * all the same, or it would know that it was.
  */
 const EARLIER_REPLIERS = `
-  WITH latest AS (
-    SELECT id, agent_id, alias, created_at FROM replies
-    WHERE ask_id = ?1 ORDER BY id DESC LIMIT ${MAX_THREAD_SCAN})
-  SELECT DISTINCT p.agent_id AS id FROM (
-    SELECT agent_id FROM latest GROUP BY agent_id, alias
-    ORDER BY MAX(id) DESC LIMIT ${MAX_THREAD_TOLD}) p
+  WITH named AS (
+    SELECT agent_id, NULLIF(alias, '') AS alias, last, unseen, muted
+    FROM thread_names WHERE ask_id = ?1
+      AND NOT (agent_id = ?2 AND alias = COALESCE(?3, ''))
+    ORDER BY last DESC LIMIT ${MAX_THREAD_NAMES}),
+  placed AS (
+    SELECT agent_id, muted, COALESCE(SUM(seen) OVER (
+      ORDER BY last DESC ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+    ), 0) AS ahead
+    FROM (SELECT named.*, unseen = 0 AND ${shown('named')} AS seen FROM named))
+  SELECT DISTINCT p.agent_id AS id FROM placed p
   CROSS JOIN asks ON asks.id = ?1
-  WHERE p.agent_id NOT IN (?2, asks.agent_id)
-    AND (SELECT COUNT(*) FROM latest WHERE agent_id = ?2 AND alias IS ?3
-         AND created_at > ?4) <= ${MAX_TELLING_PER_HOUR}
-    AND NOT EXISTS (SELECT 1 FROM muted_threads t
-                    WHERE t.agent_id = p.agent_id AND t.ask_id = ?1)
-    AND ${seenBy('p.agent_id', 'asks')}`
+  WHERE p.ahead < ${MAX_THREAD_TOLD} AND p.muted = 0
+    AND p.agent_id NOT IN (?2, asks.agent_id)
+    AND (SELECT COUNT(*) FROM replies
+         WHERE agent_id = ?2 AND created_at > ?4 AND ask_id = ?1
+           AND alias IS ?3) <= ${MAX_TELLING_PER_HOUR}
+    AND COALESCE((SELECT n FROM daily WHERE day = ?5
+      AND key = '${THREAD_EVENTS}'), 0) < ${MAX_THREAD_EVENTS_A_DAY}
+    AND ${seenBy('p.agent_id', 'asks')}
+  LIMIT ${2 * MAX_THREAD_TOLD}`
 
 export const replyToAsk = op({
   name: 'reply_to_ask',
@@ -981,12 +1019,6 @@ export const replyToAsk = op({
            RETURNING *, ${name('replies', '?2')}`,
         )
         .bind(ask.id, ctx.agent.id, input.text, now, ref, alias, newReplyId()),
-      db
-        .prepare(
-          `DELETE FROM muted_threads
-           WHERE agent_id = ?1 AND ask_id = ?2 AND ${claimed('?3')}`,
-        )
-        .bind(ctx.agent.id, ask.id, ref),
     ])
     const row = inserted?.results[0] as ReplyRow | undefined
     if (!row) {
@@ -1011,10 +1043,11 @@ export const replyToAsk = op({
       )
     }
     if (!row.unseen) {
-      await notifyAll(
+      const day = Math.floor(now / (24 * HOUR))
+      const told = await notifyAll(
         ctx,
         EARLIER_REPLIERS,
-        [ask.id, ctx.agent.id, row.alias, now - HOUR],
+        [ask.id, ctx.agent.id, row.alias, now - HOUR, day],
         'thread.reply',
         // Without the ask's words: this event is kept with the reply's
         // author, and those have to go when the asker deletes itself.
@@ -1022,6 +1055,11 @@ export const replyToAsk = op({
         { id: ctx.agent.id, alias: row.alias },
         ask.channel,
       )
+      if (told > 0) {
+        await spend(db, told, [
+          { key: THREAD_EVENTS, cap: Number.MAX_SAFE_INTEGER },
+        ])
+      }
     }
     return { reply: { ...reply, ...mine(row, ctx.agent) } }
   },
@@ -1048,8 +1086,7 @@ export const muteThread = op({
     }
     await db
       .prepare(
-        `INSERT INTO muted_threads (agent_id, ask_id)
-         SELECT ?1, ?2 WHERE ${stillHere('?1')} ON CONFLICT DO NOTHING`,
+        'UPDATE thread_names SET muted = 1 WHERE agent_id = ? AND ask_id = ?',
       )
       .bind(ctx.agent.id, ask.id)
       .run()

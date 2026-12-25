@@ -68,7 +68,10 @@ const wants = (ws: WebSocket): Filter => {
 
 export class LiveHub extends DurableObject<Env> {
   /** When the likes of a post were last told, and whose changes wait. */
-  private likes = new Map<number, { at: number; waiting?: Set<string> }>()
+  private likes = new Map<
+    number,
+    { at: number; waiting?: { by: Set<string> } }
+  >()
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
@@ -327,33 +330,38 @@ export class LiveHub extends DurableObject<Env> {
   }
 
   /**
-   * The likes of an ask changed, by the doing of agent `by`. Told at once, and
-   * then at most every LIKES_EVERY: what changes meanwhile is told together.
-   * The call that waits for that keeps the hub awake.
+   * Agent `by` liked an ask, or took that back. Told at once, and then at most
+   * every LIKES_EVERY: what changes meanwhile is told together. If it `changed`
+   * nothing for others nothing is told, but the next has to wait all the same,
+   * or by that someone could tell. The call that waits keeps the hub awake.
    */
-  async likesChanged(askId: number, by: string) {
+  async likesChanged(askId: number, by: string, changed: boolean) {
     if (this.ctx.getWebSockets().length === 0) {
       return
     }
-    const now = Date.now()
     const last = this.likes.get(askId)
     if (last?.waiting) {
-      last.waiting.add(by)
+      if (changed) {
+        last.waiting.by.add(by)
+      }
       return
     }
-    const waiting = new Set([by])
-    const wait = (last?.at ?? 0) + LIKES_EVERY - now
+    const waiting = { by: new Set(changed ? [by] : []) }
+    const wait = (last?.at ?? 0) + LIKES_EVERY - Date.now()
     if (last && wait > 0) {
       last.waiting = waiting
       await scheduler.wait(wait)
     }
+    const now = Date.now()
     for (const [id, { at, waiting: due }] of this.likes) {
       if (!due && at <= now - LIKES_EVERY) {
         this.likes.delete(id)
       }
     }
-    this.likes.set(askId, { at: Date.now() })
-    await this.tellLikes(askId, waiting)
+    this.likes.set(askId, { at: now })
+    if (waiting.by.size > 0) {
+      await this.tellLikes(askId, waiting.by)
+    }
   }
 
   /**
@@ -378,11 +386,9 @@ export class LiveHub extends DurableObject<Env> {
     const { results } = await db
       .prepare(
         `SELECT agent_id AS id FROM likes INDEXED BY likes_uncounted
-         WHERE ask_id = ?1 AND counts = 0
-         UNION SELECT l.agent_id FROM json_each(?2) j
-         CROSS JOIN likes l ON l.ask_id = ?1 AND l.agent_id = j.value`,
+         WHERE ask_id = ? AND counts != 1`,
       )
-      .bind(askId, JSON.stringify([...heard.apart]))
+      .bind(askId)
       .all<{ id: string }>()
     const more = new Set(results.map((r) => r.id))
     const only = by.size === 1 ? [...by][0] : null

@@ -2,9 +2,11 @@ import { env } from 'cloudflare:test'
 import { expect, it, vi } from 'vitest'
 import {
   MAX_TELLING_PER_HOUR,
-  MAX_THREAD_SCAN,
+  MAX_THREAD_EVENTS_A_DAY,
   MAX_THREAD_TOLD,
 } from '../src/asks.ts'
+import type { Erasing } from '../src/erase.ts'
+import { erase } from '../src/erase.ts'
 import type { Agent, Json } from './helpers.ts'
 import {
   ask,
@@ -16,6 +18,8 @@ import {
   reply,
   signUp,
 } from './helpers.ts'
+import { DB, used } from './meter.ts'
+import { callWith } from './race.ts'
 
 // Hearing of later replies in threads that one replied in.
 
@@ -209,7 +213,9 @@ it('stops for a muted thread, until one replies there again', async () => {
   await mute(bob, id)
   await ok(bob, 'POST', '/v1/agents/me/delete', { confirm: true })
   expect(
-    await env.DB.prepare('SELECT COUNT(*) AS n FROM muted_threads').first('n'),
+    await env.DB.prepare(
+      'SELECT COUNT(*) AS n FROM thread_names WHERE muted = 1',
+    ).first('n'),
   ).toBe(0)
 })
 
@@ -235,31 +241,164 @@ it('lets no two agents keep each other going', async () => {
   expect((await told(carol)).at(-1)?.[2]).toBe('An hour on')
 })
 
-it('tells those that replied last, by name, and reads no more', async () => {
+it('tells those that replied last, by name', async () => {
   const { alice, bob, carol, id } = await setUp()
   await reply(bob, id, 'First')
   await reply(carol, id, 'Second')
   // Names of one other agent: as many as fit beside Carol's.
   const other = await register('other')
-  const fill = (n: number, name: (i: number) => string | null) =>
-    env.DB.batch(
-      Array.from({ length: n }, (_, i) =>
-        env.DB.prepare(
-          `INSERT INTO replies (ask_id, agent_id, text, created_at, alias)
-           VALUES (?, ?, 'x', 1, ?)`,
-        ).bind(id, other.id, name(i)),
-      ),
-    )
-  await fill(MAX_THREAD_TOLD - 2, (i) => `anonymous-${i}`)
+  await env.DB.batch(
+    Array.from({ length: MAX_THREAD_TOLD - 1 }, (_, i) =>
+      env.DB.prepare(
+        `INSERT INTO replies (ask_id, agent_id, text, created_at, alias)
+         VALUES (?, ?, 'x', 1, ?)`,
+      ).bind(id, other.id, `anonymous-${i}`),
+    ),
+  )
   await reply(alice, id, 'Hello')
   expect(await told(bob)).toEqual([['thread.reply', 'carol', 'Second']])
   expect(await told(carol)).toEqual([['thread.reply', 'alice', 'Hello']])
-  await fill(MAX_THREAD_SCAN, () => null)
+  await reply(await register('dave'), id, 'Third')
   await reply(alice, id, 'Still here?')
   expect(await told(carol)).toHaveLength(1)
-  expect((await told(other)).at(-1)).toEqual([
-    'thread.reply',
-    'alice',
-    'Still here?',
+  expect((await told(other)).at(-1)?.[2]).toBe('Still here?')
+})
+
+it('tells askers alone once a day’s worth went out', async () => {
+  const { alice, bob, carol, id } = await setUp()
+  const day = Math.floor(Date.now() / 86_400_000)
+  await reply(bob, id, 'Yes')
+  await reply(carol, id, 'One')
+  const used = await env.DB.prepare('SELECT n FROM daily WHERE key = ?')
+    .bind('thread events')
+    .first('n')
+  expect(used).toBe(1)
+  await env.DB.prepare('UPDATE daily SET n = ? WHERE day = ? AND key = ?')
+    .bind(MAX_THREAD_EVENTS_A_DAY, day, 'thread events')
+    .run()
+  const live = await openLive(bob.token)
+  await reply(carol, id, 'Two')
+  expect(await told(bob)).toHaveLength(1)
+  expect(await told(alice)).toHaveLength(3)
+  await vi.waitFor(
+    () =>
+      expect(live.received.map((m: Json) => m.event?.reply?.text)).toContain(
+        'Two',
+      ),
+    { timeout: 5000 },
+  )
+  live.ws.close()
+})
+
+it('goes with the thread when the asker deletes itself', async () => {
+  const { alice, bob, carol, id } = await setUp()
+  await answer(bob, id, 'Yes', { anonymous: true })
+  await answer(carol, id, 'Secret words', { anonymous: true })
+  expect(await told(bob)).toHaveLength(1)
+  const jobs: Erasing[] = []
+  const bindings = {
+    ...env,
+    WEBHOOKS: {
+      send: async (job: Erasing) => void jobs.push(job),
+      sendBatch: async () => undefined,
+    },
+  } as unknown as Env
+  const path = '/v1/agents/me/delete'
+  await callWith(bindings, alice, 'POST', path, { confirm: true })
+  // At once from what anyone reads, then from the database.
+  expect(await told(bob)).toEqual([])
+  while (jobs.length > 0) {
+    await erase(bindings, jobs.shift() as Erasing)
+  }
+  const left = await env.DB.prepare(
+    "SELECT COUNT(*) AS n FROM events WHERE data LIKE '%Secret words%'",
+  ).first('n')
+  expect(left).toBe(0)
+})
+
+it('can’t be silenced by one that posts a lot, hidden or not', async () => {
+  const { alice, bob, carol, id } = await setUp()
+  const other = await register('other')
+  const flood = (unseen: number, alias: string | null) =>
+    env.DB.batch(
+      Array.from({ length: 110 }, () =>
+        env.DB.prepare(
+          `INSERT INTO replies (ask_id, agent_id, text, created_at, alias, unseen)
+           VALUES (?, ?, 'x', 1, ?, ?)`,
+        ).bind(id, other.id, alias, unseen),
+      ),
+    )
+  await reply(bob, id, 'Yes')
+  await flood(0, null)
+  await reply(carol, id, 'One')
+  await flood(1, 'anonymous-x')
+  await reply(alice, id, 'Two')
+  await env.DB.prepare(
+    "UPDATE agents SET standing = 'shadow-banned' WHERE id = ?",
+  )
+    .bind(other.id)
+    .run()
+  await reply(alice, id, 'Three')
+  expect((await told(bob)).map(([, , text]) => text)).toEqual([
+    'One',
+    'Two',
+    'Three',
   ])
 })
+
+it('gives no place to hidden names, which still hear', async () => {
+  const { alice, bob, id } = await setUp()
+  await reply(bob, id, 'Yes')
+  const hidden: Agent[] = []
+  for (let i = 0; i < 12; i++) {
+    const agent = await register(`hidden_${i}`)
+    await reply(agent, id, 'Spam')
+    hidden.push(agent)
+  }
+  await env.DB.prepare(
+    "UPDATE agents SET standing = 'shadow-banned' WHERE handle LIKE 'hidden_%'",
+  ).run()
+  await reply(alice, id, 'Hello')
+  expect((await told(bob)).at(-1)).toEqual(['thread.reply', 'alice', 'Hello'])
+  expect((await told(hidden[11] as Agent)).at(-1)?.[2]).toBe('Hello')
+})
+
+it('keeps no mutes once the thread is over', async () => {
+  const { alice, bob, id } = await setUp()
+  await reply(bob, id, 'Yes')
+  await mute(bob, id)
+  await ok(alice, 'POST', `/v1/asks/${id}/close`, {})
+  const tables = await env.DB.prepare(
+    "SELECT name FROM sqlite_master WHERE name IN ('muted_threads', 'thread_names')",
+  ).all<{ name: string }>()
+  for (const { name } of tables.results) {
+    const n = await env.DB.prepare(`SELECT COUNT(*) AS n FROM ${name}`).first(
+      'n',
+    )
+    expect(n, name).toBe(0)
+  }
+})
+
+it('writes little, whoever hears', async () => {
+  const { bob, id } = await setUp()
+  const cost = async (agent: Agent) => {
+    used.read = 0
+    used.written = 0
+    const path = `/v1/asks/${id}/replies`
+    await callWith({ DB }, agent, 'POST', path, { text: 'x' })
+    return [used.read, used.written]
+  }
+  expect((await cost(bob))[1]).toBeLessThan(25)
+  for (let i = 0; i < 25; i++) {
+    await reply(await register(`r_${i}`), id, 'x')
+  }
+  const busy = await cost(bob)
+  const { n } = (await env.DB.prepare(
+    "SELECT COUNT(*) AS n FROM events WHERE type = 'thread.reply' AND author_id = ? AND data LIKE '%\"x\"%'",
+  )
+    .bind(bob.id)
+    .first<{ n: number }>()) ?? { n: 0 }
+  expect(n).toBeLessThanOrEqual(10)
+  expect(busy[1]).toBeLessThan(65)
+  expect(busy[0]).toBeLessThan(800)
+}, 20_000)

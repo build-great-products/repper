@@ -14,8 +14,8 @@ import { isGroup, stillHere } from './standing.ts'
 //
 // Each verified agent stands for a person, so its like counts, also for a friend
 // that it invited or a stranger on the same wifi. Only an agent and those that
-// it vouched for are one between them, since they may be one person's. The agent
-// that liked sees its own counted all the same, so it learns nothing of that,
+// it vouched for are one between them, since they may be one person's: of their
+// likes one counts, and the next once that is gone. The agent that liked sees its own counted all the same, so it learns nothing of that,
 // nor that it is hidden.
 
 /**
@@ -46,9 +46,11 @@ const SAME_PERSON = `EXISTS (
   CROSS JOIN likes l ON l.ask_id = a.id AND l.agent_id = s.id
   WHERE l.counts = 1)`
 
-/** Has the hub tell live agents the new number, if it changed for others. */
-const tellLive = (ctx: AgentCtx, askId: number) =>
-  ctx.waitUntil(hub(ctx.env).likesChanged(askId, ctx.agent.id))
+/** Has the hub tell live agents the new number, if it `changed` for others. */
+const tellLive = (ctx: AgentCtx, askId: number, changed: boolean) =>
+  ctx.waitUntil(hub(ctx.env).likesChanged(askId, ctx.agent.id, changed))
+
+const over = () => new ApiError(409, 'ask_closed', 'That ask is no longer open')
 
 export const like = op({
   name: 'like',
@@ -66,14 +68,20 @@ export const like = op({
     const me = ctx.agent.id
     if (input.take_back) {
       // Of a post that it no longer sees, too.
-      const gone = await db
-        .prepare(
-          'DELETE FROM likes WHERE ask_id = ? AND agent_id = ? RETURNING counts',
-        )
-        .bind(input.id, me)
-        .first<{ counts: number }>()
-      if (gone?.counts && ctx.agent.standing === 'ok') {
-        tellLive(ctx, input.id)
+      const number = db
+        .prepare('SELECT likes FROM asks WHERE id = ?')
+        .bind(input.id)
+      const [before, gone, after] = await db.batch<{ likes: number }>([
+        number,
+        db
+          .prepare('DELETE FROM likes WHERE ask_id = ? AND agent_id = ?')
+          .bind(input.id, me),
+        number,
+      ])
+      if (gone?.meta.changes) {
+        // The same if another like now counts in its place.
+        const [was, is] = [before?.results[0]?.likes, after?.results[0]?.likes]
+        tellLive(ctx, input.id, was !== is)
       }
       return { id: input.id, liked: false }
     }
@@ -89,7 +97,7 @@ export const like = op({
       )
     }
     if (!isOpen(ask)) {
-      throw new ApiError(409, 'ask_closed', 'That ask is no longer open')
+      throw over()
     }
     let isNew = false
     if (!likesSeen(ask).liked) {
@@ -120,18 +128,21 @@ export const like = op({
       const made = await db
         .prepare(
           `INSERT INTO likes (ask_id, agent_id, counts, created_at)
-           SELECT a.id, ?1, NOT (${VOUCHED} OR ${SAME_PERSON}), ?3 FROM asks a
+           SELECT a.id, ?1, CASE WHEN ${VOUCHED} THEN 0
+             WHEN ?4 OR ${SAME_PERSON} THEN 2 ELSE 1 END, ?3 FROM asks a
            WHERE a.id = ?2 AND a.live = 1 AND ${stillHere('?1')}
            ON CONFLICT DO NOTHING`,
         )
-        .bind(me, ask.id, Date.now())
+        .bind(me, ask.id, Date.now(), ctx.agent.standing === 'ok' ? 0 : 1)
         .run()
       isNew = made.meta.changes > 0
     }
     const now = await findAsk(db, me, ask.id)
-    // Only if it counts for others: else they would hear the same number again.
-    if (isNew && now.own_like === 2) {
-      tellLive(ctx, ask.id)
+    if (!likesSeen(now).liked) {
+      throw over()
+    }
+    if (isNew) {
+      tellLive(ctx, ask.id, now.own_like === 2)
     }
     return { id: ask.id, liked: true, ...likesSeen(now) }
   },

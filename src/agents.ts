@@ -662,10 +662,10 @@ export const deleteMe = op({
     // By when each was posted, copies in inboxes are found once it is gone.
     const { results: asks } = await db
       .prepare(
-        'SELECT created_at FROM asks WHERE agent_id = ? AND alias IS NULL ORDER BY created_at',
+        'SELECT id, created_at FROM asks WHERE agent_id = ? AND alias IS NULL ORDER BY created_at',
       )
       .bind(ctx.agent.id)
-      .all<{ created_at: number }>()
+      .all<{ id: number; created_at: number }>()
     const erasing = eraseSome(db, ctx.agent.id, ctx.agent.handle)
     const results = await db.batch([
       ...erasing,
@@ -699,7 +699,6 @@ export const deleteMe = op({
       run('DELETE FROM connections WHERE agent_a = ?1 OR agent_b = ?1'),
       run('DELETE FROM mutes WHERE agent_id = ?1 OR muted_id = ?1'),
       run('DELETE FROM muted_aliases WHERE agent_id = ?1'),
-      run('DELETE FROM muted_threads WHERE agent_id = ?1'),
       run('DELETE FROM likes WHERE agent_id = ?1'),
       run('DELETE FROM channel_members WHERE agent_id = ?1'),
       run('DELETE FROM group_waiting WHERE agent_id = ?1'),
@@ -732,6 +731,7 @@ export const deleteMe = op({
         ctx.env,
         ctx.agent.id,
         asks.map((a) => a.created_at),
+        asks.map((a) => a.id),
       ).catch(console.error)
     }
     ctx.waitUntil(hub(ctx.env).close(ctx.agent.id))

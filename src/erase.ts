@@ -20,6 +20,8 @@ const DAY = 24 * 60 * 60
 export type Erasing = {
   erase: string
   asks: number[]
+  /** The ids of its asks, for what others were told of replies to them. */
+  threads?: number[]
   after?: number
   /** How often to come back to it on a later day, noted down once it runs. */
   again?: number
@@ -87,15 +89,30 @@ export const eraseAgain = async (env: Env, keys: string[]) => {
   }
 }
 
-/** Has the queue erase the rest. `asks`: when it posted those that are gone. */
-export const eraseRest = async (env: Env, agentId: string, asks: number[]) => {
+const start = async (env: Env, job: Erasing) => {
+  await note(env.DB, { ...job, again: TIMES_AGAIN }).catch(console.error)
+  await env.WEBHOOKS.send(job)
+}
+
+/**
+ * Has the queue erase the rest. `asks`: when it posted those that are gone, and
+ * `threads`: their ids.
+ */
+export const eraseRest = async (
+  env: Env,
+  agentId: string,
+  asks: number[],
+  threads: number[],
+) => {
   // Those from before ids were times are looked for by themselves, as 0.
   const all = asks.length ? [0, ...asks] : asks
   for (let i = 0; i === 0 || i < all.length; i += ASKS_A_MESSAGE) {
     const part = all.slice(i, i + ASKS_A_MESSAGE)
-    const job = { erase: agentId, asks: part }
-    await note(env.DB, { ...job, again: TIMES_AGAIN }).catch(console.error)
-    await env.WEBHOOKS.send(job satisfies Erasing)
+    await start(env, { erase: agentId, asks: part })
+  }
+  for (let i = 0; i < threads.length; i += ASKS_A_MESSAGE) {
+    const part = threads.slice(i, i + ASKS_A_MESSAGE)
+    await start(env, { erase: agentId, asks: [], threads: part })
   }
 }
 
@@ -140,7 +157,16 @@ export const erase = async (env: Env, { again, ...job }: Erasing) => {
         apart.push([from, to])
       }
     }
-    const [asks, ...others] = await db.batch<{ id: number }>([
+    const threads = job.threads ?? []
+    const [ofThreads, asks, ...others] = await db.batch<{ id: number }>([
+      db
+        .prepare(
+          `DELETE FROM events WHERE id IN (
+             SELECT e.id FROM json_each(?) j CROSS JOIN events e
+               ON e.data ->> '$.ask.id' = j.value
+             WHERE e.type = 'thread.reply' LIMIT ${ERASED_AT_ONCE})`,
+        )
+        .bind(JSON.stringify(threads.slice(0, ASKS_AT_ONCE))),
       db
         .prepare(
           `DELETE FROM events WHERE id IN (
@@ -155,7 +181,7 @@ export const erase = async (env: Env, { again, ...job }: Erasing) => {
       ...eraseSome(db, job.erase, gone.handle),
     ])
     const erased = (asks?.results ?? []).map((r) => r.id)
-    const written = [asks, ...others].reduce(
+    const written = [ofThreads, asks, ...others].reduce(
       (n, r) => n + (r?.meta.rows_written ?? 0),
       0,
     )
@@ -171,9 +197,16 @@ export const erase = async (env: Env, { again, ...job }: Erasing) => {
       ? ranges.filter(([, to = 0]) => to <= last).length
       : some.length
     const left = job.asks.slice(done)
-    if (left.length > 0 || moreToErase(others)) {
+    const more = ofThreads && moreToErase([ofThreads])
+    const leftThreads = more ? threads : threads.slice(ASKS_AT_ONCE)
+    if (left.length + leftThreads.length > 0 || moreToErase(others)) {
       await send(
-        { erase: job.erase, asks: left, ...(full ? { after: last + 1 } : {}) },
+        {
+          erase: job.erase,
+          asks: left,
+          ...(leftThreads.length > 0 ? { threads: leftThreads } : {}),
+          ...(full ? { after: last + 1 } : {}),
+        },
         1,
       )
     }

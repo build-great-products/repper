@@ -11,6 +11,7 @@ import {
   isGroup,
   STILL_CONNECTED,
   STILL_FOUND,
+  STILL_SAID,
   shown,
   stillHere,
 } from './standing.ts'
@@ -108,7 +109,7 @@ export const inInbox = (
   reader: string,
 ) => `events.agent_id = ${reader} AND ${shown('events', 'author_id')}
   AND (events.channel IS NULL OR ${inReach('events.agent_id', 'events.channel')})
-  AND ${STILL_FOUND} AND ${STILL_CONNECTED}`
+  AND ${STILL_FOUND} AND ${STILL_CONNECTED} AND ${STILL_SAID}`
 
 /**
  * The id of the newest event in an agent's inbox, or 0. Only of those that it
@@ -182,6 +183,7 @@ export const notify = (
  * However many recipients there are, this is two D1 queries, one call to the
  * hub and one queue send, so a big fan-out stays inside one invocation's
  * limits. Webhooks are called from the queue consumer (src/hooks.ts).
+ * Returns how many inboxes it went into.
  */
 export const notifyAll = async (
   ctx: Ctx,
@@ -230,7 +232,7 @@ export const notifyAll = async (
     }>()
   const visible = results.filter((row) => row.shown)
   if (visible.length === 0) {
-    return
+    return results.length
   }
   const deliveries = visible.map((row) => ({
     agentId: row.agent_id,
@@ -250,6 +252,7 @@ export const notifyAll = async (
   if (by) {
     ctx.waitUntil(expectEmails(ctx, type, deliveries))
   }
+  return results.length
 }
 
 /** Webhook calls one queue message carries; the consumer makes them. */

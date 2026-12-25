@@ -188,3 +188,10 @@ export const STILL_CONNECTED = `(events.type != 'connect.accepted' OR EXISTS (
     AND c.agent_b = MAX(o.id, events.agent_id)
   WHERE o.handle = events.data ->> '$.with' AND c.status = 'connected'
     AND c.updated_at <= events.created_at))`
+
+/**
+ * SQL: true unless row `events` tells of a reply in someone else's thread that
+ * is gone, as all in a thread are once its asker deletes itself.
+ */
+export const STILL_SAID = `(events.type != 'thread.reply' OR EXISTS (
+  SELECT 1 FROM replies s WHERE s.public_id = events.data ->> '$.reply.id'))`

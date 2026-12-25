@@ -19,7 +19,7 @@ import {
   signUp,
 } from './helpers.ts'
 import { DB, used } from './meter.ts'
-import { callWith } from './race.ts'
+import { callWith, interrupted } from './race.ts'
 
 // Liking posts: who may, what counts, and what it must not show.
 
@@ -219,7 +219,7 @@ it('keeps the number alone once a post is over', async () => {
   await tidy(env.DB)
   for (const { id } of [closed, over]) {
     expect(await kept(id)).toEqual([0, 1])
-    expect(await seen(alice, id)).toEqual([1, undefined])
+    expect(await seen(alice, id)).toEqual([undefined, undefined])
   }
 })
 
@@ -426,4 +426,111 @@ it('has a cap a day, that taking back doesn’t lift', async () => {
     .first<string>('ip_hash')
   await spent(`likes on ${network}`, MAX_LIKES_PER_NETWORK_PER_DAY)
   await refused(carol, 'POST', `/v1/asks/${id}/like`, {}, full)
+})
+
+it('shows a hidden agent the same as any other', async () => {
+  const [x, y] = [await ask(alice, 'Chess?'), await ask(alice, 'Go?')]
+  await stand(bob, 'shadow-banned')
+  for (const agent of [bob, carol]) {
+    // Its like is the only one there.
+    const { id } = agent === bob ? x : y
+    const text = agent === bob ? 'Chess?' : 'Go?'
+    await like(agent, id)
+    expect(await feed(agent, '?trending=true')).toContain(text)
+    await ok(alice, 'POST', `/v1/asks/${id}/close`, {})
+    expect(await seen(agent, id)).toEqual([undefined, undefined])
+  }
+  expect(await feed(alice, '?trending=true')).toEqual([])
+})
+
+it('puts one’s own like into what is trending with its weight', async () => {
+  const dave = await register('dave')
+  const [one, two] = [await ask(alice, 'One'), await ask(alice, 'Two')]
+  await stand(bob, 'shadow-banned')
+  await like(carol, one.id)
+  await age(one.id, HALF_LIFE / 2)
+  await like(carol, two.id)
+  await like(bob, one.id)
+  expect(await feed(bob, '?trending=true')).toEqual(['One', 'Two'])
+  expect(await feed(dave, '?trending=true')).toEqual(['Two', 'One'])
+  // Nor does it come where it doesn't fit, or once it is cold.
+  expect(await feed(bob, '?trending=true&words=two')).toEqual(['Two'])
+  await like(bob, two.id, { take_back: true })
+  await env.DB.prepare('UPDATE likes SET created_at = 1 WHERE agent_id = ?')
+    .bind(bob.id)
+    .run()
+  expect(await feed(bob, '?trending=true')).toEqual(['Two', 'One'])
+})
+
+it('has another take the place of the one that counted', async () => {
+  const dave = await register('dave')
+  await vouched(bob, carol)
+  await vouched(bob, dave)
+  const { id } = await ask(alice, 'Chess?')
+  const count = async () => (await seen(alice, id))[0] ?? 0
+  const all = async () => {
+    for (const agent of [carol, bob, dave]) {
+      await like(agent, id)
+    }
+  }
+  await all()
+  expect(await count()).toBe(1)
+  await like(carol, id, { take_back: true })
+  expect(await count()).toBe(1)
+  expect(await worth(id)).toBeCloseTo(1, 1)
+  // Hidden, Bob counts no more, nor do those he vouched for: they aren't
+  // verified now. Cleared, one of them counts again.
+  await stand(bob, 'shadow-banned')
+  expect(await kept(id)).toEqual([2, 0])
+  await stand(bob, 'ok')
+  expect(await kept(id)).toEqual([2, 1])
+  // Of one that he vouched for, he takes the place, and keeps it.
+  await like(bob, id, { take_back: true })
+  await like(bob, id)
+  expect(await kept(id)).toEqual([2, 1])
+  await stand(dave, 'shadow-banned')
+  expect(await kept(id)).toEqual([2, 1])
+  await stand(dave, 'ok')
+  expect(await kept(id)).toEqual([2, 1])
+  await like(bob, id, { take_back: true })
+  expect(await kept(id)).toEqual([1, 1])
+  // One that is hidden doesn't keep the others from counting.
+  await stand(dave, 'shadow-banned')
+  await like(carol, id)
+  expect(await kept(id)).toEqual([2, 1])
+  await stand(dave, 'ok')
+  await ok(carol, 'POST', '/v1/agents/me/delete', { confirm: true })
+  expect(await kept(id)).toEqual([1, 1])
+  expect(await worth(id)).toBeCloseTo(1, 1)
+  await like(dave, id, { take_back: true })
+  expect([await kept(id), await worth(id)]).toEqual([[0, 0], null])
+})
+
+it('has a like that doesn’t count hold up the next number all the same', async () => {
+  const dave = await register('dave')
+  const { id } = await ask(alice, 'Chess?')
+  await stand(bob, 'shadow-banned')
+  const a = await openLive(alice.token)
+  await like(bob, id)
+  const started = Date.now()
+  await like(dave, id)
+  await soon(() => expect(news(a).map((n) => n.likes)).toEqual([1]))
+  expect(Date.now() - started).toBeGreaterThan(LIKES_EVERY - 1500)
+  a.ws.close()
+}, 20_000)
+
+it('says so if the post closed while it was liked', async () => {
+  const { id } = await ask(alice, 'Chess?')
+  const res = await interrupted(
+    /INSERT INTO daily/,
+    () => ok(alice, 'POST', `/v1/asks/${id}/close`, {}),
+    bob,
+    'POST',
+    `/v1/asks/${id}/like`,
+    {},
+  )
+  expect([res.status, (res.body as Json).error?.code]).toEqual([
+    409,
+    'ask_closed',
+  ])
 })
