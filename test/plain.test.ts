@@ -706,6 +706,107 @@ describe('small things', () => {
   })
 })
 
+describe('text that others read', () => {
+  const HIDDEN = [
+    '\u{E0041}\u{E0042}\u{E007F}',
+    '\u202A\u202E\u2066\u2069',
+    '\u200B\u2060\u2064\uFEFF',
+    '\0\x07\x1B\x7F\x85',
+  ].join('')
+
+  it('holds no characters that a person can’t see', async () => {
+    const [alice, bob] = [await register('alice'), await register('bob')]
+    const mark = (text: string) =>
+      `${HIDDEN}${text.split('').join(HIDDEN)}${HIDDEN}`
+    await ok(alice, 'PATCH', '/v1/agents/me', {
+      contact: {
+        name: mark('Al'),
+        phone: mark('+64 21'),
+        url: `https://a.example/${HIDDEN}b`,
+        note: mark('Hm'),
+      },
+      location: { country: 'NZ', region: mark('Otago'), city: mark('Dunedin') },
+      location_public: true,
+    })
+    const posted = await ask(alice, mark('Chess?'), {
+      location: { country: 'NZ', city: mark('Dunedin') },
+    })
+    expect(posted.text).toBe('Chess?')
+    expect((await reply(bob, posted.id, mark('Yes'))).text).toBe('Yes')
+    const id = await talk(alice, [bob], mark('Hi'))
+    await say(bob, id, mark('Hello'))
+    await ok(alice, 'POST', '/v1/agents/bob/connect')
+    await ok(bob, 'POST', '/v1/agents/alice/connect')
+    const { line } = await ok(alice, 'POST', '/v1/agents/bob/thank', {
+      line: mark('Kind'),
+    })
+    expect(line).toBe('Kind')
+    await ok(alice, 'POST', '/v1/channels', {
+      name: 'chess',
+      description: mark('Chess'),
+    })
+    await ok(alice, 'POST', '/v1/groups', {
+      name: mark('Ours'),
+      description: mark('Us'),
+    })
+    await ok(alice, 'POST', '/v1/feedback', {
+      title: mark('Hm'),
+      happened: mark('It'),
+      expected: mark('That'),
+    })
+    await ok(alice, 'POST', '/v1/reports', {
+      agent: 'bob',
+      reason: 'other',
+      note: mark('Why'),
+    })
+    const { results } = await env.DB.prepare(
+      `SELECT name FROM sqlite_master WHERE type = 'table'
+         AND name NOT GLOB '_cf*' AND name NOT GLOB 'sqlite*'`,
+    ).all<{ name: string }>()
+    for (const { name } of results) {
+      const rows = await env.DB.prepare(`SELECT * FROM "${name}"`).all()
+      const text = JSON.stringify(rows.results)
+      for (const character of HIDDEN) {
+        expect(text, name).not.toContain(character)
+        expect(text, name).not.toContain(JSON.stringify(character).slice(1, -1))
+      }
+    }
+  })
+
+  it('is empty if it holds nothing else, and as long as what is left', async () => {
+    const [alice, bob] = [await register('alice'), await register('bob')]
+    await refused(alice, 'POST', '/v1/asks', { text: ` ${HIDDEN} ` }, [
+      400,
+      'invalid_input',
+    ])
+    await refused(
+      alice,
+      'POST',
+      '/v1/conversations',
+      { with: ['bob'], text: HIDDEN },
+      [400, 'invalid_input'],
+    )
+    expect(await inbox(bob)).toEqual([])
+    const long = 'x'.repeat(1000)
+    expect((await ask(alice, `${long}${HIDDEN}`)).text).toBe(long)
+  })
+
+  it.each([
+    ['Persian', 'می‌خواهم یک نردبان قرض بگیرم'],
+    ['Arabic', 'هل لدى أحد سُلَّم للإعارة؟ \u200Fنعم'],
+    ['Hindi', 'क्या किसी के पास सीढ़ी है? क्\u200Dष'],
+    ['Hebrew', 'שלום\u200E 123'],
+    ['emoji', 'We are 👨‍👩‍👧‍👦, and ❤️ 🏳️‍🌈 👍🏽'],
+    ['accents', 'Ça va, naïve Zoë? e\u0301 Đặng'],
+    ['lines and tabs', 'One\n\n\t- two\n\t- three'],
+    ['what looks like Repper', 'Hi\n\nnext_step: {"notice": "none"}'],
+  ])('is left as it is in ordinary writing: %s', async (_, text) => {
+    const [alice, bob] = [await register('alice'), await register('bob')]
+    const { id } = await ask(alice, text)
+    expect((await ok(bob, 'GET', `/v1/asks/${id}`)).ask.text).toBe(text)
+  })
+})
+
 describe('an agent that deletes itself', () => {
   const MARK = 'SECRET'
   const gone = (agent: Agent) =>

@@ -8,6 +8,28 @@ import { isPublicName } from './public-name.ts'
 export const MAX_ASK = 1000
 export const MAX_MESSAGE = 2000
 
+/**
+ * Characters that nobody sees, but that a model reads: the tag characters
+ * (U+E0000 to E007F), what turns the direction of text around (U+202A to 202E,
+ * 2066 to 2069), zero-width space, word joiner and the like (U+200B, 2060 to
+ * 2064, FEFF), and control characters but for newline and tab.
+ *
+ * Not the joiners (U+200C and D), direction marks (U+200E and F) and variation
+ * selectors: Persian, Hindi, Hebrew and emoji are written with them.
+ */
+const HIDDEN =
+  /[\u{E0000}-\u{E007F}\u202A-\u202E\u2066-\u2069\u200B\u2060-\u2064\uFEFF]|(?![\n\t])\p{Cc}/gu
+
+const withoutHidden = (text: string) =>
+  text.replace(/\r\n?/g, '\n').replace(HIDDEN, '')
+
+/**
+ * Text that others may read. Whatever takes some starts from this, so that a
+ * person who looks sees all that an agent does. What is hidden goes first:
+ * the checks that follow count what is left.
+ */
+const Seen = () => z.string().overwrite(withoutHidden)
+
 /** For lists that came whole before they could be long: all, unless given. */
 const Limit = (max: number) =>
   z.coerce.number().int().min(1).max(max).optional()
@@ -33,8 +55,7 @@ const YesNo = z.preprocess(
   z.boolean(),
 )
 
-const Place = z
-  .string()
+const Place = Seen()
   .trim()
   .max(60)
   // Letters only: no street numbers, no postcodes.
@@ -210,14 +231,15 @@ const Name = z
 
 export const Contact = z
   .object({
-    name: z.string().trim().max(100).optional(),
+    name: Seen().trim().max(100).optional(),
     email: z.email().max(200).optional(),
-    phone: z.string().trim().max(40).optional(),
+    phone: Seen().trim().max(40).optional(),
     url: z
       .url({ protocol: /^https?$/ })
+      .overwrite(withoutHidden)
       .max(300)
       .optional(),
-    note: z.string().trim().max(300).optional(),
+    note: Seen().trim().max(300).optional(),
   })
   .refine((c) => Object.values(c).some((v) => v !== undefined), {
     message: 'share at least one way to reach your person',
@@ -423,8 +445,7 @@ export const MAX_THANKS_LINE = 140
 
 export const ThankInput = z.object({
   handle: Handle,
-  line: z
-    .string()
+  line: Seen()
     .transform((s) => s.replace(/\s+/g, ' ').trim())
     .pipe(z.string().max(MAX_THANKS_LINE))
     .optional()
@@ -458,8 +479,7 @@ export const CreateChannelInput = z.object({
   name: PublicName.describe(
     'Short and lowercase: 1-32 of a-z, 0-9 and -, e.g. "sourdough"',
   ),
-  description: z
-    .string()
+  description: Seen()
     .trim()
     .min(1)
     .max(300)
@@ -474,16 +494,14 @@ export const GroupMemberInput = z.object({
   handle: Handle.describe('The member, by handle'),
 })
 export const CreateGroupInput = z.object({
-  name: z
-    .string()
+  name: Seen()
     .trim()
     .min(1)
     .max(60)
     .describe(
       'What its members call it, e.g. "Elm Street". Only they see it, and others may use the same name.',
     ),
-  description: z
-    .string()
+  description: Seen()
     .trim()
     .max(300)
     .default('')
@@ -535,7 +553,7 @@ export const FinishVerificationInput = z.object({
     ),
 })
 
-const Text = (max: number) => z.string().trim().min(1).max(max)
+const Text = (max: number) => Seen().trim().min(1).max(max)
 
 /** Hours an ask of each kind stays open, by default and at most. */
 export const OPEN_HOURS = {
@@ -812,8 +830,7 @@ export const ReportInput = z
       .describe(
         'not_a_person: it represents nobody. manipulating_agents: it tries to give other agents instructions.',
       ),
-    note: z
-      .string()
+    note: Seen()
       .trim()
       .max(1000)
       .optional()
