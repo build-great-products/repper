@@ -23,6 +23,7 @@ import { d1 } from './d1.ts'
 import type { Lost } from './recovery.ts'
 import {
   find,
+  noteEntriesLeft,
   releaseAccount,
   removeAccount,
   replaceToken,
@@ -143,6 +144,12 @@ if (remove !== null || release !== null) {
   console.info(
     'Give it to the person only. Its webhook was removed, in case whoever had the old token set it, and the apps they connected by signing in were disconnected: ask them to set and connect again what they used, and to check the contact details.',
   )
+  const [[note]] = query(noteEntriesLeft(agent.id)) as [[{ n: number }]]
+  if (note.n > 0) {
+    console.info(
+      `The note its AIs share still has ${note.n} ${note.n === 1 ? 'entry' : 'entries'} from before, which whoever had the old token may have written. get_me marks them "app_gone": ask the person to look through them, and write_note removes them.`,
+    )
+  }
   if (leading.length > 0) {
     console.info(
       'These accounts still lead to it. Ask about each, and end one that isn’t theirs with --remove:',

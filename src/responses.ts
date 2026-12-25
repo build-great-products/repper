@@ -311,7 +311,9 @@ export const NoteOutput = z.object({
       app_gone: z
         .literal(true)
         .optional()
-        .describe('What wrote it is no longer connected'),
+        .describe(
+          'What wrote it is no longer connected. Without `by`, that was an earlier token of yours, or whoever had it.',
+        ),
       written_at: Time,
     }),
   ),

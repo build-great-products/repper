@@ -1,11 +1,17 @@
 import { env } from 'cloudflare:test'
 import { beforeEach, expect, it } from 'vitest'
-import { newToken, sha256 } from '../src/db.ts'
-import { MAX_ENTRIES_IN_NOTE, MAX_ENTRY, MAX_NOTE } from '../src/note.ts'
+import { noteEntriesLeft, replaceToken } from '../scripts/recovery.ts'
+import { agentById, newToken, sha256 } from '../src/db.ts'
+import {
+  MAX_ENTRIES_IN_NOTE,
+  MAX_ENTRY,
+  MAX_NOTE,
+  writeNote,
+} from '../src/note.ts'
 import type { Agent, Json } from './helpers.ts'
 import { call, inbox, ok, refused, register } from './helpers.ts'
 import { DB, used } from './meter.ts'
-import { callWith } from './race.ts'
+import { callWith, interrupted } from './race.ts'
 
 // The note that the AIs of one person share.
 
@@ -270,7 +276,68 @@ it('from the agent’s own token goes by itself once that is ended', async () =>
   await write({ add: 'Of the token' })
   await tool(claude, 'end_app', { id: 'token' })
   const { note } = await tool(claude, 'get_me')
-  expect(note.entries).toMatchObject([{ own: true, app_gone: true }])
+  expect(note.entries).toMatchObject([{ app_gone: true }])
+  expect(note.entries[0]).not.toHaveProperty('own')
   await tool(claude, 'write_note', { remove: [note.entries[0].id] })
   expect((await tool(claude, 'get_me')).note).toBeUndefined()
+})
+
+it('is own no longer once the token that wrote it is replaced', async () => {
+  await write({ add: 'By a thief, perhaps' })
+  const rotated = await ok(alice, 'POST', '/v1/agents/me/token')
+  expect(rotated.note_left).toContain('app_gone')
+  const mine = { ...alice, token: rotated.token }
+  await write({ add: 'By the new one' }, mine)
+  const entries = (await read(mine)) ?? []
+  expect(entries[0]).toMatchObject({ app_gone: true })
+  expect(entries[0]).not.toHaveProperty('own')
+  expect(entries[1]).toMatchObject({ own: true })
+  expect(entries[1]).not.toHaveProperty('app_gone')
+  expect(JSON.stringify(entries)).not.toMatch(/token_|by_token/)
+  // As whoever runs Repper does it.
+  const interim = newToken()
+  await env.DB.batch(
+    replaceToken(alice.id, await sha256(interim)).map((q) => env.DB.prepare(q)),
+  )
+  expect(await env.DB.prepare(noteEntriesLeft(alice.id)).first('n')).toBe(2)
+  const given = { ...alice, token: interim }
+  expect((await read(given))?.every((e) => e.app_gone && !e.own)).toBe(true)
+  await write({ remove: (await read(given))?.map((e) => e.id) }, given)
+  expect(await read(given)).toBeUndefined()
+})
+
+it('says so if the writer was disconnected meanwhile', async () => {
+  const { entries } = await write({ add: 'Kept' })
+  const body = { add: 'Late', remove: [entries[0].id] }
+  const res = await interrupted(
+    /INSERT INTO daily/,
+    () => ok(alice, 'POST', '/v1/agents/me/token'),
+    alice,
+    'POST',
+    '/v1/note',
+    body,
+  )
+  expect([res.status, (res.body as Json).error?.code]).toEqual([
+    401,
+    'unauthorized',
+  ])
+  const kept = await env.DB.prepare('SELECT text FROM notes').all()
+  expect(kept.results).toEqual([{ text: 'Kept' }])
+})
+
+it('nor does an app write once it is ended', async () => {
+  const [first] = (await ok(alice, 'GET', '/v1/apps')).apps
+  const agent = await agentById(env.DB, alice.id)
+  await env.DB.prepare('DELETE FROM apps').run()
+  const late = writeNote.run(
+    {
+      env: env as unknown as Env,
+      agent: { ...agent, app_id: first.id } as never,
+      origin: '',
+      waitUntil: () => undefined,
+    },
+    { add: 'Late' } as never,
+  )
+  await expect(late).rejects.toMatchObject({ code: 'unauthorized' })
+  expect(await read()).toBeUndefined()
 })

@@ -9,6 +9,9 @@ CREATE TABLE notes (
   -- its person was sent back to. Null: the agent's own token. They stay when the
   -- app ends, and then its id leads nowhere.
   app_id TEXT,
+  -- The start of `token_hash`, if it was the agent's own token. Once that is
+  -- another one, whoever wrote this may have had a stolen one.
+  by_token TEXT,
   app TEXT,
   host TEXT,
   created_at INTEGER NOT NULL,

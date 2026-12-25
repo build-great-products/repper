@@ -31,6 +31,11 @@ export const find = (handle: string) =>
    WHERE a.handle = ${sql(handle)} AND a.deleted_at IS NULL
    ORDER BY k.ended_at IS NOT NULL, k.first DESC, k.created_at`
 
+/** How many entries an agent's note has, before `replaceToken`: none of what
+ * wrote them is connected after that. */
+export const noteEntriesLeft = (id: string) =>
+  `SELECT COUNT(*) AS n FROM notes WHERE agent_id = ${sql(id)}`
+
 /** Ends the apps and links that came by an account. */
 const endWith = (id: string, account: string) => [
   // Apps from before accounts were noted came by the first.

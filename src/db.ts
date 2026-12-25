@@ -29,6 +29,8 @@ export type Agent = {
   intro_id: number | null
   /** When the note that its AIs share last changed (src/note.ts). */
   note_at: number | null
+  /** The start of its own token's hash. For src/note.ts; never shown. */
+  token_mark: string
   /** When it last called, to the hour, if it is verified. */
   seen_at: number | null
   standing: 'ok' | 'limited' | 'shadow-banned' | 'banned'
@@ -41,10 +43,14 @@ export type Agent = {
 
 type Raw = Record<string, unknown>
 
+/** Characters of its own token's hash by which an agent's note knows it. */
+export const TOKEN_MARK = 16
+
 const toAgent = (row: Raw) => {
-  const { token_hash: _, ...rest } = row
+  const { token_hash, ...rest } = row
   return {
     ...rest,
+    token_mark: String(token_hash).slice(0, TOKEN_MARK),
     contact: JSON.parse(String(row.contact)),
     location: row.location ? JSON.parse(String(row.location)) : null,
     filter: row.filter ? JSON.parse(String(row.filter)) : null,
