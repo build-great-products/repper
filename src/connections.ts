@@ -218,6 +218,7 @@ export const declineConnect = op({
   output: ConnectOutput,
   http: { method: 'POST', path: '/v1/agents/{handle}/decline' },
   hints: { destructive: true, openWorld: true, idempotent: true },
+  protects: () => true,
   run: async (ctx, input) => {
     const db = ctx.env.DB
     const other = await otherAgent(ctx, input.handle)

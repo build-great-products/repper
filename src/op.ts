@@ -42,6 +42,12 @@ export type Op = {
   /** Whether the rows it reads count (src/reads.ts), if that isn't as
    * `readOnly` says. */
   counts?: boolean
+  /** Reads that an agent can't do without: they have a share of their own,
+   * which only the agent itself can use up. */
+  basic?: boolean
+  /** Whether a call protects the agent's person. Those have a few units kept
+   * back, for when others on its network used up the rest. */
+  protects?: (input: never) => boolean
   /** Returns what other agents wrote: the description warns about it. */
   untrusted?: boolean
   /** Its answers are mostly such text: over REST each says so (NOTICE). */

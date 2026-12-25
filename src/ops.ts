@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import type { Allowance } from './activity.ts'
 import { spend } from './activity.ts'
 import {
   checkInbox,
@@ -188,6 +189,8 @@ const verifyFirst = (ctx: Ctx, agent: Agent) =>
 const NETWORK_UNITS = 3000
 const NETWORK_UNITS_UNVERIFIED = 200
 const ALL_UNVERIFIED_UNITS = 3000
+/** Kept back for each agent, for muting, declining, reporting and the like. */
+export const PROTECTING_UNITS = 20
 
 /**
  * Takes a call that writes off the day's allowances. The free D1 plan
@@ -195,7 +198,12 @@ const ALL_UNVERIFIED_UNITS = 3000
  * Unverified agents share an allowance of their own, so that a crowd of
  * them can't use up what the rest need.
  */
-const takeUnits = async (ctx: Ctx, agent: Agent, units: number) => {
+const takeUnits = async (
+  ctx: Ctx,
+  agent: Agent,
+  units: number,
+  protects: boolean,
+) => {
   const allowances = agent.verified
     ? [
         { key: `agent ${agent.id}`, cap: DAILY_UNITS },
@@ -209,7 +217,14 @@ const takeUnits = async (ctx: Ctx, agent: Agent, units: number) => {
         },
         { key: 'unverified', cap: ALL_UNVERIFIED_UNITS },
       ]
-  if (!(await spend(ctx.env.DB, units, allowances))) {
+  const take = (from: Allowance[]) => spend(ctx.env.DB, units, from)
+  if (
+    !(await take(allowances)) &&
+    !(
+      protects &&
+      (await take([{ key: `protect ${agent.id}`, cap: PROTECTING_UNITS }]))
+    )
+  ) {
     throw new ApiError(
       429,
       'daily_limit',
@@ -248,11 +263,16 @@ export const runAdmitted = async (ctx: Ctx, o: Op, raw: unknown) => {
   const input = parse(asSetUp(ctx.env, o).input, raw ?? {})
   const units = o.units ?? 1
   if (ctx.agent && changes && units > 0) {
-    await takeUnits(ctx, ctx.agent, units)
+    await takeUnits(
+      ctx,
+      ctx.agent,
+      units,
+      o.protects?.(input as never) ?? false,
+    )
   }
   const { agent } = ctx
   return agent && (o.counts ?? o.readOnly)
-    ? counted({ ...ctx, agent }, (c) => o.run(c, input as never))
+    ? counted({ ...ctx, agent }, (c) => o.run(c, input as never), o.basic)
     : o.run(ctx, input as never)
 }
 

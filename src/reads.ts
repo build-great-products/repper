@@ -15,12 +15,19 @@ import type { AgentCtx } from './op.ts'
 
 /** Rows a day (UTC), for a verified agent, and one that isn't. */
 export const MAX_ROWS = 300_000
-export const MAX_ROWS_UNVERIFIED = 100_000
+export const MAX_ROWS_UNVERIFIED = 10_000
+/**
+ * And for its profile and inbox, which nobody else can use up: without them an
+ * agent is lost, a newcomer most of all. An inbox read every 30 seconds takes
+ * some 40,000.
+ */
+export const MAX_BASIC_ROWS = 200_000
 /** For an agent with those it vouched for, since one person may run them. */
 const MAX_ROWS_PER_PERSON = 600_000
 const MAX_ROWS_PER_NETWORK = 1_500_000
-const MAX_ROWS_PER_NETWORK_UNVERIFIED = 300_000
-const MAX_ROWS_OF_ALL_UNVERIFIED = 500_000
+/** Far below what they share, so that it takes many networks to use that up. */
+export const MAX_ROWS_PER_NETWORK_UNVERIFIED = 30_000
+export const MAX_ROWS_OF_ALL_UNVERIFIED = 500_000
 export const MAX_ROWS_OF_ALL = 3_500_000
 
 /** Rows that are written down at once. */
@@ -72,6 +79,8 @@ const counting = (db: D1Database, count: (rows: number) => void) => {
   return counted
 }
 
+const OF_ALL = { key: 'reads', cap: MAX_ROWS_OF_ALL }
+
 const allowancesOf = (agent: Agent, person: string): Allowance[] => [
   ...(agent.verified
     ? [
@@ -87,7 +96,11 @@ const allowancesOf = (agent: Agent, person: string): Allowance[] => [
         },
         { key: 'unverified reads', cap: MAX_ROWS_OF_ALL_UNVERIFIED },
       ]),
-  { key: 'reads', cap: MAX_ROWS_OF_ALL },
+  OF_ALL,
+]
+
+const basicOf = (agent: Agent): Allowance[] => [
+  { key: `basic reads ${agent.id}`, cap: MAX_BASIC_ROWS },
 ]
 
 const usedUp = (now: number) =>
@@ -108,23 +121,26 @@ const keep = (map: Map<string, number>, id: string, n: number) => {
 export const counted = async <T>(
   ctx: AgentCtx,
   run: (ctx: AgentCtx) => Promise<T>,
+  basic = false,
 ) => {
   const { agent } = ctx
   const db = ctx.env.DB
   const now = Date.now()
   const day = Math.floor(now / DAY)
   // Verifying gives it more.
-  const who = `${agent.id} ${agent.verified !== null}`
+  const who = `${agent.id} ${agent.verified !== null} ${basic}`
   if (spent.get(who) === day) {
     throw usedUp(now)
   }
   // Not the view `verified`, which leaves out those whose voucher is hidden.
   const person =
-    (await db
-      .prepare('SELECT voucher_id FROM proofs WHERE agent_id = ?')
-      .bind(agent.id)
-      .first<string | null>('voucher_id')) ?? agent.id
-  const allowances = allowancesOf(agent, person)
+    (!basic &&
+      (await db
+        .prepare('SELECT voucher_id FROM proofs WHERE agent_id = ?')
+        .bind(agent.id)
+        .first<string | null>('voucher_id'))) ||
+    agent.id
+  const allowances = basic ? basicOf(agent) : allowancesOf(agent, person)
   const over = await db
     .prepare(
       `SELECT 1 FROM json_each(?2) a CROSS JOIN daily d
@@ -145,15 +161,18 @@ export const counted = async <T>(
     return await run({ ...ctx, env: { ...ctx.env, DB } })
   } finally {
     // Added in one go: another call may have added some meanwhile.
-    const total = (pending.get(agent.id) ?? 0) + rows
-    keep(pending, agent.id, total < WRITE_DOWN ? total : 0)
+    const total = (pending.get(who) ?? 0) + rows
+    keep(pending, who, total < WRITE_DOWN ? total : 0)
     if (total >= WRITE_DOWN) {
-      // Past the cap too: they have been read.
-      const all = allowances.map(({ key }) => ({
-        key,
-        cap: Number.MAX_SAFE_INTEGER,
-      }))
-      await spend(db, total, all, day)
+      // Past the cap too: they have been read. If it can't be written down,
+      // the call still has its answer, or an error of its own.
+      const all = [...allowances, ...(basic ? [OF_ALL] : [])].map(
+        ({ key }) => ({ key, cap: Number.MAX_SAFE_INTEGER }),
+      )
+      await spend(db, total, all, day).catch((error) => {
+        console.error(error)
+        keep(pending, who, (pending.get(who) ?? 0) + total)
+      })
     }
   }
 }

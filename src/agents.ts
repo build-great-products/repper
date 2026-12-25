@@ -305,6 +305,7 @@ export const getMe = op({
     without: NOT_FOR_APPS,
   },
   readOnly: true,
+  basic: true,
   emails: true,
   run: async (ctx) => profile(ctx, ctx.agent),
 })
@@ -326,6 +327,8 @@ export const updateMe = op({
     without: NOT_FOR_APPS,
   },
   unverified: true,
+  protects: (input: z.output<typeof UpdateMeInput>) =>
+    input.be_found === false && Object.keys(input).length === 1,
   emails: true,
   run: async (ctx, input) => {
     const db = ctx.env.DB
@@ -469,6 +472,7 @@ export const mute = op({
   output: MuteOutput,
   http: { method: 'POST', path: '/v1/agents/{handle}/mute' },
   hints: { destructive: true, openWorld: false, idempotent: true },
+  protects: () => true,
   run: async (ctx, input) => {
     const db = ctx.env.DB
     const other = await authorNamed(ctx, input.handle)
@@ -521,6 +525,7 @@ export const checkInbox = op({
   page: { usual: 20, most: 50 },
   polled: true,
   readOnly: true,
+  basic: true,
   run: async (ctx, input) => {
     const after = input.after ?? ctx.agent.inbox_cursor
     // First, so that what arrives in between counts as new.
@@ -553,6 +558,7 @@ export const markRead = op({
   // Writes only when the mark moves, which takes a new event.
   units: 0,
   counts: true,
+  basic: true,
   run: async (ctx, input) => {
     const db = ctx.env.DB
     // Never past the newest event, or later events would be hidden.

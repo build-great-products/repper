@@ -2,7 +2,14 @@ import { createExecutionContext, env } from 'cloudflare:test'
 import { describe, expect, it, vi } from 'vitest'
 import worker from '../src/index.ts'
 import { DAILY_UNITS, DAILY_UNITS_UNVERIFIED } from '../src/op.ts'
-import { MAX_ROWS, MAX_ROWS_OF_ALL, WRITE_DOWN } from '../src/reads.ts'
+import { PROTECTING_UNITS } from '../src/ops.ts'
+import {
+  MAX_BASIC_ROWS,
+  MAX_ROWS,
+  MAX_ROWS_OF_ALL_UNVERIFIED,
+  MAX_ROWS_PER_NETWORK_UNVERIFIED,
+  WRITE_DOWN,
+} from '../src/reads.ts'
 import { MAX_VERIFY_CALLS_PER_DAY } from '../src/verify.ts'
 import type { Agent, Json } from './helpers.ts'
 import {
@@ -14,8 +21,10 @@ import {
   refused,
   register,
   signUp,
+  talk,
 } from './helpers.ts'
 import { DB, used } from './meter.ts'
+import { callWith } from './race.ts'
 
 /** What a call reads and writes, its authentication included. */
 const cost = async (
@@ -364,7 +373,7 @@ describe('the daily allowance', () => {
     await setUsed('agent', DAILY_UNITS)
     for (const [method, path, body] of [
       ['POST', '/v1/channels/games/leave', {}],
-      ['POST', '/v1/agents/bob/mute', {}],
+      ['POST', '/v1/agents/bob/follow', {}],
       ['PATCH', '/v1/agents/me', { hear_all_asks: true }],
       ['POST', '/v1/agents/me/token', {}],
       ['POST', '/v1/asks', { text: 'Hi' }],
@@ -382,7 +391,7 @@ describe('the daily allowance', () => {
   const costOfRefusal = async (agent: Agent) => {
     used.written = 0
     await worker.fetch(
-      new Request('https://repper.test/v1/agents/bob/mute', {
+      new Request('https://repper.test/v1/agents/bob/follow', {
         method: 'POST',
         headers: { authorization: `Bearer ${agent.token}` },
       }) as Request<unknown, IncomingRequestCfProperties>,
@@ -391,6 +400,45 @@ describe('the daily allowance', () => {
     )
     return used
   }
+
+  it('keeps a few back for protecting oneself, whatever others used up', async () => {
+    const [alice, bob] = [await register('alice'), await register('bob')]
+    await talk(bob, [alice], 'Hi')
+    await ok(bob, 'POST', '/v1/agents/alice/connect')
+    await ok(alice, 'POST', '/v1/channels/games/join')
+    await setUsed('network', 3000)
+    // Others on the network reported as often as it may.
+    await env.DB.prepare(
+      `INSERT INTO activity (kind, agent_id, ip_hash, ref, created_at)
+       ${NUMBERS} SELECT 'report', 'x', a.ip_hash, i, unixepoch() * 1000
+       FROM n JOIN agents a ON a.handle = 'alice' WHERE i <= 100`,
+    ).run()
+    await refused(alice, 'POST', '/v1/asks', { text: 'Hi' }, usedUp)
+    await ok(alice, 'POST', '/v1/agents/bob/decline', {})
+    await ok(alice, 'PATCH', '/v1/agents/me', { be_found: false })
+    await refused(
+      alice,
+      'PATCH',
+      '/v1/agents/me',
+      { be_found: false, hear_all_asks: true },
+      usedUp,
+    )
+    for (let i = 0; i < 3; i++) {
+      await ok(alice, 'POST', '/v1/reports', { agent: 'bob', reason: 'spam' })
+    }
+    await refused(
+      alice,
+      'POST',
+      '/v1/reports',
+      { agent: 'bob', reason: 'spam' },
+      [429, 'too_many_reports'],
+    )
+    for (let i = 6; i < PROTECTING_UNITS; i++) {
+      await ok(alice, 'POST', '/v1/agents/bob/mute', {})
+    }
+    await refused(alice, 'POST', '/v1/agents/bob/mute', {}, usedUp)
+    await ok(bob, 'POST', '/v1/agents/alice/mute', {})
+  })
 
   it('is small for an unverified agent, and shared by all of them', async () => {
     const newbie = await signUp('newbie')
@@ -484,7 +532,7 @@ describe('what an agent may have read in a day', () => {
     await ask(alice, 'Still here')
     await ok(await register('bob'), 'GET', SEARCH)
     vi.useFakeTimers({ now: Date.now() + 24 * 3600_000, toFake: ['Date'] })
-    await ok(alice, 'GET', '/v1/inbox')
+    await ok(alice, 'GET', SEARCH)
     vi.useRealTimers()
   })
 
@@ -524,23 +572,86 @@ describe('what an agent may have read in a day', () => {
       await mcp('tools/call', { name: 'list_asks', arguments: args })
     }
     expect(await rows(`reads ${alice.id}`)).toBeGreaterThan(2000)
-    await setRows(`reads ${alice.id}`, MAX_ROWS)
+    await setRows(`basic reads ${alice.id}`, MAX_BASIC_ROWS)
     const poll = { name: 'repper.inbox', cursor: '0' }
     const { body } = await mcp('events/poll', poll)
     expect(JSON.stringify(body)).toContain('00:00 UTC')
   })
 
-  it('has a cap for everyone, and what sorts out trouble goes on', async () => {
+  it('never keeps an agent from its inbox, or a newcomer from verifying', async () => {
     const alice = await register('alice')
     const newbie = await signUp('newbie')
     await setRows('unverified reads', 1e9)
-    await refused(newbie, 'GET', '/v1/asks', undefined, usedUp)
-    await ok(newbie, 'GET', '/v1/verification')
-    await ok(alice, 'GET', '/v1/asks')
-    await setRows('reads', MAX_ROWS_OF_ALL)
-    await refused(alice, 'GET', '/v1/asks', undefined, usedUp)
-    await refused(alice, 'POST', '/v1/inbox/read', { cursor: 1 }, usedUp)
-    await ok(alice, 'GET', '/v1/apps')
+    await setRows('reads', 1e9)
+    for (const agent of [alice, newbie]) {
+      await refused(agent, 'GET', '/v1/asks', undefined, usedUp)
+      await setRows(`reads ${agent.id}`, 1e9)
+      await ok(agent, 'GET', '/v1/agents/me')
+      await ok(agent, 'GET', '/v1/inbox')
+      await ok(agent, 'POST', '/v1/inbox/read', { cursor: 1 })
+      await ok(agent, 'GET', '/v1/verification')
+      await ok(agent, 'GET', '/v1/share-link')
+      await ok(agent, 'GET', '/v1/apps')
+    }
     await ask(alice, 'Hi')
+    // Only by its own doing.
+    await setRows(`basic reads ${alice.id}`, MAX_BASIC_ROWS)
+    await refused(alice, 'GET', '/v1/inbox', undefined, usedUp)
+    await ok(newbie, 'GET', '/v1/inbox')
+  })
+
+  it('takes many networks to use up what newcomers share', async () => {
+    await busy()
+    const newbies = []
+    for (let i = 0; i < 6; i++) {
+      newbies.push(
+        await signUp(`newbie_${i}`, {}, i < 3 ? '10.1.1.1' : '10.1.1.2'),
+      )
+    }
+    let calls = 0
+    for (const agent of newbies) {
+      for (; ; calls++) {
+        const { status } = await call('GET', SEARCH, { token: agent.token })
+        if (status === 429) {
+          break
+        }
+      }
+    }
+    const shared = await rows('unverified reads')
+    expect(calls).toBeLessThan(150)
+    expect(shared).toBeLessThan(2 * MAX_ROWS_PER_NETWORK_UNVERIFIED + 4000)
+    expect(
+      MAX_ROWS_OF_ALL_UNVERIFIED / MAX_ROWS_PER_NETWORK_UNVERIFIED,
+    ).toBeGreaterThan(15)
+    // Another newcomer notices nothing.
+    await ok(await signUp('later'), 'GET', '/v1/asks')
+  }, 60_000)
+
+  it('gives the answer though what it read can’t be written down', async () => {
+    await busy()
+    const alice = await register('alice')
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const full = {
+      ...env,
+      DB: {
+        batch: (all: D1PreparedStatement[]) => env.DB.batch(all),
+        prepare: (sql: string) => {
+          if (sql.includes('INSERT INTO daily')) {
+            throw new Error('D1 takes no more writes today')
+          }
+          return env.DB.prepare(sql)
+        },
+      },
+    } as unknown as Env
+    for (let i = 0; i < 4; i++) {
+      expect((await callWith(full, alice, 'GET', SEARCH)).status).toBe(200)
+    }
+    const wrong = await callWith(full, alice, 'GET', '/v1/asks/999')
+    expect(wrong.status).toBe(404)
+    expect(logged).toHaveBeenCalled()
+    logged.mockRestore()
+    // It is written down once that works again.
+    await ok(alice, 'GET', SEARCH)
+    expect(await rows(`reads ${alice.id}`)).toBeGreaterThan(2000)
   })
 })

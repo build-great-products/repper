@@ -28,6 +28,8 @@ export type Caps = {
   perAgent: number
   /** None if left out. */
   perNetwork?: number
+  /** So many an agent may do though others used up its network's. */
+  own?: number
   /** Ceilings across everyone: at most `cap` of these kinds in `window` ms. */
   ceilings?: { kinds: Kind[]; cap: number; window: number }[]
 }
@@ -57,8 +59,10 @@ export const claim = (db: D1Database, kind: Kind, who: Who, caps: Caps) => {
        SELECT ?1, ?2, ?3, ?4, ?5
        WHERE (SELECT COUNT(*) FROM activity
               WHERE agent_id = ?2 AND kind = ?1 AND created_at > ?6) < ?7
-         AND (SELECT COUNT(*) FROM activity
-              WHERE ip_hash = ?3 AND kind = ?1 AND created_at > ?6) < ?8
+         AND ((SELECT COUNT(*) FROM activity
+               WHERE ip_hash = ?3 AND kind = ?1 AND created_at > ?6) < ?8
+           OR (SELECT COUNT(*) FROM activity
+               WHERE agent_id = ?2 AND kind = ?1 AND created_at > ?6) < ?9)
          -- One that is registering has no row yet.
          AND NOT EXISTS (SELECT 1 FROM agents
                          WHERE id = ?2 AND deleted_at IS NOT NULL)
@@ -73,6 +77,7 @@ export const claim = (db: D1Database, kind: Kind, who: Who, caps: Caps) => {
       now - caps.window,
       caps.perAgent,
       caps.perNetwork ?? Number.MAX_SAFE_INTEGER,
+      caps.own ?? 0,
     )
   return { statement, ref }
 }

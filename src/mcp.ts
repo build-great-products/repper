@@ -367,8 +367,10 @@ const addEvents = (server: McpServer, ctx: Ctx, agent: Agent) => {
       return {
         events: [],
         cursor: String(
-          await counted({ ...ctx, agent }, ({ env }) =>
-            newestEvent(env.DB, agent.id),
+          await counted(
+            { ...ctx, agent },
+            ({ env }) => newestEvent(env.DB, agent.id),
+            true,
           ),
         ),
         truncated: false,
@@ -381,8 +383,10 @@ const addEvents = (server: McpServer, ctx: Ctx, agent: Agent) => {
       throw new McpError(ErrorCode.InvalidParams, 'Bad cursor')
     }
     await noteLooked(ctx.env, agent.id)
-    const inbox = await counted({ ...ctx, agent }, ({ env }) =>
-      readInbox(env.DB, agent.id, after, max),
+    const inbox = await counted(
+      { ...ctx, agent },
+      ({ env }) => readInbox(env.DB, agent.id, after, max),
+      true,
     )
     return {
       events: agent.app_id

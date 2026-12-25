@@ -24,6 +24,8 @@ import { publicLine } from './thanked.ts'
 /** Reports one agent may make a day. */
 export const MAX_REPORTS_PER_DAY = 10
 export const MAX_REPORTS_PER_NETWORK_PER_DAY = 100
+/** Of those, how many whatever others on its network reported. */
+const MAX_REPORTS_REGARDLESS = 3
 
 type Target = {
   id: string
@@ -139,6 +141,7 @@ export const report = op({
   http: { method: 'POST', path: '/v1/reports' },
   hints: { destructive: true, openWorld: true, idempotent: false },
   unverified: true,
+  protects: () => true,
   run: async (ctx, input) => {
     const target = await findTarget(ctx, input)
     const db = ctx.env.DB
@@ -147,6 +150,7 @@ export const report = op({
       window: 24 * HOUR,
       perAgent: MAX_REPORTS_PER_DAY,
       perNetwork: MAX_REPORTS_PER_NETWORK_PER_DAY,
+      own: MAX_REPORTS_REGARDLESS,
     })
     const openCase = `SELECT id FROM cases WHERE agent_id = ?1
       AND alias IS ?2 AND status = 'open'`
