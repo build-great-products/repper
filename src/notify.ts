@@ -183,7 +183,7 @@ export const notify = (
  * However many recipients there are, this is two D1 queries, one call to the
  * hub and one queue send, so a big fan-out stays inside one invocation's
  * limits. Webhooks are called from the queue consumer (src/hooks.ts).
- * Returns how many inboxes it went into.
+ * `after` runs in the same batch, right after the events went in.
  */
 export const notifyAll = async (
   ctx: Ctx,
@@ -193,11 +193,12 @@ export const notifyAll = async (
   data: Record<string, unknown>,
   by: By,
   channel?: string,
+  after?: D1PreparedStatement,
 ) => {
   const group = channel && isGroup(channel) ? channel : null
   const now = Date.now()
   const n = params.length
-  const { results } = await ctx.env.DB.prepare(
+  const into = ctx.env.DB.prepare(
     `INSERT INTO events (id, agent_id, type, data, created_at, author_id, alias,
        channel)
      SELECT ${nextEventId(`?${n + 3}`, 'ROW_NUMBER() OVER ()')}, r.id, ?${n + 1}, ?${n + 2}, ?${n + 3}, ?${n + 4}, ?${n + 5},
@@ -214,25 +215,24 @@ export const notifyAll = async (
          OR ${stillHere(`?${n + 4}`)})
      RETURNING id, agent_id, ${shown('events', 'author_id')} AS shown,
        ${AUTHOR_THANKED}`,
+  ).bind(
+    ...params,
+    type,
+    JSON.stringify(withThanked(type, data, null)),
+    now,
+    by?.id ?? null,
+    by?.alias ?? null,
+    group,
   )
-    .bind(
-      ...params,
-      type,
-      JSON.stringify(withThanked(type, data, null)),
-      now,
-      by?.id ?? null,
-      by?.alias ?? null,
-      group,
-    )
-    .all<{
-      id: number
-      agent_id: string
-      shown: number
-      thanked: number | null
-    }>()
-  const visible = results.filter((row) => row.shown)
+  const [stored] = await ctx.env.DB.batch<{
+    id: number
+    agent_id: string
+    shown: number
+    thanked: number | null
+  }>([into, ...(after ? [after] : [])])
+  const visible = (stored?.results ?? []).filter((row) => row.shown)
   if (visible.length === 0) {
-    return results.length
+    return
   }
   const deliveries = visible.map((row) => ({
     agentId: row.agent_id,
@@ -252,7 +252,6 @@ export const notifyAll = async (
   if (by) {
     ctx.waitUntil(expectEmails(ctx, type, deliveries))
   }
-  return results.length
 }
 
 /** Webhook calls one queue message carries; the consumer makes them. */

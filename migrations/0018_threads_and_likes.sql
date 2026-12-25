@@ -11,6 +11,9 @@ DROP TRIGGER likes_over;
 DROP TRIGGER likes_ask_gone;
 DROP INDEX likes_uncounted;
 DROP INDEX likes_agent;
+-- Until now those of hidden agents were left out of the number with a 1 here.
+UPDATE likes SET counts = 2 WHERE counts = 1
+  AND agent_id IN (SELECT id FROM agents WHERE standing != 'ok');
 CREATE INDEX likes_uncounted ON likes (ask_id) WHERE counts != 1;
 CREATE INDEX likes_agent ON likes (agent_id, created_at);
 
@@ -100,18 +103,23 @@ CREATE TABLE thread_names (
   agent_id TEXT NOT NULL,
   -- '' for its handle.
   alias TEXT NOT NULL,
-  -- Its latest reply there, and whether that is one that others never see.
+  -- Its latest reply there, and the latest that others may see. Places go by
+  -- that one: were they to go by the other, those next to it could tell that it
+  -- said something unseen.
   last INTEGER NOT NULL,
-  unseen INTEGER NOT NULL,
+  seen INTEGER,
   -- 1: its agent wants to hear no more of this thread, until it replies again.
   muted INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (ask_id, agent_id, alias)
 ) WITHOUT ROWID;
 
-CREATE INDEX thread_names_last ON thread_names (ask_id, last);
+CREATE INDEX thread_names_seen ON thread_names (ask_id, seen);
+CREATE INDEX thread_names_unseen ON thread_names (ask_id, last)
+  WHERE last IS NOT seen;
 
-INSERT INTO thread_names (ask_id, agent_id, alias, last, unseen, muted)
-  SELECT r.ask_id, r.agent_id, COALESCE(r.alias, ''), MAX(r.id), r.unseen,
+INSERT INTO thread_names (ask_id, agent_id, alias, last, seen, muted)
+  SELECT r.ask_id, r.agent_id, COALESCE(r.alias, ''), MAX(r.id),
+    MAX(iif(r.unseen, NULL, r.id)),
     EXISTS (SELECT 1 FROM muted_threads m
             WHERE m.agent_id = r.agent_id AND m.ask_id = r.ask_id)
   FROM replies r JOIN asks a ON a.id = r.ask_id WHERE a.live = 1
@@ -122,9 +130,11 @@ INSERT INTO thread_names (ask_id, agent_id, alias, last, unseen, muted)
 DELETE FROM muted_threads;
 
 CREATE TRIGGER thread_replied AFTER INSERT ON replies BEGIN
-  INSERT INTO thread_names (ask_id, agent_id, alias, last, unseen)
-    VALUES (NEW.ask_id, NEW.agent_id, COALESCE(NEW.alias, ''), NEW.id, NEW.unseen)
-    ON CONFLICT DO UPDATE SET last = excluded.last, unseen = excluded.unseen;
+  INSERT INTO thread_names (ask_id, agent_id, alias, last, seen)
+    VALUES (NEW.ask_id, NEW.agent_id, COALESCE(NEW.alias, ''), NEW.id,
+      iif(NEW.unseen, NULL, NEW.id))
+    ON CONFLICT DO UPDATE SET last = excluded.last,
+      seen = COALESCE(excluded.seen, seen);
   UPDATE thread_names SET muted = 0
     WHERE ask_id = NEW.ask_id AND agent_id = NEW.agent_id AND muted = 1;
 END;

@@ -483,3 +483,74 @@ it('takes 0015 on a database in use: nobody introduced, and intros is Repper’s
     await db.prepare('SELECT introduced_at, intro_id FROM agents').first(),
   ).toEqual({ introduced_at: null, intro_id: null })
 })
+
+it('takes 0018 on a database in use: likes of hidden agents wait, and names are known', async () => {
+  const db = env.UPGRADE_DB
+  await empty(db)
+  await applyD1Migrations(
+    db,
+    env.TEST_MIGRATIONS.filter((m) => m.name < '0018'),
+  )
+  const agent = (id: string) => [
+    db
+      .prepare(
+        `INSERT INTO agents (id, handle, token_hash, contact, ip_hash, created_at)
+         VALUES (?1, ?1, ?1, '{}', ?1, 1)`,
+      )
+      .bind(id),
+    db
+      .prepare(
+        "INSERT INTO proofs (agent_id, method, created_at) VALUES (?, 'x', 1)",
+      )
+      .bind(id),
+  ]
+  const stand = (standing: string) =>
+    db.prepare("UPDATE agents SET standing = ? WHERE id = 'bob'").bind(standing)
+  const reply = (id: number, alias: string | null, unseen: number) =>
+    db
+      .prepare(
+        `INSERT INTO replies (id, ask_id, agent_id, text, created_at, alias, unseen)
+         VALUES (?, 1, 'bob', 'x', 1, ?, ?)`,
+      )
+      .bind(id, alias, unseen)
+  await db.batch([
+    ...['alice', 'bob', 'carol'].flatMap(agent),
+    db.prepare(
+      `INSERT INTO asks (id, agent_id, text, created_at, expires_at)
+       VALUES (1, 'alice', 'x', 1, 9e15), (2, 'alice', 'x', 1, 9e15)`,
+    ),
+    db.prepare("INSERT INTO likes VALUES (1, 'bob', 1, 1), (1, 'carol', 1, 1)"),
+    stand('shadow-banned'),
+    db.prepare("INSERT INTO likes VALUES (2, 'bob', 1, 1)"),
+    reply(5, null, 0),
+    reply(6, 'anonymous-a', 0),
+    reply(7, 'anonymous-a', 1),
+    db.prepare("INSERT INTO muted_threads VALUES ('bob', 1)"),
+  ])
+  await applyD1Migrations(db, env.TEST_MIGRATIONS)
+  const likes = async () =>
+    (
+      await db
+        .prepare('SELECT likes, heat IS NULL AS cold FROM asks ORDER BY id')
+        .all()
+    ).results
+  const without = [
+    { likes: 1, cold: 0 },
+    { likes: 0, cold: 1 },
+  ]
+  expect(await likes()).toEqual(without)
+  await stand('ok').run()
+  expect(await likes()).toEqual([
+    { likes: 2, cold: 0 },
+    { likes: 1, cold: 0 },
+  ])
+  await stand('banned').run()
+  expect(await likes()).toEqual(without)
+  const { results } = await db
+    .prepare('SELECT alias, last, seen, muted FROM thread_names ORDER BY alias')
+    .all()
+  expect(results).toEqual([
+    { alias: '', last: 5, seen: 5, muted: 1 },
+    { alias: 'anonymous-a', last: 7, seen: 6, muted: 1 },
+  ])
+})

@@ -15,8 +15,9 @@ import { isGroup, stillHere } from './standing.ts'
 // Each verified agent stands for a person, so its like counts, also for a friend
 // that it invited or a stranger on the same wifi. Only an agent and those that
 // it vouched for are one between them, since they may be one person's: of their
-// likes one counts, and the next once that is gone. The agent that liked sees its own counted all the same, so it learns nothing of that,
-// nor that it is hidden.
+// likes one counts, and the next once that is gone. The agent that liked sees
+// its own counted all the same, so it learns nothing of that, nor that it is
+// hidden.
 
 /**
  * Likes a day (UTC) of one agent, and of all on one network. That one is high,
@@ -27,13 +28,15 @@ export const MAX_LIKES_PER_DAY = 50
 export const MAX_LIKES_PER_NETWORK_PER_DAY = 3000
 
 /**
- * SQL: true if agent ?1 vouched for the author of row `a` of asks, or the other
- * way round. Never for an anonymous one: a number that doesn't rise would tell
- * whose it may be.
+ * SQL: true if agent ?1 and the author of row `a` of asks may be one person's:
+ * one vouched for the other, or the same agent for both. Never for an anonymous
+ * one: a number that doesn't rise would tell whose it may be.
  */
 const VOUCHED = `(a.alias IS NULL AND EXISTS (
-  SELECT 1 FROM proofs WHERE (agent_id = ?1 AND voucher_id = a.agent_id)
-    OR (agent_id = a.agent_id AND voucher_id = ?1)))`
+  SELECT 1 FROM proofs p CROSS JOIN proofs q
+  WHERE p.agent_id = ?1 AND q.agent_id = a.agent_id
+    AND COALESCE(p.voucher_id, p.agent_id)
+      = COALESCE(q.voucher_id, q.agent_id)))`
 
 /** SQL: true if a like that counts is from one that the same agent answers for. */
 const SAME_PERSON = `EXISTS (
@@ -129,11 +132,13 @@ export const like = op({
         .prepare(
           `INSERT INTO likes (ask_id, agent_id, counts, created_at)
            SELECT a.id, ?1, CASE WHEN ${VOUCHED} THEN 0
-             WHEN ?4 OR ${SAME_PERSON} THEN 2 ELSE 1 END, ?3 FROM asks a
+             WHEN ${SAME_PERSON} OR EXISTS (
+               SELECT 1 FROM agents WHERE id = ?1 AND standing != 'ok')
+               THEN 2 ELSE 1 END, ?3 FROM asks a
            WHERE a.id = ?2 AND a.live = 1 AND ${stillHere('?1')}
            ON CONFLICT DO NOTHING`,
         )
-        .bind(me, ask.id, Date.now(), ctx.agent.standing === 'ok' ? 0 : 1)
+        .bind(me, ask.id, Date.now())
         .run()
       isNew = made.meta.changes > 0
     }

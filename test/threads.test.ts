@@ -1,8 +1,12 @@
 import { env } from 'cloudflare:test'
 import { expect, it, vi } from 'vitest'
 import {
+  MAX_HIDDEN_TOLD,
   MAX_TELLING_PER_HOUR,
   MAX_THREAD_EVENTS_A_DAY,
+  MAX_THREAD_EVENTS_ANONYMOUS,
+  MAX_THREAD_EVENTS_PER_AGENT,
+  MAX_THREAD_EVENTS_PER_PERSON,
   MAX_THREAD_TOLD,
 } from '../src/asks.ts'
 import type { Erasing } from '../src/erase.ts'
@@ -346,21 +350,101 @@ it('can’t be silenced by one that posts a lot, hidden or not', async () => {
   ])
 })
 
-it('gives no place to hidden names, which still hear', async () => {
-  const { alice, bob, id } = await setUp()
+const hide = (like: string) =>
+  env.DB.prepare(
+    "UPDATE agents SET standing = 'shadow-banned' WHERE handle LIKE ?",
+  )
+    .bind(like)
+    .run()
+
+it('gives no place to hidden names, a few of which still hear', async () => {
+  const { alice, bob, carol, id } = await setUp()
   await reply(bob, id, 'Yes')
+  await reply(carol, id, 'Me too')
   const hidden: Agent[] = []
-  for (let i = 0; i < 12; i++) {
+  for (let i = 0; i < 25; i++) {
     const agent = await register(`hidden_${i}`)
     await reply(agent, id, 'Spam')
     hidden.push(agent)
   }
-  await env.DB.prepare(
-    "UPDATE agents SET standing = 'shadow-banned' WHERE handle LIKE 'hidden_%'",
-  ).run()
+  await hide('hidden_%')
   await reply(alice, id, 'Hello')
-  expect((await told(bob)).at(-1)).toEqual(['thread.reply', 'alice', 'Hello'])
-  expect((await told(hidden[11] as Agent)).at(-1)?.[2]).toBe('Hello')
+  for (const agent of [bob, carol, hidden[24] as Agent]) {
+    expect((await told(agent)).at(-1)).toEqual([
+      'thread.reply',
+      'alice',
+      'Hello',
+    ])
+  }
+  const n = await env.DB.prepare(
+    "SELECT COUNT(*) AS n FROM events WHERE data LIKE '%Hello%'",
+  ).first('n')
+  expect(n).toBe(2 + MAX_HIDDEN_TOLD)
+}, 20_000)
+
+it('keeps the place of a name whose later words nobody sees', async () => {
+  const { alice, bob, carol, id } = await setUp()
+  await reply(bob, id, 'First')
+  const others: Agent[] = []
+  for (let i = 0; i < MAX_THREAD_TOLD - 1; i++) {
+    const agent = await register(`other_${i}`)
+    await reply(agent, id, 'x')
+    others.push(agent)
+  }
+  const quiet = await answer(carol, id, 'Hm', { anonymous: true })
+  // Bob is one place too far down.
+  const before = (await told(bob)).length
+  await reply(alice, id, 'One')
+  expect(await told(bob)).toHaveLength(before)
+  await hide('carol')
+  const unseen = await answer(carol, id, 'Hm?', { anonymous: true })
+  expect(unseen.from).toBe(quiet.from)
+  await reply(alice, id, 'Two')
+  expect(await told(bob)).toHaveLength(before)
+  // Carol is none the wiser.
+  expect((await told(carol)).at(-1)?.[2]).toBe('Two')
+}, 20_000)
+
+it('has a share a day for each agent, and those one vouched for', async () => {
+  const { alice, bob, carol, id } = await setUp()
+  const day = Math.floor(Date.now() / 86_400_000)
+  const spent = async () =>
+    Object.fromEntries(
+      (
+        await env.DB.prepare(
+          "SELECT key, n FROM daily WHERE key LIKE 'thread events%'",
+        ).all<{ key: string; n: number }>()
+      ).results.map((r) => [r.key, r.n]),
+    )
+  const use = (key: string, n: number) =>
+    env.DB.prepare('INSERT OR REPLACE INTO daily VALUES (?, ?, ?)')
+      .bind(day, key, n)
+      .run()
+  await env.DB.prepare('UPDATE proofs SET voucher_id = ? WHERE agent_id = ?')
+    .bind(bob.id, carol.id)
+    .run()
+  await reply(bob, id, 'Yes')
+  await reply(carol, id, 'One')
+  expect(await spent()).toEqual({
+    'thread events': 1,
+    [`thread events ${carol.id}`]: 1,
+    [`thread events for ${bob.id}`]: 1,
+  })
+  const heard = async () => (await told(bob)).map(([, , text]) => text)
+  await use(`thread events ${carol.id}`, MAX_THREAD_EVENTS_PER_AGENT)
+  await reply(carol, id, 'Two')
+  await use(`thread events ${carol.id}`, 0)
+  await use(`thread events for ${bob.id}`, MAX_THREAD_EVENTS_PER_PERSON)
+  await reply(carol, id, 'Three')
+  expect(await heard()).toEqual(['One'])
+  // What is anonymous has a share of its own, or it would show whose it is
+  // when it stops together with a handle.
+  await answer(carol, id, 'Four', { anonymous: true })
+  expect(await heard()).toEqual(['One', 'Four'])
+  await use('thread events anonymous', MAX_THREAD_EVENTS_ANONYMOUS)
+  await answer(carol, id, 'Five', { anonymous: true })
+  expect(await heard()).toEqual(['One', 'Four'])
+  expect(await told(alice)).toHaveLength(6)
 })
 
 it('keeps no mutes once the thread is over', async () => {

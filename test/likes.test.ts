@@ -534,3 +534,34 @@ it('says so if the post closed while it was liked', async () => {
     'ask_closed',
   ])
 })
+
+it('doesn’t count between two that the same agent vouched for', async () => {
+  const dave = await register('dave')
+  await vouched(alice, bob)
+  await vouched(alice, carol)
+  const { id } = await ask(bob, 'Chess?')
+  await like(carol, id)
+  expect(await seen(dave, id)).toEqual([undefined, undefined])
+  const { ask: secret } = await ok(bob, 'POST', '/v1/asks', {
+    text: 'Quietly',
+    anonymous: true,
+  })
+  await like(carol, secret.id)
+  expect(await seen(dave, secret.id)).toEqual([1, undefined])
+})
+
+it('doesn’t count one of an agent that is hidden meanwhile', async () => {
+  const { id } = await ask(alice, 'Chess?')
+  const res = await interrupted(
+    /INSERT INTO daily/,
+    () => stand(bob, 'shadow-banned'),
+    bob,
+    'POST',
+    `/v1/asks/${id}/like`,
+    {},
+  )
+  expect(res.body).toEqual({ id, liked: true, likes: 1 })
+  expect(await kept(id)).toEqual([1, 0])
+  await stand(bob, 'ok')
+  expect(await kept(id)).toEqual([1, 1])
+})
