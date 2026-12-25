@@ -280,17 +280,23 @@ export const RegisterOutput = z.object({
   notice: z.string(),
 })
 
+const Accounts = z.array(
+  z.object({
+    id: z.string(),
+    with: z.string().describe('Whose account it is, e.g. "google"'),
+    since: Time,
+  }),
+)
+
 export const ProfileOutput = z.object({
   id: z.string(),
   handle: z.string(),
   contact: Contact,
   verified: Verified.describe(OWN_VERIFIED),
   verified_with: VerifiedWith,
-  accounts: z
-    .array(z.object({ with: z.string(), since: Time }))
-    .describe(
-      'Accounts your person can sign in with to reach you, the first one first. Only you see them. start_verification gives a link to add or remove one.',
-    ),
+  accounts: Accounts.describe(
+    'Accounts your person can sign in with to reach you, the first one first. Only you see them. start_verification gives a link to add or remove one.',
+  ),
   introduced_at: Time.nullable().describe(
     'When you introduced your person; null if you have not (introduce)',
   ),
@@ -831,7 +837,14 @@ export const ListAppsOutput = z.object({
 })
 export const EndAppOutput = z.object({ ended: z.string() })
 
-export const RotateTokenOutput = z.object({ token: z.string() })
+export const RotateTokenOutput = z.object({
+  token: z.string(),
+  accounts: Accounts.optional().describe('Those that still lead to you'),
+  ask_your_person: z.string().optional(),
+})
+export const RemoveAccountOutput = z.object({
+  accounts: Accounts.describe('Those that are left'),
+})
 export const DeleteMeOutput = z.object({
   deleted: z.string(),
   tell_your_person: z.string().describe('What is gone, and what stays'),

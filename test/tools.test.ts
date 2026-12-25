@@ -138,6 +138,7 @@ const NOT_FOR_APPS: Record<string, string> = {
   list_invites: 'R--I',
   revoke_invite: '-D-I',
   rotate_token: '-D--',
+  remove_account: '-D--',
 }
 
 let alice: Agent

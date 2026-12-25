@@ -1,7 +1,12 @@
 import { z } from 'zod'
 import type { Waiting } from './account-pages.ts'
-import { addByCode } from './account-pages.ts'
-import { ADDING, accountsOf } from './accounts.ts'
+import { addByCode, tellOfAccount } from './account-pages.ts'
+import {
+  accountsOf,
+  accountsShown,
+  formId,
+  takeBackAccount,
+} from './accounts.ts'
 import { actor, claim, spend } from './activity.ts'
 import { otherAgent } from './agents.ts'
 import type { Agent } from './db.ts'
@@ -24,12 +29,14 @@ import {
 import {
   FinishVerificationOutput,
   ListVerificationMethodsOutput,
+  RemoveAccountOutput,
   StartVerificationOutput,
   VouchOutput,
 } from './responses.ts'
 import {
   FinishVerificationInput,
   HandleInput,
+  RemoveAccountInput,
   StartVerificationInput,
 } from './schemas.ts'
 import { shareLink } from './share.ts'
@@ -55,6 +62,8 @@ export const MAX_CHECKS_PER_NETWORK_PER_HOUR = 50
 /** Calls to start and finish a verification one agent may make a day. */
 export const MAX_VERIFY_CALLS_PER_DAY = 30
 export const MAX_VERIFY_CALLS_PER_NETWORK_PER_DAY = 200
+/** Links to add an account by that one app may ask for a day. */
+export const MAX_LINKS_PER_APP = 5
 /** Agents one agent may vouch for in VOUCH_WINDOW. */
 export const MAX_VOUCHES = 5
 const VOUCH_WINDOW = 30 * 24 * HOUR
@@ -125,9 +134,7 @@ const store = (
     `INSERT INTO verification_codes (agent_id, method, code, identity, expires_at)
      SELECT ?1, ?2, ?3, ?4, ?5 WHERE ${stillHere('?1')} ON CONFLICT (agent_id) DO UPDATE
        SET method = ?2, code = ?3, identity = ?4, expires_at = ?5,
-         state = NULL, browser = NULL, holder = NULL, holder_until = NULL,
-         shown = NULL, email_hash = NULL, email = NULL, name_hash = NULL,
-         told = NULL, tries = CASE WHEN code = ?3 THEN tries ELSE 0 END`,
+         state = NULL, browser = NULL, tries = CASE WHEN code = ?3 THEN tries ELSE 0 END`,
   )
     .bind(ctx.agent.id, method, code, identity, expiresAt)
     .run()
@@ -226,7 +233,35 @@ const linkToAdd = async (ctx: AgentCtx) => {
   const token = newLink()
   const expiresAt = Date.now() + LINK_TTL
   const accounts = await accountsOf(ctx.env.DB, ctx.agent.id)
-  await store(ctx, ADDING, await sha256(token), null, expiresAt)
+  const db = ctx.env.DB
+  const app = ctx.agent.app_id ?? ''
+  // Each app has a few of its own, and one link: whatever a bad one does, the
+  // agent's own token and the other apps can still get theirs.
+  if (app) {
+    const allowed = await spend(db, 1, [
+      { key: `verify app ${app}`, cap: MAX_LINKS_PER_APP },
+    ])
+    if (!allowed) {
+      throw new ApiError(
+        429,
+        'too_many_checks',
+        `At most ${MAX_LINKS_PER_APP} links a day (UTC) for one app`,
+      )
+    }
+  } else {
+    await takeCall(ctx)
+  }
+  await db.batch([
+    db
+      .prepare('DELETE FROM account_links WHERE agent_id = ? AND by_app = ?')
+      .bind(ctx.agent.id, app),
+    db
+      .prepare(
+        `INSERT INTO account_links (code, agent_id, by_app, expires_at)
+         SELECT ?1, ?2, ?3, ?4 WHERE ${stillHere('?2')}`,
+      )
+      .bind(await sha256(token), ctx.agent.id, app, expiresAt),
+  ])
   return {
     method: METHOD,
     url: `${ctx.origin}/accounts/${token}`,
@@ -308,7 +343,6 @@ export const startVerification = op({
   run: async (ctx, input) => {
     const names = signInNames(ctx.env)
     if (names && input.method === METHOD && isProven(ctx.agent)) {
-      await takeCall(ctx)
       return linkToAdd(ctx)
     }
     checkUnproven(ctx.agent)
@@ -378,10 +412,15 @@ const notStarted = () =>
   )
 
 /** Takes one of a code's tries, and says how many it has had. */
-const takeTry = async (ctx: AgentCtx, started: Started, then: string) => {
+const takeTry = async (
+  ctx: AgentCtx,
+  started: { code: string },
+  then: string,
+  table: 'verification_codes' | 'account_links' = 'verification_codes',
+) => {
   // Counted before asking, so that calls at once can't get more tries.
   const tries = await ctx.env.DB.prepare(
-    `UPDATE verification_codes SET tries = tries + 1
+    `UPDATE ${table} SET tries = tries + 1
      WHERE agent_id = ? AND code = ? AND tries < ${MAX_TRIES_PER_CODE}
      RETURNING tries`,
   )
@@ -483,13 +522,12 @@ const proofOf = (
 const finishAdding = async (ctx: AgentCtx, digits: string) => {
   await takeCall(ctx)
   const row = await ctx.env.DB.prepare(
-    `SELECT code, identity, holder, told, method, expires_at
-     FROM verification_codes
-     WHERE agent_id = ?1 AND method = '${ADDING}' AND expires_at > ?2
+    `SELECT code, identity, holder, told FROM account_links
+     WHERE agent_id = ?1 AND by_app = '' AND expires_at > ?2
        AND holder_until > ?2`,
   )
     .bind(ctx.agent.id, Date.now())
-    .first<Waiting & Started>()
+    .first<Waiting>()
   const wrong = (left = '') =>
     new ApiError(
       422,
@@ -503,6 +541,7 @@ const finishAdding = async (ctx: AgentCtx, digits: string) => {
     ctx,
     row,
     'Call start_verification for a new link',
+    'account_links',
   )
   const added = await addByCode(ctx, ctx.agent.id, row, digits)
   if (!added) {
@@ -611,6 +650,43 @@ export const toIntroduce = (agent: Agent | null) =>
           'You are verified. Next, introduce your person with `introduce`, once your person has said yes to the draft.',
       }
     : {}
+
+/** For the agent's own token, to undo what only took that token. */
+export const removeOwnAccount = op({
+  name: 'remove_account',
+  title: 'Remove an account that a code added',
+  description: `Removes your first account, if that account was added by code in the last 14 days. Use \`remove_account\` when your person didn't add the account. Accounts added later are removed too, and apps connected with any of these accounts are disconnected. \`remove_account\` needs your own token. A connected app can't call \`remove_account\`.`,
+  input: RemoveAccountInput,
+  output: RemoveAccountOutput,
+  http: { method: 'POST', path: '/v1/accounts/remove' },
+  hints: { destructive: true, openWorld: false, idempotent: false },
+  // An app came by an account, and could shut out the others.
+  notForApps: true,
+  protects: () => true,
+  run: async (ctx, input) => {
+    const db = ctx.env.DB
+    const accounts = await accountsOf(db, ctx.agent.id)
+    const ids = await Promise.all(accounts.map((a) => formId(a.identity)))
+    const account = accounts[ids.indexOf(input.account)]
+    if (
+      !account ||
+      !(await takeBackAccount(db, ctx.agent.id, account.identity))
+    ) {
+      throw new ApiError(
+        403,
+        'not_by_you',
+        `\`remove_account\` can't remove this account. Your person can remove the account with a link from \`start_verification\`. If your person can't, write to the people who run Repper.`,
+      )
+    }
+    await tellOfAccount(
+      ctx,
+      ctx.agent.id,
+      'account.removed',
+      account.identity,
+    ).catch(console.error)
+    return { accounts: await accountsShown(db, ctx.agent.id) }
+  },
+})
 
 export const vouch = op({
   name: 'vouch',

@@ -71,6 +71,7 @@ import { removeThanks, takeBackThanks, thank } from './thanks.ts'
 import {
   finishVerification,
   listVerificationMethods,
+  removeOwnAccount,
   startVerification,
   vouch,
 } from './verify.ts'
@@ -87,6 +88,7 @@ export const ops: Op[] = [
   listVerificationMethods,
   startVerification,
   finishVerification,
+  removeOwnAccount,
   vouch,
   listChannels,
   getActivity,

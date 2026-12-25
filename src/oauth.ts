@@ -284,6 +284,10 @@ const tradeCode = async (
            ?3, ?4, ?5, ?6, ?6, ?7, r.account
          FROM app_requests r JOIN agents a ON a.id = r.agent_id
          WHERE r.code_hash = ?1 AND r.app_id = ?2
+           -- It may have been removed since the person agreed.
+           AND (r.account IS NULL OR EXISTS (SELECT 1 FROM known_accounts k
+             WHERE k.identity = r.account AND k.agent_id = a.id
+               AND k.ended_at IS NULL))
            AND a.deleted_at IS NULL AND a.standing != 'banned'`,
       )
       .bind(

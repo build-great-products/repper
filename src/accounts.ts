@@ -1,5 +1,5 @@
 import { sha256 } from './db.ts'
-import { iso } from './op.ts'
+import { HOUR, iso } from './op.ts'
 import { PROVIDERS } from './signin.ts'
 
 // The accounts that lead to an agent. The first may have verified it
@@ -21,11 +21,13 @@ import { PROVIDERS } from './signin.ts'
 // An account belongs to one agent, ever, and so does an email address. Whoever
 // adds one that is taken hears so, but not whose it is.
 
-/** The method of such a link in `verification_codes`. */
-export const ADDING = 'account'
-/** Accounts one agent can have, and rows in all, removed ones included. */
+/** Accounts one agent can have. Those that were removed don't count. */
 export const MAX_ACCOUNTS = 10
-const MAX_ROWS = 30
+/**
+ * How long an agent can take back, with its own token, an account that was added
+ * by a code. That took no more than the token, which may be stolen.
+ */
+export const TAKE_BACK_FOR = 14 * 24 * HOUR
 /** How long what a browser showed counts, and a code to be told. */
 export const PROOF_TTL = 15 * 60 * 1000
 export const TOLD_TTL = 60 * 60 * 1000
@@ -43,6 +45,7 @@ export type Account = {
   provider: string
   email: string | null
   created_at: number
+  by_code: number
   first: number
 }
 
@@ -50,7 +53,8 @@ export type Account = {
 export const accountsOf = async (db: D1Database, agentId: string) => {
   const { results } = await db
     .prepare(
-      `SELECT identity, ${PROVIDER} AS provider, email, created_at, first
+      `SELECT identity, ${PROVIDER} AS provider, email, created_at,
+         by_code, first
        FROM known_accounts WHERE agent_id = ? AND ${LEADS}
        ORDER BY first DESC, created_at, identity`,
     )
@@ -61,10 +65,13 @@ export const accountsOf = async (db: D1Database, agentId: string) => {
 
 /** The same for its agent: which kinds, and since when. */
 export const accountsShown = async (db: D1Database, agentId: string) =>
-  (await accountsOf(db, agentId)).map((a) => ({
-    with: a.provider,
-    since: iso(a.created_at),
-  }))
+  Promise.all(
+    (await accountsOf(db, agentId)).map(async (a) => ({
+      id: await formId(a.identity),
+      with: a.provider,
+      since: iso(a.created_at),
+    })),
+  )
 
 /** A name for an account in a form, which says nothing about it. */
 export const formId = async (identity: string) =>
@@ -72,7 +79,9 @@ export const formId = async (identity: string) =>
 
 /** An address so that its owner can tell it from their others. */
 export const masked = (address: string) =>
-  address.replace(/^(.)(?:[^@]*(?=[^@]@))?/u, '$1•••')
+  /^[^@]{0,3}@/u.test(address)
+    ? address.replace(/^(.)[^@]*/u, '$1•••')
+    : address.replace(/^(.)[^@]*(?=[^@]@)/u, '$1•••')
 
 /**
  * SQL, for the columns `email` and `provider`: where to write to the person of
@@ -129,10 +138,11 @@ export const addAccount = async (
     db
       .prepare(
         `INSERT INTO accounts (identity, agent_id, email_hash, email, name_hash,
-           created_at)
-         SELECT v.identity, v.agent_id, v.email_hash, v.email, v.name_hash, ?3
-         FROM verification_codes v JOIN agents a ON a.id = v.agent_id
-         WHERE v.code = ?1 AND v.method = '${ADDING}' AND v.identity = ?2
+           created_at, by_code)
+         SELECT v.identity, v.agent_id, v.email_hash, v.email, v.name_hash, ?3,
+           v.shown IS NULL
+         FROM account_links v JOIN agents a ON a.id = v.agent_id
+         WHERE v.code = ?1 AND v.identity = ?2
            AND v.expires_at > ?3 AND v.holder_until > ?3
            AND a.deleted_at IS NULL AND a.standing != 'banned'
            -- What it was shown by may have been removed meanwhile.
@@ -149,19 +159,18 @@ export const addAccount = async (
            AND (SELECT COUNT(*) FROM known_accounts n
                 WHERE n.agent_id = v.agent_id AND n.ended_at IS NULL)
              < ${MAX_ACCOUNTS}
-           AND (SELECT COUNT(*) FROM accounts n
-                WHERE n.agent_id = v.agent_id) < ${MAX_ROWS}
          ON CONFLICT (identity) DO UPDATE SET email_hash = excluded.email_hash,
            email = excluded.email, name_hash = excluded.name_hash,
-           created_at = excluded.created_at, ended_at = NULL
+           created_at = excluded.created_at, by_code = excluded.by_code,
+           ended_at = NULL
            WHERE agent_id = excluded.agent_id AND ended_at IS NOT NULL`,
       )
       .bind(code, identity, now),
     db
       .prepare(
-        `DELETE FROM verification_codes WHERE code = ?1 AND EXISTS (
+        `DELETE FROM account_links WHERE code = ?1 AND EXISTS (
            SELECT 1 FROM known_accounts k WHERE k.identity = ?2
-             AND k.agent_id = verification_codes.agent_id
+             AND k.agent_id = account_links.agent_id
              AND k.ended_at IS NULL)`,
       )
       .bind(code, identity),
@@ -170,7 +179,7 @@ export const addAccount = async (
         `SELECT v.agent_id, NOT EXISTS (SELECT 1 FROM known_accounts o
            WHERE o.agent_id != v.agent_id
              AND (o.identity = v.identity OR o.email_hash = v.email_hash)) AS mine
-         FROM verification_codes v WHERE v.code = ?1 AND v.identity = ?2
+         FROM account_links v WHERE v.code = ?1 AND v.identity = ?2
            AND v.holder_until > ?3`,
       )
       .bind(code, identity, now),
@@ -217,7 +226,40 @@ export const endAccount = async (
 /** SQL: ends what came by an account (?1), once that is removed. */
 const END_WITH = [
   `DELETE FROM apps WHERE account = ?1 AND EXISTS (
-     SELECT 1 FROM accounts WHERE identity = ?1 AND ended_at IS NOT NULL)`,
+     SELECT 1 FROM known_accounts WHERE identity = ?1 AND ended_at IS NOT NULL)`,
   `DELETE FROM app_requests WHERE account = ?1 AND EXISTS (
-     SELECT 1 FROM accounts WHERE identity = ?1 AND ended_at IS NOT NULL)`,
+     SELECT 1 FROM known_accounts WHERE identity = ?1 AND ended_at IS NOT NULL)`,
 ]
+
+/**
+ * Takes back an account that was added by a code, for the agent's own token, and
+ * with it all that were added since: there was none before it, so each came in
+ * by it or by one of those. Says whether it was such an account.
+ */
+export const takeBackAccount = async (
+  db: D1Database,
+  agentId: string,
+  identity: string,
+) => {
+  const now = Date.now()
+  const { results } = await db
+    .prepare(
+      `UPDATE accounts SET ended_at = ?3, email = NULL, name_hash = NULL
+       WHERE agent_id = ?1 AND ended_at IS NULL AND EXISTS (
+         SELECT 1 FROM accounts f WHERE f.identity = ?2 AND f.agent_id = ?1
+           AND f.by_code = 1 AND f.ended_at IS NULL AND f.created_at > ?4
+           AND f.created_at <= accounts.created_at)
+       RETURNING identity`,
+    )
+    .bind(agentId, identity, now, now - TAKE_BACK_FOR)
+    .all<{ identity: string }>()
+  if (results.length === 0) {
+    return false
+  }
+  await db.batch(
+    results.flatMap((a) =>
+      END_WITH.map((sql) => db.prepare(sql).bind(a.identity)),
+    ),
+  )
+  return true
+}

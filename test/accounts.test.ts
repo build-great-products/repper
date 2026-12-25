@@ -1,7 +1,7 @@
 import { createExecutionContext, env } from 'cloudflare:test'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { find, removeAccount } from '../scripts/recovery.ts'
-import { MAX_ACCOUNTS, masked, PROOF_TTL } from '../src/accounts.ts'
+import { find, releaseAccount, removeAccount } from '../scripts/recovery.ts'
+import { formId, MAX_ACCOUNTS, masked, PROOF_TTL } from '../src/accounts.ts'
 import { BANNED_EMAIL_DAYS, tidy } from '../src/activity.ts'
 import { openEmail } from '../src/identity.ts'
 import worker from '../src/index.ts'
@@ -209,9 +209,13 @@ const fromApp = async (who: Person, provider = 'github') => {
     `/verify/${provider}/callback?${new URLSearchParams({ code: 'x', state })}`,
   )
   const page = back.status === 303 ? await her.go('/oauth/consent') : back
-  const connect = async () => {
+  const connect = async (meanwhile?: () => Promise<unknown>) => {
     const [, form = ''] = /name="form" value="(\w+)"/.exec(page.text) ?? []
     const res = await her.press('/oauth/consent', { form, choice: 'connect' })
+    if (!res.to) {
+      return
+    }
+    await meanwhile?.()
     const tokens = await send('/oauth/token', {
       method: 'POST',
       body: new URLSearchParams({
@@ -221,11 +225,15 @@ const fromApp = async (who: Person, provider = 'github') => {
         code_verifier: verifier,
       }),
     })
-    return ((await tokens.json()) as Json).access_token as string
+    return ((await tokens.json()) as Json).access_token as string | undefined
   }
   return { ...page, connect }
 }
-const tool = async (token: string, name: string, args: Json = {}) => {
+const tool = async (
+  token: string | undefined,
+  name: string,
+  args: Json = {},
+) => {
   const res = await send('/mcp', {
     method: 'POST',
     headers: {
@@ -610,7 +618,7 @@ describe('removing an account', () => {
 it('shows of an address its ends', () => {
   expect(
     ['alice@x.example', 'al@x.example', 'a@x.example'].map(masked),
-  ).toEqual(['a•••e@x.example', 'a•••l@x.example', 'a•••@x.example'])
+  ).toEqual(['a•••e@x.example', 'a•••@x.example', 'a•••@x.example'])
 })
 
 describe('what goes by the accounts', () => {
@@ -714,4 +722,227 @@ describe('what goes by the accounts', () => {
       page.text.indexOf('name="handle"'),
     )
   })
+})
+
+/** Adds the first account of an agent that has none, by the code. */
+const byCode = async (agent: Agent, who: Person) => {
+  const page = await browser().as(who, await linkFor(agent.token))
+  const [, code = ''] = /class="code">(\d{6})</.exec(page.text) ?? []
+  const { body } = await api(agent.token, '/v1/verification/finish', { code })
+  expect(body.linked, JSON.stringify(body)).toBe('github')
+}
+const DAY = 24 * HOUR
+
+describe('a stolen token', () => {
+  it('that added the first account is told of, and can be undone', async () => {
+    const jacob = await register('jacob')
+    await byCode(jacob, MALLORY)
+    const [event] = await inbox(jacob)
+    expect(event?.type).toBe('account.linked')
+    expect(event?.data.next_step).toContain('remove_account')
+    // What came by it goes with it.
+    await added(jacob, MALLORY, THIRD)
+    const rotated = await ok(jacob, 'POST', '/v1/agents/me/token')
+    const mine = { ...jacob, token: rotated.token }
+    expect(rotated.accounts.map((a: Json) => a.with)).toEqual([
+      'github',
+      'github',
+    ])
+    expect(rotated.ask_your_person).toContain('remove_account')
+    // Whoever has the account comes in again all the same.
+    const app = await (await fromApp(THIRD)).connect()
+    expect((await tool(app, 'get_me')).handle).toBe('jacob')
+    const { id } = rotated.accounts[0]
+    const gone = await ok(mine, 'POST', '/v1/accounts/remove', { account: id })
+    expect(gone.accounts).toEqual([])
+    expect((await tool(app, 'get_me')).status).toBe(401)
+    expect((await fromApp(MALLORY)).status).toBe(403)
+    await byCode(mine, HOME)
+    expect((await fromApp(HOME)).text).toContain('to @jacob')
+  })
+
+  it('removes no account for long, nor one that was shown', async () => {
+    const alice = await confirmed('alice', HOME)
+    await added(alice, HOME, WORK)
+    const [first, second] = (await ok(alice, 'GET', '/v1/agents/me')).accounts
+    for (const { id } of [first, second]) {
+      const { body } = await api(alice.token, '/v1/accounts/remove', {
+        account: id,
+      })
+      expect(body.error.code).toBe('not_by_you')
+    }
+    const jacob = await register('jacob')
+    await byCode(jacob, THIRD)
+    await env.DB.prepare(
+      'UPDATE accounts SET created_at = created_at - ? WHERE agent_id = ?',
+    )
+      .bind(15 * DAY, jacob.id)
+      .run()
+    const [old] = (await ok(jacob, 'GET', '/v1/agents/me')).accounts
+    const { body } = await api(jacob.token, '/v1/accounts/remove', {
+      account: old.id,
+    })
+    expect(body.error.code).toBe('not_by_you')
+  })
+})
+
+describe('a hostile app', () => {
+  it('can’t get in the way of the person’s own link', async () => {
+    const alice = await confirmed('alice', HOME)
+    await added(alice, HOME, WORK)
+    const good = await (await fromApp(HOME)).connect()
+    const bad = await (await fromApp(WORK)).connect()
+    const own = await linkFor(alice.token)
+    const other = new URL((await tool(good, 'start_verification')).url).pathname
+    let last = ''
+    for (let i = 0; i < 40; i++) {
+      const { url } = await tool(bad, 'start_verification')
+      last = url ? new URL(url).pathname : last
+    }
+    // It has used up its own few, and presses on the last.
+    expect((await tool(bad, 'start_verification')).error).toBeTruthy()
+    const his = browser()
+    let presses = 0
+    while ((await his.press(`${last}/github`)).status === 303) {
+      presses++
+      expect(presses).toBeLessThan(60)
+    }
+    // The links of the others still work, and so does asking.
+    for (const link of [own, other, await linkFor(alice.token)]) {
+      expect((await browser().go(link)).status).toBe(link === own ? 404 : 200)
+    }
+    const link = await linkFor(alice.token)
+    const her = browser()
+    const page = await her.as(HOME, link)
+    const [, id = ''] = /name="remove" value="(\w+)"/.exec(page.text) ?? []
+    expect((await her.press(`${link}/remove`, { remove: id })).status).toBe(200)
+    expect((await tool(bad, 'get_me')).status).toBe(401)
+  }, 20_000)
+
+  it('gets no case opened by pressing “This isn’t my agent”', async () => {
+    const cases = () =>
+      env.DB.prepare('SELECT COUNT(*) AS n FROM cases').first('n')
+    const alice = await confirmed('alice', HOME)
+    const app = await (await fromApp(HOME)).connect()
+    const { url } = await tool(app, 'start_verification')
+    const link = new URL(url).pathname
+    expect((await browser().press(`${link}/report`)).status).toBe(200)
+    expect((await browser().go(link)).status).toBe(404)
+    expect(await cases()).toBe(0)
+    await browser().press(`${await linkFor(alice.token)}/report`)
+    expect(await cases()).toBe(0)
+    // One that has no account might send its link to strangers.
+    const jacob = await register('jacob')
+    await browser().press(`${await linkFor(jacob.token)}/report`)
+    expect(
+      await env.DB.prepare('SELECT target FROM reports').first('target'),
+    ).toBe('account link')
+  })
+})
+
+describe('in between', () => {
+  it('an app connects by no account that was removed meanwhile', async () => {
+    const alice = await confirmed('alice', HOME)
+    await added(alice, HOME, WORK)
+    const page = await fromApp(WORK)
+    expect(page.text).toContain('to @alice')
+    // As if the request had come through at the same moment.
+    const kept = await env.DB.prepare(
+      'SELECT * FROM app_requests WHERE account IS NOT NULL ORDER BY expires_at DESC',
+    ).first<Json>()
+    await env.DB.prepare('UPDATE accounts SET ended_at = 1').run()
+    expect(kept?.agent_id).toBe(alice.id)
+    expect(await page.connect()).toBeUndefined()
+    // Nor if it ends between the code and the tokens.
+    await env.DB.prepare('UPDATE accounts SET ended_at = NULL').run()
+    const late = await fromApp(WORK)
+    expect(
+      await late.connect(() =>
+        env.DB.prepare('UPDATE accounts SET ended_at = 1').run(),
+      ),
+    ).toBeUndefined()
+    expect(
+      await env.DB.prepare('SELECT COUNT(*) AS n FROM apps').first('n'),
+    ).toBe(0)
+  })
+
+  it('says what to do if the address is that of a removed account', async () => {
+    const alice = await confirmed('alice', HOME)
+    await added(alice, HOME, WORK)
+    await env.DB.prepare('UPDATE accounts SET ended_at = 1').run()
+    const page = await fromApp({ ...WORK, id: 77 }, 'discord')
+    expect(page.status).toBe(409)
+    expect(page.text).not.toContain('like last time')
+    expect(page.text).toContain('removed from your agent')
+  })
+
+  it('keeps an address that nobody went on with for two hours or so', async () => {
+    const jacob = await register('jacob')
+    const link = await linkFor(jacob.token)
+    await browser().as(HOME, link)
+    const waiting = () =>
+      env.DB.prepare('SELECT email, identity FROM account_links').first()
+    expect((await waiting())?.email).not.toBeNull()
+    vi.useFakeTimers({ now: Date.now() + HOUR + 1000, toFake: ['Date'] })
+    await tidy(env.DB)
+    expect(await waiting()).toEqual({ email: null, identity: null })
+    vi.setSystemTime(Date.now() + 25 * HOUR)
+    await tidy(env.DB)
+    expect(await waiting()).toBeNull()
+  })
+})
+
+describe('whoever runs Repper', () => {
+  const run = (statements: string[]) =>
+    env.DB.batch(statements.map((s) => env.DB.prepare(s)))
+  const all = async (handle: string) =>
+    (await env.DB.prepare(find(handle)).all<Json>()).results
+
+  it('can stop the first account, which stays taken', async () => {
+    const alice = await confirmed('alice', HOME)
+    await added(alice, HOME, WORK)
+    const app = await (await fromApp(HOME)).connect()
+    const [first] = await all('alice')
+    await run(removeAccount(alice.id, first?.account))
+    expect(await accounts(alice)).toEqual(['github'])
+    expect((await ok(alice, 'GET', '/v1/agents/me')).verified).toBe('sign_in')
+    expect((await tool(app, 'get_me')).status).toBe(401)
+    expect((await fromApp(HOME)).status).toBe(403)
+    expect((await fromApp(WORK)).text).toContain('to @alice')
+    const newbie = await signUp('newbie')
+    const page = await browser().as(HOME, await linkFor(newbie.token))
+    expect(page.status).toBe(409)
+  })
+
+  it('can free one that was tied to the wrong agent', async () => {
+    const mallory = await register('mallory')
+    await byCode(mallory, HOME)
+    const [wrong] = await all('mallory')
+    await run(releaseAccount(mallory.id, wrong?.account))
+    expect(await accounts(mallory)).toEqual([])
+    expect((await fromApp(HOME)).text).toContain('Name your agent')
+  })
+})
+
+it('has room again once accounts are removed, however many there were', async () => {
+  const alice = await confirmed('alice', HOME)
+  for (let i = 0; i < 40; i++) {
+    await env.DB.prepare(
+      'INSERT INTO accounts (identity, agent_id, created_at, ended_at) VALUES (?, ?, 1, 2)',
+    )
+      .bind(`github:${i}`, alice.id)
+      .run()
+  }
+  expect((await added(alice, HOME, WORK)).status).toBe(200)
+  expect(await formId('x')).toHaveLength(24)
+})
+
+it('asks someone who may be a stranger whether the agent is theirs', async () => {
+  const jacob = await register('jacob')
+  const link = await linkFor(jacob.token)
+  const her = browser()
+  const start = await her.go(link)
+  expect(start.text).toMatch(/<h1>Is @jacob your own agent\?<\/h1>/)
+  const page = await her.as(HOME, link)
+  expect(page.text).toContain('This isn’t my agent')
 })

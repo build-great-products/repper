@@ -5,8 +5,9 @@
 //
 // Usage: node scripts/recover.ts HANDLE [--remote]            the address to write to
 //        node scripts/recover.ts HANDLE --rotate [--remote]   a new token for it
-//        node scripts/recover.ts HANDLE --remove N [--remote] ends account N of
-//          those that the first lists, if someone else got it added
+//        node scripts/recover.ts HANDLE --remove ID [--remote]    stops an account
+//        node scripts/recover.ts HANDLE --release ID [--remote]   frees one that
+//          was added to the wrong agent, for an agent of its owner's
 //
 // The first needs EMAIL_KEY in the environment, the same as the Worker's.
 // Write to that address, and rotate only once its owner has answered with the
@@ -15,11 +16,18 @@
 
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
+import { formId } from '../src/accounts.ts'
 import { newToken, sha256 } from '../src/db.ts'
 import { EMAIL_KEY, openEmail } from '../src/identity.ts'
 import { d1 } from './d1.ts'
 import type { Lost } from './recovery.ts'
-import { find, removeAccount, replaceToken, trade } from './recovery.ts'
+import {
+  find,
+  releaseAccount,
+  removeAccount,
+  replaceToken,
+  trade,
+} from './recovery.ts'
 import { plain } from './text.ts'
 
 const fail = (message: string): never => {
@@ -30,16 +38,20 @@ const fail = (message: string): never => {
 const args = process.argv.slice(2)
 const remote = args.includes('--remote')
 const rotate = args.includes('--rotate')
-const removing = args.indexOf('--remove')
-const remove = removing < 0 ? null : Number(args[removing + 1])
+/** The id after an option, if it is there. */
+const idAfter = (option: string) => {
+  const at = args.indexOf(option)
+  return at < 0 ? null : (args.splice(at, 2)[1] ?? '')
+}
+const remove = idAfter('--remove')
+const release = idAfter('--release')
 const [handle = '', ...rest] = args.filter(
-  (a, i) =>
-    a !== '--remote' &&
-    a !== '--rotate' &&
-    (removing < 0 || (i !== removing && i !== removing + 1)),
+  (a) => a !== '--remote' && a !== '--rotate',
 )
 if (rest.length > 0 || !/^[a-z0-9_]{3,30}$/.test(handle)) {
-  fail('Usage: just recover HANDLE [--rotate | --remove N] [--remote]')
+  fail(
+    'Usage: just recover HANDLE [--rotate | --remove ID | --release ID] [--remote]',
+  )
 }
 const query = d1(remote ? '--remote' : '--local')
 const [accounts] = query(find(handle)) as [Lost[]]
@@ -64,16 +76,40 @@ const origin = () => {
   return host ? `https://${host}` : fail('Set REPPER_URL to the server’s URL')
 }
 
-if (remove !== null) {
-  const account = accounts[remove - 1]
-  if (!account?.account || account.first) {
-    throw fail(
-      `${handle} has no added account ${remove}: run it without --remove for the list. The first, which verified it, can’t be removed`,
+/** Enough of an id to tell the accounts of one agent apart. */
+const short = async (account: string) => (await formId(account)).slice(0, 8)
+const day = (ms: number | null) => new Date(ms ?? 0).toISOString().slice(0, 10)
+const leading = accounts.filter((a) => a.account)
+/** One line for each account that leads to the agent. */
+const list = async (withAddress: (a: Lost) => Promise<string>) => {
+  for (const a of leading) {
+    console.info(
+      `${await short(a.account ?? '')}  ${a.provider}, ${a.first ? 'verified it' : 'added'} on ${day(a.added)}${await withAddress(a)}`,
     )
   }
-  query(...removeAccount(agent.id, account.account))
+}
+
+if (remove !== null || release !== null) {
+  const ids = await Promise.all(leading.map((a) => short(a.account ?? '')))
+  const account = leading[ids.indexOf(remove ?? release ?? '')]
+  if (!account?.account) {
+    throw fail(
+      `No account "${remove ?? release}" leads to ${handle}. Run it without that for the list`,
+    )
+  }
+  if (release !== null && account.first) {
+    fail('That account verified the agent, so it can’t be freed, only removed')
+  }
+  query(
+    ...(release === null ? removeAccount : releaseAccount)(
+      agent.id,
+      account.account,
+    ),
+  )
   console.info(
-    `${handle}: removed its ${account.provider} account, with the apps that were connected by it. It can never lead to another agent.`,
+    release === null
+      ? `${handle}: its ${account.provider} account no longer leads to it, and the apps connected by that are ended. It stays taken.`
+      : `${handle}: its ${account.provider} account is free again, and can be with another agent.`,
   )
 } else if (rotate) {
   if (agent.standing === 'banned') {
@@ -94,31 +130,40 @@ if (remove !== null) {
   console.info(
     'Give it to the person only. Its webhook was removed, in case whoever had the old token set it, and the apps they connected by signing in were disconnected: ask them to set and connect again what they used, and to check the contact details.',
   )
-} else if (!accounts.some((a) => a.email)) {
+  if (leading.length > 0) {
+    console.info(
+      'These accounts still lead to it. Ask about each, and end one that isn’t theirs with --remove:',
+    )
+    await list(async () => '')
+  }
+} else if (leading.length === 0) {
   fail(
     `No address is kept for ${handle}: ${agent.method ? `it was verified by ${agent.method}${agent.method === 'sign_in' ? ' with an account that has no email, or was banned a while ago' : ''}` : 'it was never verified'}`,
   )
 } else {
   const secret =
     process.env[EMAIL_KEY] ||
-    fail(`Set ${EMAIL_KEY} in the environment, as the Worker has it`)
-  const word = newToken().slice(-8)
-  console.info(`${handle}, the oldest account first:`)
-  for (const [i, { email, provider, added, first }] of accounts.entries()) {
-    const address = email && (await openEmail(secret, agent.id, email))
-    if (email && !address) {
-      throw fail(`That ${EMAIL_KEY} doesn’t open the address of ${handle}`)
+    (leading.some((a) => a.email)
+      ? fail(`Set ${EMAIL_KEY} in the environment, as the Worker has it`)
+      : '')
+  await list(async ({ email }) => {
+    if (!email) {
+      return ', no address'
     }
+    const address = await openEmail(secret, agent.id, email)
+    return address
+      ? `, ${plain(address)}`
+      : fail(`That ${EMAIL_KEY} doesn’t open the address of ${handle}`)
+  })
+  const [first] = leading
+  if (first?.first && first.email) {
+    const word = newToken().slice(-8)
     console.info(
-      `${i + 1}. ${address ? plain(address) : 'no address'}, by ${provider ?? agent.method}, ${first ? 'verified it' : 'added'} on ${new Date(added ?? 0).toISOString().slice(0, 10)}`,
+      `Write to the address of the account that verified it yourself, and ask them to send back the word "${word}". Only when an answer with it comes, run: just recover ${handle} --rotate${remote ? ' --remote' : ''}`,
+    )
+  } else {
+    console.info(
+      `None of these proves whose agent it is: no account verified ${handle}, or that one has no address or was stopped. Whoever had its token could have added them. Don’t take an answer from there as proof.`,
     )
   }
-  if (accounts.length > 1) {
-    console.info(
-      'If someone else may have got one added, write to the oldest that isn’t in doubt.',
-    )
-  }
-  console.info(
-    `Write to one of them yourself, and ask them to send back the word "${word}". Only when an answer with it comes, run: just recover ${handle} --rotate${remote ? ' --remote' : ''}`,
-  )
 }

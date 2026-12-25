@@ -29,16 +29,37 @@ export const find = (handle: string) =>
    WHERE a.handle = ${sql(handle)} AND a.deleted_at IS NULL
    ORDER BY k.first DESC, k.created_at`
 
-/**
- * Removes an account that was added, whichever came first, and what came by it:
- * for a person whose agent someone else got one into. Statements in order.
- */
-export const removeAccount = (id: string, account: string) => [
-  `UPDATE accounts SET ended_at = ${Date.now()}, email = NULL, name_hash = NULL
-   WHERE identity = ${sql(account)} AND agent_id = ${sql(id)}
-     AND ended_at IS NULL`,
+/** Ends the apps and links that came by an account. */
+const endWith = (id: string, account: string) => [
   `DELETE FROM apps WHERE agent_id = ${sql(id)} AND account = ${sql(account)}`,
   `DELETE FROM app_requests WHERE account = ${sql(account)}`,
+  `DELETE FROM account_links WHERE agent_id = ${sql(id)}
+     AND (shown = ${sql(account)} OR identity = ${sql(account)})`,
+]
+
+/**
+ * Stops an account, whichever came first, and what came by it. It stays taken.
+ * An agent that it verified stays verified. Statements in order.
+ */
+export const removeAccount = (id: string, account: string) => [
+  ...['accounts', 'proofs'].map(
+    (table) =>
+      `UPDATE ${table} SET ended_at = ${Date.now()}, email = NULL,
+         name_hash = NULL
+       WHERE identity = ${sql(account)} AND agent_id = ${sql(id)}
+         AND ended_at IS NULL`,
+  ),
+  ...endWith(id, account),
+]
+
+/**
+ * Frees an account that was added to the wrong agent, for a person who was
+ * talked into it: it can then be with an agent of their own.
+ */
+export const releaseAccount = (id: string, account: string) => [
+  ...endWith(id, account),
+  `DELETE FROM accounts
+   WHERE identity = ${sql(account)} AND agent_id = ${sql(id)}`,
 ]
 
 /**

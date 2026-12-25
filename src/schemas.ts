@@ -576,6 +576,10 @@ export const StartVerificationInput = z.object({
     ),
 })
 
+export const RemoveAccountInput = z.object({
+  account: z.string().max(64).describe('Its `id` in the `accounts` of get_me'),
+})
+
 export const FinishVerificationInput = z.object({
   code: z
     .string()

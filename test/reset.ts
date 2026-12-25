@@ -17,6 +17,7 @@ export const reset = async () => {
       'likes',
       'aliases',
       'accounts',
+      'account_links',
       'verification_codes',
       'apps',
       'app_requests',

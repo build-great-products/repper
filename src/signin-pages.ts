@@ -329,7 +329,7 @@ ${ways.length ? `<p>To confirm that <strong>${escapeHtml(`@${link.handle}`)}</st
 }
 
 /** Counts a press of Continue on a link of an agent, or says why not. */
-export const pressed = async (db: D1Database, agent: Agent) => {
+const pressed = async (db: D1Database, agent: Agent) => {
   // Looked at first, and then taken off the day's allowances, so that a press
   // that is refused writes nothing.
   const lately = await db
@@ -386,10 +386,7 @@ const leave = async (ctx: Ctx, origin: string, link: Link, signIn: SignIn) => {
 }
 
 /** The link stops working, and people look at the agent that sent it. */
-export const reportAgent = async (
-  db: D1Database,
-  { hash }: { hash: string },
-) => {
+const reportAgent = async (db: D1Database, { hash }: Link) => {
   const now = Date.now()
   await db.batch([
     db

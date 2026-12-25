@@ -137,9 +137,7 @@ export const tidy = async (db: D1Database) => {
     db
       .prepare('UPDATE asks SET live = 0 WHERE live = 1 AND expires_at <= ?')
       .bind(now),
-    db
-      .prepare('DELETE FROM verification_codes WHERE expires_at <= ?')
-      .bind(now),
+    db.prepare('DELETE FROM unfinished WHERE expires_at <= ?').bind(now),
     db
       .prepare(
         // Those of added accounts go with it, by a trigger.

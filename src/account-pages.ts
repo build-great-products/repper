@@ -1,6 +1,5 @@
 import type { Account } from './accounts.ts'
 import {
-  ADDING,
   accountsOf,
   addAccount,
   endAccount,
@@ -11,6 +10,7 @@ import {
   PROOF_TTL,
   TOLD_TTL,
 } from './accounts.ts'
+import { spend } from './activity.ts'
 import { readCapped } from './body.ts'
 import { agentById, ipKey, sha256 } from './db.ts'
 import { ApiError } from './errors.ts'
@@ -31,13 +31,12 @@ import {
 import {
   buttons,
   linkGone,
+  MAX_SIGN_INS_PER_DAY_IN_ALL,
   message,
   notFinished,
   page,
-  pressed,
   redirect,
   refusal,
-  reportAgent,
   SIGN_IN_TTL,
 } from './signin-pages.ts'
 
@@ -96,6 +95,9 @@ const codeHash = (code: string, holder: string) =>
   sha256(`told ${code} ${holder}`)
 
 const FORM_BYTES = 2 * 1024
+/** Presses of Continue a day (UTC) on one link, and from one network. */
+const MAX_PRESSES = 20
+const MAX_PRESSES_PER_NETWORK = 60
 
 type Link = {
   token: string
@@ -107,6 +109,8 @@ type Link = {
   shown: string | null
   identity: string | null
   email: string | null
+  /** The app that asked for it, or '' for the agent's own token. */
+  by_app: string
 }
 
 const readLink = async (env: Env, token: string): Promise<Link | null> => {
@@ -116,9 +120,9 @@ const readLink = async (env: Env, token: string): Promise<Link | null> => {
   const hash = await sha256(token)
   const row = await env.DB.prepare(
     `SELECT c.agent_id AS agentId, a.handle, c.holder, c.holder_until, c.shown,
-       c.identity, c.email
-     FROM verification_codes c JOIN agents a ON a.id = c.agent_id
-     WHERE c.code = ? AND c.method = '${ADDING}' AND c.expires_at > ?
+       c.identity, c.email, c.by_app
+     FROM account_links c JOIN agents a ON a.id = c.agent_id
+     WHERE c.code = ? AND c.expires_at > ?
        AND a.standing != 'banned' AND a.deleted_at IS NULL`,
   )
     .bind(hash, Date.now())
@@ -139,7 +143,7 @@ const providerOf = (identity: string) =>
 const nameOf = (id: string) => PROVIDERS[id]?.name ?? id
 
 const STYLE = `h1 { overflow-wrap: anywhere; }
-.lead + form { margin-top: 1.8rem; }
+.lead + form, .code + p + form { margin-top: 1.8rem; }
 .yes { background: var(--ink); color: var(--page); }
 .code { margin: 1.5rem 0; font-size: 2.6rem; font-weight: 800; letter-spacing: .12em; }
 .accounts { list-style: none; padding: 0; margin: 1rem 0; }
@@ -204,6 +208,7 @@ const next = async (env: Env, link: Link, key: string, said?: Said) => {
       provider: providerOf(link.identity),
       email: link.email,
       created_at: 0,
+      by_code: 0,
       first: 0,
     }
     const { name, address } = await described(env, link.agentId, waiting)
@@ -226,7 +231,8 @@ const next = async (env: Env, link: Link, key: string, said?: Said) => {
         body: `<h1>Give ${who} the code</h1>
 <p class="lead">You signed in with ${account}, and to add that account you have to tell <strong>${who}</strong> the code within an hour.</p>
 <p class="code">${await codeOf(key, link.identity)}</p>
-<p>Tell the code to your own agent and nobody else.</p>`,
+<p>Give the code only to your own agent. If someone else sent you the link, or anyone else asks for the code, stop.</p>
+${reportForm(link)}`,
       })
     }
   }
@@ -241,13 +247,17 @@ const next = async (env: Env, link: Link, key: string, said?: Said) => {
   )
   const title =
     said?.title ??
-    (choosing
-      ? `Add an account to @${link.handle}`
-      : `First, show that @${link.handle} is yours`)
+    (!has
+      ? `Is @${link.handle} your own agent?`
+      : choosing
+        ? `Add an account to @${link.handle}`
+        : `First, show that @${link.handle} is yours`)
   const sentences = said?.sentences ?? [
-    choosing
-      ? `Once the account you sign in with here is added, signing in with that account from any app leads to @${link.handle}.`
-      : `Sign in with an account @${link.handle} already has, and then you can add another account or remove one.`,
+    !has
+      ? `Signing in here lets you add an account to @${link.handle}, and whoever signs in with that account can connect apps that act for @${link.handle}.`
+      : choosing
+        ? `Once the account you sign in with here is added, signing in with that account from any app leads to @${link.handle}.`
+        : `Sign in with an account @${link.handle} already has, and then you can add another account or remove one.`,
   ]
   return page({
     status: said?.status,
@@ -256,7 +266,7 @@ const next = async (env: Env, link: Link, key: string, said?: Said) => {
     style: STYLE,
     body: `<h1>${h(title)}</h1>
 ${sentences.map((s) => `<p class="lead">${h(s)}</p>`).join('\n')}
-${said ? '' : `<p>${WARNING}</p>\n`}${html}
+${said ? '' : `<p>${has ? WARNING : 'If someone else sent you the link, stop here and don’t sign in.'}</p>\n`}${html}
 ${link.shown ? await list(env, link, accounts) : reportForm(link)}`,
   })
 }
@@ -273,9 +283,20 @@ const leave = async (
   if (!agent) {
     return linkGone()
   }
-  const refused = await pressed(db, agent)
-  if (refused) {
-    return refused
+  // For the link and for the browser's network, never for the agent: else
+  // whoever has one of its links could keep its person from using another.
+  const allowed = await spend(db, 1, [
+    { key: `account link ${link.hash}`, cap: MAX_PRESSES },
+    {
+      key: `account presses ${await sha256(ipKey(ctx.ip))}`,
+      cap: MAX_PRESSES_PER_NETWORK,
+    },
+    { key: 'sign in', cap: MAX_SIGN_INS_PER_DAY_IN_ALL },
+  ])
+  if (!allowed) {
+    return message(429, 'Too many tries today', [
+      'Ask your agent for a new link tomorrow.',
+    ])
   }
   const { url, secret, state } = await beginSignIn(signIn, origin, MARK)
   // A browser that showed nothing yet starts over, whoever was at it before.
@@ -284,12 +305,12 @@ const leave = async (
   const now = Date.now()
   const { meta } = await db
     .prepare(
-      `UPDATE verification_codes SET state = ?2, browser = ?3,
+      `UPDATE account_links SET state = ?2, browser = ?3,
          state_expires_at = ?4, identity = NULL, email_hash = NULL,
          email = NULL, name_hash = NULL, told = NULL,
          shown = CASE WHEN ?6 THEN shown END, holder = ?5,
          holder_until = CASE WHEN ?6 THEN holder_until ELSE ?7 END
-       WHERE code = ?1 AND method = '${ADDING}'`,
+       WHERE code = ?1`,
     )
     .bind(
       link.hash,
@@ -324,8 +345,8 @@ const comeBack = async (
   // Taken in one step, so that it works once.
   const started = await db
     .prepare(
-      `UPDATE verification_codes SET state = NULL, browser = NULL
-       WHERE state = ? AND browser = ? AND holder = ? AND method = '${ADDING}'
+      `UPDATE account_links SET state = NULL, browser = NULL
+       WHERE state = ? AND browser = ? AND holder = ?
          AND state_expires_at > ? AND holder_until > ? AND expires_at > ?
        RETURNING code`,
     )
@@ -389,7 +410,7 @@ const comeBack = async (
     }
     await db
       .prepare(
-        `UPDATE verification_codes SET shown = ?, holder_until = ?
+        `UPDATE account_links SET shown = ?, holder_until = ?
          WHERE code = ? AND holder = ?`,
       )
       .bind(account.identity, now + PROOF_TTL, link.hash, link.holder)
@@ -413,7 +434,7 @@ const comeBack = async (
   const byCode = accounts.length === 0
   await db
     .prepare(
-      `UPDATE verification_codes SET identity = ?, email_hash = ?, email = ?,
+      `UPDATE account_links SET identity = ?, email_hash = ?, email = ?,
          name_hash = ?, holder_until = ?, tries = 0, told = ?
        WHERE code = ? AND holder = ?`,
     )
@@ -456,11 +477,9 @@ export const tellOfAccount = async (
   const steps =
     type === 'account.linked'
       ? [
-          ...(accounts.length > 1
-            ? [
-                'An account was added to you. Tell your person. If your person didn’t add that account, get a new link with `start_verification`, and your person opens the link and removes the account.',
-              ]
-            : []),
+          accounts.length > 1
+            ? 'An account was added to you. Tell your person. If your person didn’t add that account, get a new link with `start_verification`, and your person opens the link and removes the account.'
+            : `A ${nameOf(providerOf(identity))} account now leads to you. Whoever has that account can act as you. Tell your person now. If your person didn't add the account, call \`remove_account\`, then \`rotate_token\`. You can call \`remove_account\` for 14 days.`,
           ...(agreed
             ? [
                 'The new account doesn’t count for being found by people your person knows until your person agrees again and you send `update_me` with `"be_found": true`.',
@@ -558,6 +577,40 @@ const remove = async (ctx: Ctx, request: Request, link: Link) => {
   ])
 }
 
+/**
+ * The link stops working. A case is opened only for one that might be meant for
+ * strangers: from an agent that has no account yet, by its own token. Else an app,
+ * or whoever got hold of a link, could have people look at the agent for nothing.
+ */
+const reportLink = async (db: D1Database, link: Link) => {
+  const now = Date.now()
+  const strange = `FROM account_links v
+    WHERE v.code = ?1 AND v.by_app = '' AND NOT EXISTS (
+      SELECT 1 FROM known_accounts k
+      WHERE k.agent_id = v.agent_id AND k.ended_at IS NULL)`
+  await db.batch([
+    db
+      .prepare(
+        `INSERT INTO cases (agent_id, created_at)
+         SELECT v.agent_id, ?2 ${strange} ON CONFLICT DO NOTHING`,
+      )
+      .bind(link.hash, now),
+    db
+      .prepare(
+        `INSERT INTO reports (case_id, target, reason, created_at)
+         SELECT c.id, 'account link', 'not_my_agent', ?2 FROM cases c
+         WHERE c.alias IS NULL AND c.status = 'open'
+           AND c.agent_id = (SELECT v.agent_id ${strange})`,
+      )
+      .bind(link.hash, now),
+    db.prepare('DELETE FROM account_links WHERE code = ?').bind(link.hash),
+  ])
+  return message(200, 'Thanks for telling us', [
+    'The link no longer works.',
+    'You can close this page.',
+  ])
+}
+
 /** Whether an address is one of these pages. */
 export const isAdding = ({ pathname, searchParams }: URL) =>
   pathname.startsWith('/accounts/') ||
@@ -606,7 +659,7 @@ export const handleAdding = async (ctx: Ctx, request: Request, url: URL) => {
       ])
     }
     if (third === 'report') {
-      return await reportAgent(ctx.env.DB, link)
+      return await reportLink(ctx.env.DB, link)
     }
     if (third === 'add') {
       return await add(ctx, request, link)

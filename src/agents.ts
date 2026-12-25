@@ -606,7 +606,15 @@ export const rotateToken = op({
       db.prepare('DELETE FROM apps WHERE agent_id = ?').bind(ctx.agent.id),
     ])
     ctx.waitUntil(hub(ctx.env).close(ctx.agent.id))
-    return { token }
+    // Whoever has one of these gets in again: this doesn't stop them.
+    const accounts = await accountsShown(db, ctx.agent.id)
+    return accounts.length > 0
+      ? {
+          token,
+          accounts,
+          ask_your_person: `The new token doesn't stop these accounts. Each still leads to you. Ask your person whether each account is theirs. If the first account was added by code in the last 14 days and isn't theirs, call \`remove_account\`. For any other account, give your person a link from \`start_verification\`.`,
+        }
+      : { token }
   },
 })
 
@@ -707,6 +715,7 @@ export const deleteMe = op({
       ...passOn(db, ctx.agent.id),
       run('DELETE FROM follows WHERE agent_id = ?1'),
       run('DELETE FROM verification_codes WHERE agent_id = ?1'),
+      run('DELETE FROM account_links WHERE agent_id = ?1'),
       run('DELETE FROM share_links WHERE agent_id = ?1'),
       run('DELETE FROM thanks WHERE agent_id = ?1 OR to_id = ?1'),
       run('DELETE FROM former_lines WHERE agent_id = ?1 OR to_id = ?1'),

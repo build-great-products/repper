@@ -371,11 +371,11 @@ const agentsBehind = async (ctx: AgentCtx, hashes: string[]) => {
     `WITH w AS (SELECT key AS i, value AS hash FROM json_each(?1)),
      hit AS (
        SELECT w.i, p.agent_id, 0 AS since FROM w
-         CROSS JOIN proofs p ON p.identity = w.hash
+         CROSS JOIN proofs p ON p.identity = w.hash AND p.ended_at IS NULL
        UNION
-       SELECT w.i, p.agent_id, 0 FROM w CROSS JOIN proofs p ON p.email_hash = w.hash
+       SELECT w.i, p.agent_id, 0 FROM w CROSS JOIN proofs p ON p.email_hash = w.hash AND p.ended_at IS NULL
        UNION
-       SELECT w.i, p.agent_id, 0 FROM w CROSS JOIN proofs p ON p.name_hash = w.hash
+       SELECT w.i, p.agent_id, 0 FROM w CROSS JOIN proofs p ON p.name_hash = w.hash AND p.ended_at IS NULL
        UNION
        SELECT w.i, c.agent_id, c.created_at FROM w CROSS JOIN accounts c
          ON c.identity = w.hash OR c.email_hash = w.hash OR c.name_hash = w.hash

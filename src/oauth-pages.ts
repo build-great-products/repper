@@ -477,6 +477,13 @@ const comeBack = async (
       'A removed account can’t be used to sign in. Sign in with another account your agent has, or ask your agent for a link to add the removed account again.',
     )
   }
+  if (backed && !backed.same && backed.ended_at !== null) {
+    return again(
+      409,
+      'You already have an agent',
+      'This email address belongs to an account that was removed from your agent. Sign in with another account your agent has, or ask your agent for a link to add this account back.',
+    )
+  }
   if (backed && !backed.same) {
     // The same address through another account. Whoever has that needn't have
     // the account that the agent was confirmed with.
@@ -679,10 +686,19 @@ const inProgress = async (db: D1Database, secret: string | undefined) =>
         .first<Row>()
     : null
 
+/**
+ * SQL: true if the account that the person signed in with leads to the agent of
+ * this row of app_requests now. It may have been removed since.
+ */
+const ACCOUNT_LEADS = `(account IS NULL OR EXISTS (
+  SELECT 1 FROM known_accounts k WHERE k.identity = app_requests.account
+    AND k.agent_id = app_requests.agent_id AND k.ended_at IS NULL))`
+
 /** SQL that puts a code in the place of what verified the person. */
 const GIVE_CODE = `UPDATE app_requests SET code_hash = ?2, expires_at = ?3,
     identity = NULL, email_hash = NULL, email = NULL, name_hash = NULL
-  WHERE browser = ?1 AND code_hash IS NULL AND expires_at > ?4`
+  WHERE browser = ?1 AND code_hash IS NULL AND expires_at > ?4
+    AND ${ACCOUNT_LEADS}`
 
 /**
  * Makes the agent, verified by the account, and gives the code, or none of

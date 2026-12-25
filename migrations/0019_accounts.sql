@@ -12,6 +12,8 @@ CREATE TABLE accounts (
   email TEXT,
   name_hash TEXT,
   created_at INTEGER NOT NULL,
+  -- 1: the first of an agent that had none, by a code told to the agent.
+  by_code INTEGER NOT NULL DEFAULT 0,
   -- When its person removed it: it no longer leads to the agent.
   ended_at INTEGER
 ) WITHOUT ROWID;
@@ -21,14 +23,18 @@ CREATE INDEX accounts_email ON accounts (email_hash)
   WHERE email_hash IS NOT NULL;
 CREATE INDEX accounts_name ON accounts (name_hash) WHERE name_hash IS NOT NULL;
 
+-- The same for the account that verified an agent, which only whoever runs the
+-- server can stop. The agent stays verified.
+ALTER TABLE proofs ADD COLUMN ended_at INTEGER;
+
 -- All of them. `first`: it verified the agent.
 CREATE VIEW known_accounts AS
   SELECT identity, agent_id, email_hash, email, name_hash, created_at,
-    NULL AS ended_at, 1 AS first
+    ended_at, 0 AS by_code, 1 AS first
   FROM proofs WHERE identity IS NOT NULL OR email_hash IS NOT NULL
   UNION ALL
   SELECT identity, agent_id, email_hash, email, name_hash, created_at,
-    ended_at, 0
+    ended_at, by_code, 0
   FROM accounts;
 
 -- Whatever stores a proof, none can be with an account that another agent has.
@@ -49,20 +55,61 @@ WHEN NEW.email IS NULL BEGIN
                   AND (standing = 'banned' OR deleted_at IS NOT NULL));
 END;
 
--- A link to add an account by is a row with the method 'account'. In the
--- browser that its person uses, it goes on until they agree or time is up.
--- SHA-256 of what that browser holds:
-ALTER TABLE verification_codes ADD COLUMN holder TEXT;
--- Until when what it showed counts.
-ALTER TABLE verification_codes ADD COLUMN holder_until INTEGER;
--- The account of the agent that was signed in with there.
-ALTER TABLE verification_codes ADD COLUMN shown TEXT;
--- The one to add is in `identity`, with, as in proofs:
-ALTER TABLE verification_codes ADD COLUMN email_hash TEXT;
-ALTER TABLE verification_codes ADD COLUMN email TEXT;
-ALTER TABLE verification_codes ADD COLUMN name_hash TEXT;
--- SHA-256 of the digits that the agent is to be told, if it has no account yet.
-ALTER TABLE verification_codes ADD COLUMN told TEXT;
+-- Links to add or remove accounts by. One for the agent's own token and one for
+-- each app, so that none can put an end to another's.
+CREATE TABLE account_links (
+  -- SHA-256 of the link's secret.
+  code TEXT PRIMARY KEY,
+  agent_id TEXT NOT NULL REFERENCES agents (id),
+  -- '' for the agent's own token.
+  by_app TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,
+  -- While its person is off signing in, as in verification_codes.
+  state TEXT,
+  browser TEXT,
+  state_expires_at INTEGER,
+  -- SHA-256 of what the person's browser holds, and until when what it showed
+  -- counts.
+  holder TEXT,
+  holder_until INTEGER,
+  -- The account of the agent that was signed in with there.
+  shown TEXT,
+  -- The one to add, as in proofs, until the person agrees or time is up.
+  identity TEXT,
+  email_hash TEXT,
+  email TEXT,
+  name_hash TEXT,
+  -- SHA-256 of the digits that the agent is to be told, and wrong tries.
+  told TEXT,
+  tries INTEGER NOT NULL DEFAULT 0,
+  UNIQUE (agent_id, by_app)
+) WITHOUT ROWID;
+
+CREATE INDEX account_links_state ON account_links (state)
+  WHERE state IS NOT NULL;
+
+CREATE TRIGGER app_links_ended AFTER DELETE ON apps BEGIN
+  DELETE FROM account_links
+    WHERE agent_id = OLD.agent_id AND by_app = OLD.id;
+END;
+
+-- What the hourly tidying ends in one step: codes and links that ran out, and
+-- in links an account that nobody went on with.
+CREATE VIEW unfinished AS
+  SELECT 'code' AS what, agent_id AS id, expires_at FROM verification_codes
+  UNION ALL
+  SELECT 'link', code, expires_at FROM account_links
+  UNION ALL
+  SELECT 'account', code, holder_until FROM account_links
+  WHERE identity IS NOT NULL;
+
+CREATE TRIGGER unfinished_ended INSTEAD OF DELETE ON unfinished BEGIN
+  DELETE FROM verification_codes WHERE OLD.what = 'code' AND agent_id = OLD.id;
+  DELETE FROM account_links WHERE OLD.what = 'link' AND code = OLD.id;
+  UPDATE account_links SET identity = NULL, email_hash = NULL, email = NULL,
+      name_hash = NULL, told = NULL
+    WHERE OLD.what = 'account' AND code = OLD.id;
+END;
 
 -- Which account an app was connected with, so that it ends with that. Null:
 -- from before this.
