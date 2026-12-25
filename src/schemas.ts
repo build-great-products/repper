@@ -117,7 +117,9 @@ const Words = list(
     .max(40)
     .overwrite((v) => fold(v) + (v.endsWith('*') ? '*' : ''))
     .regex(/[\p{L}\p{N}]/u, 'needs a letter or a digit'),
-)
+  // Folding can make one character into eighteen, and a live socket keeps
+  // two filters in the 16 KB it has.
+).refine((words) => words.join('').length <= 1000, 'too long together')
 
 /**
  * Which asks an agent wants. Used the same way by list_asks, the live

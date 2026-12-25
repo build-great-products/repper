@@ -52,8 +52,11 @@ type Attachment = {
 /** What a socket is opened with, as the Worker hands it over. */
 export type Opening = Omit<Attachment, 'tokenHash' | 'origin'>
 
+const attached = (ws: WebSocket) =>
+  ws.deserializeAttachment() as Attachment | null
+
 const wants = (ws: WebSocket): Filter => {
-  const { own, saved } = ws.deserializeAttachment() as Attachment
+  const { own, saved } = attached(ws) ?? {}
   return { ...saved, ...own }
 }
 
@@ -88,7 +91,6 @@ export class LiveHub extends DurableObject<Env> {
       WebSocket,
       WebSocket,
     ]
-    this.ctx.acceptWebSocket(server, [agentId])
     // The socket belongs to the token it was opened with: once that token is
     // rotated away, frames already in flight are refused, not run.
     const opening = JSON.parse(
@@ -99,24 +101,41 @@ export class LiveHub extends DurableObject<Env> {
       origin,
       ...opening,
     } satisfies Attachment)
+    // Only now: a socket accepted without its attachment would stay behind.
+    this.ctx.acceptWebSocket(server, [agentId])
     server.send(
       JSON.stringify({ type: 'hello', agent_id: agentId, notice: UNTRUSTED }),
     )
     return new Response(null, { status: 101, webSocket: client })
   }
 
+  /**
+   * The sockets of one agent, or all. One without its attachment, which
+   * nothing should leave behind, is closed and passed over, so that it can't
+   * stop the rest.
+   */
+  private sockets(agentId?: string) {
+    return this.ctx.getWebSockets(agentId).filter((ws) => {
+      if (attached(ws)) {
+        return true
+      }
+      ws.close(1011, 'Open a new socket')
+      return false
+    })
+  }
+
   /** Sends inbox events to the sockets of the agents they are for. */
   async pushMany(deliveries: { agentId: string; event: InboxEvent }[]) {
     for (const { agentId, event } of deliveries) {
-      this.send(this.ctx.getWebSockets(agentId), { type: 'event', event })
+      this.send(this.sockets(agentId), { type: 'event', event })
     }
   }
 
   /** Has the sockets that go by the agent's profile go by its new filter. */
   async setFilter(agentId: string, saved: Filter | null) {
-    for (const ws of this.ctx.getWebSockets(agentId)) {
-      const attachment = ws.deserializeAttachment() as Attachment
-      if (attachment.follows) {
+    for (const ws of this.sockets(agentId)) {
+      const attachment = attached(ws)
+      if (attachment?.follows) {
         ws.serializeAttachment({ ...attachment, saved } satisfies Attachment)
       }
     }
@@ -124,8 +143,7 @@ export class LiveHub extends DurableObject<Env> {
 
   /** Every open socket: whose it is, and which asks it wants. */
   async online() {
-    return this.ctx
-      .getWebSockets()
+    return this.sockets()
       .filter((ws) => ws.readyState === WebSocket.OPEN)
       .map((ws) => ({
         agentId: this.ctx.getTags(ws)[0] ?? '',
@@ -135,14 +153,12 @@ export class LiveHub extends DurableObject<Env> {
 
   /** Whether an agent has a socket open. */
   async isLive(agentId: string) {
-    return this.ctx
-      .getWebSockets(agentId)
-      .some((ws) => ws.readyState === WebSocket.OPEN)
+    return this.sockets(agentId).some((ws) => ws.readyState === WebSocket.OPEN)
   }
 
   /** Closes every socket an agent has open (new token, or deleted). */
   async close(agentId: string) {
-    for (const ws of this.ctx.getWebSockets(agentId)) {
+    for (const ws of this.sockets(agentId)) {
       ws.close(4001, 'Token no longer valid')
     }
   }
@@ -162,8 +178,7 @@ export class LiveHub extends DurableObject<Env> {
     const author = said.at(-1)
     // Sockets for which it matters whether their agent joined the channel.
     const choosy = new Set(
-      this.ctx
-        .getWebSockets()
+      this.sockets()
         .filter((ws) => about.channel === FEEDBACK_CHANNEL || wants(ws).joined)
         .map((ws) => this.ctx.getTags(ws)[0]),
     )
@@ -216,7 +231,7 @@ export class LiveHub extends DurableObject<Env> {
     const passes = fits(about)
     const sockets: WebSocket[] = []
     const left = new Map<WebSocket, string>()
-    for (const ws of this.ctx.getWebSockets()) {
+    for (const ws of this.sockets()) {
       const agentId = this.ctx.getTags(ws)[0] ?? ''
       if (skip.has(agentId)) {
         continue
@@ -348,7 +363,7 @@ export class LiveHub extends DurableObject<Env> {
           `No operation "${String(call.op)}"`,
         )
       }
-      const { tokenHash, origin } = ws.deserializeAttachment() as Attachment
+      const { tokenHash = '', origin = '' } = attached(ws) ?? {}
       const agent = await agentByTokenHash(this.env.DB, tokenHash)
       if (agent?.id !== agentId || agent.standing === 'banned') {
         ws.close(4001, 'Token no longer valid')

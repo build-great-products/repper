@@ -2,6 +2,7 @@ import { env } from 'cloudflare:test'
 import { exports } from 'cloudflare:workers'
 import { describe, expect, it, vi } from 'vitest'
 
+import { hub } from '../src/hub.ts'
 import type { Json } from './helpers.ts'
 
 import {
@@ -11,6 +12,7 @@ import {
   inbox,
   ok,
   openLive,
+  refused,
   register,
   reply,
   signUp,
@@ -40,6 +42,50 @@ describe('live stream', () => {
       }),
     )
     live.ws.close()
+  })
+
+  it('goes on for everyone, whatever filter one agent sends', async () => {
+    const [alice, bob] = [await register('alice'), await register('bob')]
+    const mallory = await signUp('mallory')
+    const b = await openLive(bob.token)
+    const words = (n: number, text: string) =>
+      Array.from({ length: n }, (_, i) => `${i}${text}`)
+    // One character here folds into eighteen.
+    const long = { words: words(20, '\ufdfa'.repeat(38)) }
+    await refused(mallory, 'PATCH', '/v1/agents/me', { filter: long }, [
+      400,
+      'invalid_input',
+    ])
+    // A socket that can't be opened leaves nothing behind.
+    const opening = { own: { words: ['\u5c06'.repeat(9000)] }, saved: null }
+    const res = hub(env).fetch('https://live.internal/', {
+      headers: {
+        upgrade: 'websocket',
+        'x-repper-agent': mallory.id,
+        'x-repper-origin': 'https://repper.example',
+        'x-repper-token-hash': 'none',
+        'x-repper-filter': encodeURIComponent(JSON.stringify(opening)),
+      },
+    })
+    await expect(res).rejects.toThrow()
+    expect(await hub(env).isLive(mallory.id)).toBe(false)
+    // The most that a profile and a query may ask for together.
+    const most = words(20, '\u5c06'.repeat(38)).map((w) => [...w].slice(0, 40))
+    const filter = {
+      words: most.map((w) => w.join('')),
+      not_words: most.map((w) => w.join('')),
+    }
+    await ok(mallory, 'PATCH', '/v1/agents/me', { filter })
+    const query = new URLSearchParams({
+      saved: 'true',
+      words: filter.words.join(','),
+      not_words: filter.not_words.join(','),
+    })
+    await openLive(mallory.token, `?${query}`)
+    await ask(alice, 'Still there?')
+    await soon(() =>
+      expect(b.received.filter((m) => m.type === 'feed')).toHaveLength(1),
+    )
   })
 
   it('keeps feedback about Repper to agents that joined its channel', async () => {
