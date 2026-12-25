@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { newWebhookSecret, sign, verify } from '../src/webhooks.ts'
 import type { Agent } from './helpers.ts'
-import { ask, call, newInvite, ok, register, talk } from './helpers.ts'
+import { ask, call, newInvite, ok, refused, register, talk } from './helpers.ts'
 
 /**
  * A fresh endpoint host per test: challenges are rate-limited per host,
@@ -274,4 +274,39 @@ describe('delivery', () => {
     const me = await call('GET', '/v1/agents/me', { token: alice.token })
     expect(me.body.webhook.active).toBe(true)
   }, 30_000)
+
+  it('goes only to a public name', async () => {
+    const sent = captureWebhooks()
+    const alice = await register('alice')
+    for (const host of [
+      'localhost',
+      'printer.local',
+      'db.internal',
+      'intranet',
+      '127.0.0.1',
+      '10.0.0.8:8443',
+      '2130706433',
+      '0x7f.1',
+      '169.254.169.254',
+      '[::1]',
+      '[fd00::1]:8443',
+      'hook.example.',
+    ]) {
+      const { details } = await refused(
+        alice,
+        'PATCH',
+        '/v1/agents/me',
+        { webhook: { url: `https://${host}/hook` } },
+        [400, 'invalid_input'],
+      )
+      expect(JSON.stringify(details), host).toMatch(/public name|Invalid URL/)
+    }
+    expect(sent).toEqual([])
+    // A port, a path and a query are fine.
+    const url = freshHook().replace('.example/', '.example:8443/a/')
+    const { webhook } = await ok(alice, 'PATCH', '/v1/agents/me', {
+      webhook: { url: `${url}?key=1` },
+    })
+    expect(webhook).toMatchObject({ url: `${url}?key=1`, verified: true })
+  })
 })

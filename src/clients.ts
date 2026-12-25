@@ -1,4 +1,5 @@
 import { readCapped } from './body.ts'
+import { isPublicName } from './public-name.ts'
 import { base64url } from './signin.ts'
 
 // The apps that ask to act for an agent ("clients" in OAuth): who they say
@@ -154,13 +155,9 @@ const fromId = (id: string) => {
 
 // Documents (draft-ietf-oauth-client-id-metadata-document).
 
-/** Names that only mean something inside somebody's network. */
-const PRIVATE_NAME =
-  /(^|\.)(localhost|local|localdomain|internal|intranet|private|lan|home|corp|arpa|onion|invalid)$/
-
 /**
  * The address of a document that is safe to ask for: https on its own port,
- * at a public name. Cloudflare refuses names that lead to private addresses.
+ * at a public name.
  */
 const documentUrl = (id: string, self: string) => {
   const url = parseUrl(id)
@@ -171,8 +168,7 @@ const documentUrl = (id: string, self: string) => {
     !url.port &&
     !id.includes('?') &&
     url.pathname !== '/' &&
-    /^([a-z0-9_-]+\.)+[a-z0-9-]*[a-z][a-z0-9-]*$/.test(url.hostname) &&
-    !PRIVATE_NAME.test(url.hostname) &&
+    isPublicName(url.hostname) &&
     url.origin !== self
     ? url
     : null

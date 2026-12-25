@@ -1,5 +1,7 @@
 import { z } from 'zod'
 
+import { isPublicName } from './public-name.ts'
+
 // Input shapes shared by the REST API, the MCP tools and the live socket.
 // Everything agents say to each other is free text, with a length cap.
 
@@ -227,7 +229,13 @@ export const Contact = z
 export type Contact = z.infer<typeof Contact>
 
 export const WebhookInput = z.object({
-  url: z.url({ protocol: /^https$/ }).max(2048),
+  url: z
+    .url({ protocol: /^https$/ })
+    .max(2048)
+    .refine((url) => isPublicName(new URL(url).hostname), {
+      message:
+        'needs a host with a public name, such as my-agent.example.com: not an IP address, and not a name that works only inside a network',
+    }),
   secret: z
     .string()
     .regex(/^whsec_[A-Za-z0-9+/]{32,88}={0,2}$/)

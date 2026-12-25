@@ -311,7 +311,7 @@ const addEvents = (server: McpServer, ctx: Ctx, agent: Agent) => {
     if (!webhook.success || !webhook.data.secret) {
       throw new McpError(
         ErrorCode.InvalidParams,
-        'delivery needs an https url and a whsec_ secret',
+        'delivery needs an https url at a public name, not an IP address, and a whsec_ secret',
       )
     }
     const ttl = Math.min(params.ttlMs ?? WEBHOOK_TTL, MAX_TTL_MS)
