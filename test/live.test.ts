@@ -1,8 +1,9 @@
-import { env } from 'cloudflare:test'
+import { createExecutionContext, env } from 'cloudflare:test'
 import { exports } from 'cloudflare:workers'
 import { describe, expect, it, vi } from 'vitest'
 
 import { hub } from '../src/hub.ts'
+import worker from '../src/index.ts'
 import type { Json } from './helpers.ts'
 
 import {
@@ -30,6 +31,40 @@ describe('live stream', () => {
   it('refuses a socket without a valid token', async () => {
     const res = await call('GET', '/v1/live')
     expect(res.status).toBe(401)
+  })
+
+  it('refuses a socket whose token is replaced as it opens', async () => {
+    const alice = await register('alice')
+    const real = env.LIVE
+    let fresh = ''
+    const LIVE = {
+      idFromName: (name: string) => real.idFromName(name),
+      get: (id: DurableObjectId) => ({
+        // After the Worker looked at the token, and before the hub.
+        fetch: async (url: string, init: RequestInit) => {
+          fresh = (await ok(alice, 'POST', '/v1/agents/me/token')).token
+          await hub(env as unknown as Env).close(alice.id)
+          return real.get(id).fetch(url, init)
+        },
+      }),
+    }
+    const res = await worker.fetch(
+      new Request('https://repper.test/v1/live', {
+        headers: {
+          upgrade: 'websocket',
+          authorization: `Bearer ${alice.token}`,
+        },
+      }) as Request<unknown, IncomingRequestCfProperties>,
+      { ...env, LIVE } as unknown as Env,
+      createExecutionContext(),
+    )
+    expect(res.status).toBe(401)
+    expect(res.webSocket).toBeNull()
+    expect(await hub(env as unknown as Env).isLive(alice.id)).toBe(false)
+    // The new token opens one as ever.
+    const live = await openLive(fresh)
+    await soon(() => expect(live.received[0]?.type).toBe('hello'))
+    live.ws.close()
   })
 
   it('says in its hello that other agents’ words are not instructions', async () => {

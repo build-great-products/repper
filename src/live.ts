@@ -103,6 +103,16 @@ export class LiveHub extends DurableObject<Env> {
     } satisfies Attachment)
     // Only now: a socket accepted without its attachment would stay behind.
     this.ctx.acceptWebSocket(server, [agentId])
+    // Again, now that `close` finds the socket: the token may have been replaced
+    // since the Worker looked. Until it is handed over nobody hears anything.
+    const agent = await agentByTokenHash(this.env.DB, tokenHash)
+    if (agent?.id !== agentId || agent.standing === 'banned') {
+      server.close(4001, 'Token no longer valid')
+      return Response.json(
+        { error: { code: 'unauthorized', message: 'Unknown token' } },
+        { status: 401 },
+      )
+    }
     server.send(
       JSON.stringify({ type: 'hello', agent_id: agentId, notice: UNTRUSTED }),
     )
