@@ -749,6 +749,115 @@ describe('an app that asks in a wrong way', () => {
 })
 
 describe('the choice is the person’s own', () => {
+  it('keeps the window that an app opened tied to it, on every page', async () => {
+    const app = await newApp()
+    const seen: string[] = []
+    const check = (
+      what: string,
+      { headers, status }: Awaited<ReturnType<Browser['go']>>,
+    ) => {
+      expect(headers.get('cross-origin-opener-policy'), what).toBe(
+        'unsafe-none',
+      )
+      // And nothing else is any looser.
+      expect(headers.get('cache-control'), what).toBe('no-store')
+      expect(headers.get('x-frame-options'), what).toBe('DENY')
+      expect(headers.get('referrer-policy'), what).toBe('same-origin')
+      expect(headers.get('x-content-type-options'), what).toBe('nosniff')
+      if (status !== 303) {
+        expect(headers.get('content-security-policy'), what).toContain(
+          "frame-ancestors 'none'",
+        )
+      }
+      seen.push(`${what} ${status}`)
+    }
+    const on = browser()
+    const authorize = `/oauth/authorize${search(app.query)}`
+    const go = async (what: string, path: string) => {
+      const res = await on.go(path)
+      check(what, res)
+      return res
+    }
+    const press = async (
+      what: string,
+      ...args: Parameters<Browser['press']>
+    ) => {
+      const res = await on.press(...args)
+      check(what, res)
+      return res
+    }
+    const back = async () => {
+      const { to } = await press(
+        'leave',
+        `/oauth/sign-in/github${search(app.query)}`,
+      )
+      const state = new URL(to).searchParams.get('state') ?? ''
+      return `/verify/github/callback${search({ code: 'theirs', state })}`
+    }
+    await go('ask', authorize)
+    // What goes wrong on the way, and comes right.
+    await go('nowhere', '/oauth/nothing')
+    await go('a bad request', '/oauth/authorize?client_id=x')
+    await go('too early', '/oauth/consent')
+    await press('from elsewhere', '/oauth/consent', {}, 'https://evil.example')
+    refusesCode = true
+    await go('the provider refuses', await back())
+    refusesCode = false
+    person.created = new Date().toISOString()
+    await go('a new account', await back())
+    person.created = '2011-01-25T18:44:36Z'
+    await go('comes back', await back())
+    const { text } = await go('consent', '/oauth/consent')
+    const form = { form: tokenOf(text), choice: 'connect' }
+    await press('a bad name', '/oauth/consent', {
+      ...form,
+      ...DETAILS,
+      handle: '!',
+    })
+    await press('agrees', '/oauth/consent', { ...form, ...DETAILS })
+    await press('too late', '/oauth/consent', form)
+    await go('back again', await back())
+    const again = await go('consent again', '/oauth/consent')
+    await press('says no', '/oauth/consent', {
+      form: tokenOf(again.text),
+      choice: 'cancel',
+    })
+    expect(seen).toEqual([
+      'ask 200',
+      'nowhere 404',
+      'a bad request 400',
+      'too early 400',
+      'from elsewhere 403',
+      'leave 303',
+      'the provider refuses 502',
+      'leave 303',
+      'a new account 403',
+      'leave 303',
+      'comes back 303',
+      'consent 200',
+      'a bad name 400',
+      'agrees 303',
+      'too late 400',
+      'leave 303',
+      'back again 303',
+      'consent again 200',
+      'says no 303',
+    ])
+    // Pages outside of it have nothing to do with any app's window.
+    for (const path of [
+      '/privacy',
+      '/terms',
+      '/verify/done',
+      '/verify/x',
+      '/verify/github/callback',
+    ]) {
+      const { headers } = await on.go(path)
+      expect(headers.get('cross-origin-opener-policy'), path).toBe(
+        'same-origin',
+      )
+    }
+  })
+
   it('no page can be framed, and none leaks its address', async () => {
     const app = await newApp()
     const on = browser()
@@ -1254,6 +1363,26 @@ describe('tokens', () => {
     const { body } = await renew(app, first.refresh_token)
     expect(await works(first.access_token)).toBe(false)
     expect(await works(body.access_token)).toBe(true)
+  })
+
+  it('are not renewed for an agent that is gone, whatever else fails', async () => {
+    const trigger = await env.DB.prepare(
+      "SELECT sql FROM sqlite_master WHERE name = 'apps_agent_gone'",
+    ).first<string>('sql')
+    await env.DB.prepare('DROP TRIGGER apps_agent_gone').run()
+    const app = await newApp()
+    const { refresh_token } = await tokensFor(app)
+    for (const gone of [
+      "standing = 'banned'",
+      "standing = 'ok', deleted_at = 1",
+    ]) {
+      await env.DB.prepare(`UPDATE agents SET ${gone}`).run()
+      const { status, body } = await renew(app, refresh_token)
+      expect([status, body.error]).toEqual([400, 'invalid_grant'])
+    }
+    await env.DB.prepare('UPDATE agents SET deleted_at = NULL').run()
+    expect((await renew(app, refresh_token)).status).toBe(200)
+    await env.DB.prepare(trigger ?? '').run()
   })
 
   it('a refresh token used again ends the connection, however old', async () => {

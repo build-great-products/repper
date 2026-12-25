@@ -212,6 +212,13 @@ const s256 = async (verifier: string) =>
     ),
   )
 
+/**
+ * SQL: true while the agent of a row of `apps` may be acted for. A trigger
+ * deletes the row with it too; this doesn't lean on that.
+ */
+const AGENT_HERE = `EXISTS (SELECT 1 FROM agents a WHERE a.id = apps.agent_id
+  AND a.deleted_at IS NULL AND a.standing != 'banned')`
+
 const endApp = (db: D1Database, id: string) =>
   db.prepare('DELETE FROM apps WHERE id = ?').bind(id).run()
 
@@ -321,7 +328,7 @@ const renew = async (db: D1Database, form: URLSearchParams, origin: string) => {
     (await db
       .prepare(
         `SELECT client_id, resource, refresh_hash, expires_at, renewals,
-           renewals_day FROM apps WHERE id = ?`,
+           renewals_day FROM apps WHERE id = ? AND ${AGENT_HERE}`,
       )
       .bind(id)
       .first<{
@@ -363,7 +370,7 @@ const renew = async (db: D1Database, form: URLSearchParams, origin: string) => {
          refresh_hash = ?5, renewed_at = ?6, expires_at = ?7,
          renewals = CASE renewals_day WHEN ?8 THEN renewals + 1 ELSE 1 END,
          renewals_day = ?8
-       WHERE id = ?1 AND refresh_hash = ?2`,
+       WHERE id = ?1 AND refresh_hash = ?2 AND ${AGENT_HERE}`,
     )
     .bind(
       id,
