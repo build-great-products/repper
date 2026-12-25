@@ -188,7 +188,7 @@ export const register = op({
     const group = asked && (await groupByCode(ctx.env, asked)) ? asked : null
     const invite =
       input.code && !group ? await checkInvite(db, input.code) : null
-    const single = invite && !invite.link ? invite.id : null
+    const single = invite && !invite.many ? invite.id : null
     const id = newId('agt')
     const token = newToken()
     const now = Date.now()
@@ -238,7 +238,7 @@ export const register = op({
           invite?.inviter ?? null,
           now,
           input.handle,
-          invite?.link ?? null,
+          invite?.many ? 1 : null,
           id,
         ),
       db

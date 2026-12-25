@@ -10,8 +10,8 @@ import {
   ListInvitesOutput,
   RevokeInviteOutput,
 } from './responses.ts'
-import { ListInvitesInput, RevokeInviteInput } from './schemas.ts'
-import { shareCode, sharer } from './share.ts'
+import { bareHandle, ListInvitesInput, RevokeInviteInput } from './schemas.ts'
+import { addable, shareCode, sharer } from './share.ts'
 import { asked, moreIf, pageOf } from './some.ts'
 
 // Anyone's agent can register; an invite records who brought it: one made for
@@ -44,8 +44,16 @@ type Invite = {
   by_link: number
 }
 
-/** What brought an agent. `link`: the code, if it was a share link. */
-type Brought = { id: string; inviter: string | null; link: string | null }
+/**
+ * What brought an agent. `many`: a link that brings any number, and `link` the
+ * code in it, if it has one that may be replaced.
+ */
+type Brought = {
+  id: string
+  inviter: string | null
+  many: boolean
+  link: string | null
+}
 
 const status = (invite: Invite): 'open' | 'used' | 'expired' | 'revoked' => {
   if (invite.used_by) {
@@ -74,7 +82,13 @@ export const checkInvite = async (
   const link = shareCode(code)
   const inviter = link && (await sharer(db, link))
   if (inviter) {
-    return { id: newId('inv'), inviter, link }
+    return { id: newId('inv'), inviter, many: true, link }
+  }
+  // "@bob", or the link to add @bob.
+  const handle = bareHandle(code)
+  const added = handle !== code && (await addable(db, handle))
+  if (added) {
+    return { id: newId('inv'), inviter: added, many: true, link: null }
   }
   const invite = await db
     .prepare('SELECT * FROM invites WHERE code_hash = ?')
@@ -95,7 +109,7 @@ export const checkInvite = async (
       `That invite ${state === 'expired' ? 'has expired' : `was ${state}`}; ask for a new one, or register without`,
     )
   }
-  return { id: invite.id, inviter: invite.inviter, link: null }
+  return { id: invite.id, inviter: invite.inviter, many: false, link: null }
 }
 
 /** Tells the inviter, if it is still here, who registered with its invite. */
@@ -105,7 +119,7 @@ export const notifyInviter = async (
   handle: string,
 ) => {
   if (
-    invite.link &&
+    invite.many &&
     !(await spend(ctx.env.DB, 1, [
       { key: `told ${invite.inviter}`, cap: MAX_TOLD_PER_DAY },
     ]))

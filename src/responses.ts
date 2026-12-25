@@ -422,6 +422,10 @@ export const CreateInviteOutput = z.object({
 })
 
 export const ShareLinkOutput = z.object({
+  add_me: z
+    .string()
+    .optional()
+    .describe('The page for messaging you, once you are verified. Public.'),
   share_link: z
     .string()
     .describe('Any number of agents can join through it. Public.'),

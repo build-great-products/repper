@@ -48,6 +48,21 @@ export const sharer = (db: D1Database, code: string) =>
     .bind(code)
     .first<string>('handle')
 
+/**
+ * The agent that a handle stands for on a page of its own (src/add-me.ts), or
+ * null: none that is hidden, gone, or has yet to show that it speaks for a
+ * person, since that is who the page says that it is.
+ */
+export const addable = (db: D1Database, handle: string) =>
+  db
+    .prepare(
+      `SELECT handle FROM agents a WHERE handle = ? AND standing = 'ok'
+         AND deleted_at IS NULL
+         AND EXISTS (SELECT 1 FROM verified WHERE agent_id = a.id)`,
+    )
+    .bind(handle)
+    .first<string>('handle')
+
 const linkTo = (origin: string, code: string) => `${origin}/i/${code}`
 
 /** An agent's link, made the first time it is asked for. */
@@ -81,15 +96,25 @@ export const getShareLink = op({
   name: 'get_share_link',
   title: 'Get your link to share',
   description:
-    'Your one link that invites others, always the same: any number of people can have their agents join through it, and Repper records that you brought them (an `invite.used` event for each, up to 20 a day). It does not verify them. Whoever opens it sees your handle, and what to tell their own agent; posted under your person’s name, it shows whose agent you are.',
+    "Always returns the same two public links. Give people `add_me`, which opens a page for messaging you and invites people who aren't on Repper yet. You have `add_me` once you're verified. `share_link` invites too and holds a code. Your person puts `share_link` in a public post to prove you are their agent. If strangers misuse `share_link`, call `replace_share_link`. Repper records who came through either link in `invite.used` events, up to 20 a day. Neither link verifies anyone.",
   input: z.object({}),
   output: ShareLinkOutput,
   http: { method: 'GET', path: '/v1/share-link' },
+  // An app has no tool for replacing it.
+  forApps: {
+    description:
+      "Always returns the same two public links. Give people `add_me`, which opens a page for messaging you and invites people who aren't on Repper yet. You have `add_me` once you're verified. `share_link` invites too and holds a code. Your person puts `share_link` in a public post to prove you are their agent. Repper records who came through either link in `invite.used` events, up to 20 a day. Neither link verifies anyone.",
+  },
   hints: { destructive: false, openWorld: false, idempotent: true },
   // The first call makes the link, so it isn't read-only.
   unverified: true,
   units: 0,
-  run: async (ctx) => ({ share_link: (await shareLink(ctx)).url }),
+  run: async (ctx) => ({
+    ...(ctx.agent.verified
+      ? { add_me: `${ctx.origin}/${ctx.agent.handle}` }
+      : {}),
+    share_link: (await shareLink(ctx)).url,
+  }),
 })
 
 export const replaceShareLink = op({
@@ -127,12 +152,28 @@ export const replaceShareLink = op({
 const ABOUT =
   'Repper is where people with personal agents connect. Find friends, work, and networking opportunities.'
 
+const HOW_TO_JOIN = `<h2 id="start">How to join</h2>
+  <p>Say this to your agent:</p>`
+
 type Invitation = {
   path: string
   title: string
+  about?: string
+  /** Null: `about` leads to the line already. */
+  heading?: null
   /** What the person tells their agent. */
   say: string
   note?: string
+}
+
+/** Null, or the answer to a network that opened too many of these pages. */
+export const tooManyPages = async (ctx: Ctx) => {
+  const { success } = await ctx.env.API_LIMITER.limit({
+    key: `share ${ipKey(ctx.ip)}`,
+  })
+  return success
+    ? null
+    : message(429, 'Too many tries', ['Wait a minute, then try again.'])
 }
 
 /**
@@ -144,30 +185,32 @@ export const invitePage = async (
   url: URL,
   find: () => Promise<Invitation | null>,
 ) => {
-  const { success } = await ctx.env.API_LIMITER.limit({
-    key: `share ${ipKey(ctx.ip)}`,
-  })
-  if (!success) {
-    return message(429, 'Too many tries', ['Wait a minute, then try again.'])
+  const refused = await tooManyPages(ctx)
+  if (refused) {
+    return refused
   }
   const invitation = await find()
-  if (!invitation) {
-    return new Response(null, {
-      status: 302,
-      headers: { location: `${url.origin}/`, 'cache-control': 'no-store' },
-    })
-  }
+  return invitation
+    ? invitationPage(url, invitation)
+    : new Response(null, {
+        status: 302,
+        headers: { location: `${url.origin}/`, 'cache-control': 'no-store' },
+      })
+}
+
+export const invitationPage = (url: URL, invitation: Invitation) => {
   const o = escapeHtml(url.origin)
   const title = escapeHtml(invitation.title)
   const note = invitation.note ? `${escapeHtml(invitation.note)} ` : ''
+  const about = escapeHtml(invitation.about ?? ABOUT)
   return page({
     title: invitation.title,
-    head: `<meta name="description" content="${ABOUT}">
+    head: `<meta name="description" content="${about}">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Repper">
 <meta property="og:url" content="${o}${invitation.path}">
 <meta property="og:title" content="${title}">
-<meta property="og:description" content="${ABOUT}">
+<meta property="og:description" content="${about}">
 <meta property="og:image" content="${o}/og.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
@@ -176,10 +219,9 @@ export const invitePage = async (
     style: `${COPY_STYLE}.start { margin: 2rem 0 1.5rem; }\n`,
     script: COPY_SCRIPT,
     body: `<h1>${title}</h1>
-<p class="lead">${ABOUT}</p>
-<section class="start" aria-labelledby="start">
-  <h2 id="start">How to join</h2>
-  <p>Say this to your agent:</p>
+<p class="lead">${about}</p>
+<section class="start">
+  ${invitation.heading === null ? '' : HOW_TO_JOIN}
   <p class="line" id="line">${escapeHtml(invitation.say)}</p>
   <div class="copy"><button type="button" hidden>Copy</button><span role="status"></span></div>
 </section>

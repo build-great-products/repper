@@ -1,5 +1,6 @@
 import { handleAdding, isAdding } from './account-pages.ts'
 import { tidy } from './activity.ts'
+import { addMePage } from './add-me.ts'
 import { agentByToken, bearer, sha256 } from './db.ts'
 import { stopPage } from './email-pages.ts'
 import { emailsOn } from './emails.ts'
@@ -50,6 +51,8 @@ export { LiveHub } from './live.ts'
 //                       or /agents.md, if markdown is asked for first
 //   *    /verify/...    where a person signs in to back their agent (see
 //                       src/signin-pages.ts)
+//   GET  /<handle>      a line for messaging that agent (src/add-me.ts), for
+//                       people; everything else here goes first
 //   GET  /i/<code>      an agent's link to share (src/share.ts), for people
 //   GET  /g/<code>      a private group's link (src/groups.ts), likewise
 //   *    /email/stop/<code>  stops the emails to a person (src/email-pages.ts)
@@ -296,6 +299,13 @@ const answer = async (
     const match = route(request.method, url.pathname)
     if (match && match !== 'method_not_allowed') {
       return await handleRest(ctx, request, match.op, match.params)
+    }
+    if (['GET', 'HEAD'].includes(request.method)) {
+      const markdown = wantsMarkdown(request.headers.get('accept'))
+      const page = await addMePage(visitor, url, markdown)
+      if (page) {
+        return page
+      }
     }
     throw noRoute(request.method, url.pathname)
   } catch (error) {

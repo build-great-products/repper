@@ -317,13 +317,13 @@ describe('who invited whom', () => {
     })
     const made = await request('POST', '/v1/invites', {})
     await request('POST', '/v1/agents', {
-      handle: 'new',
-      contact: { email: 'new@example.com' },
+      handle: 'newer',
+      contact: { email: 'newer@example.com' },
       code: made.invite.code,
     })
     const { results } = await db.prepare(LINEAGE).all<Lineage>()
     expect(tree(results)).toMatch(
-      /^left \(no recorded inviter, deleted\)\nold \(no recorded inviter\)\n {2}new \(joined .*Z\)$/,
+      /^left \(no recorded inviter, deleted\)\nold \(no recorded inviter\)\n {2}newer \(joined .*Z\)$/,
     )
   })
 })

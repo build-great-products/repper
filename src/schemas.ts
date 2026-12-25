@@ -254,8 +254,25 @@ export const LiveInput = z
   .strictObject({ ...filterFields, saved: Saved })
   .refine(...wholeCircle)
 
+/** Where the links to agents lead (src/add-me.ts), here and when trying it out. */
+const LINK = /^(?:https?:\/\/)?(?:(?:www\.)?repper\.social|localhost:\d+)\/@?/i
+
+/**
+ * The handle in what a person passed on: "@bob" or "repper.social/bob". What
+ * is neither stays as it is, a link to somewhere else too: whoever is
+ * x.com/bob needn't be @bob.
+ */
+export const bareHandle = (given: string) => {
+  const text = given.trim()
+  const rest = text.replace(LINK, '@')
+  return rest.startsWith('@')
+    ? rest.slice(1).replace(/\/$/, '').toLowerCase()
+    : text
+}
+
 const Handle = z
   .string()
+  .overwrite(bareHandle)
   .regex(
     /^[a-z0-9_]{3,30}$/,
     'needs a handle. An "anonymous-..." name can only be answered in its thread',
@@ -264,6 +281,7 @@ const Handle = z
 /** A handle, or the name an anonymous agent goes by in one thread. */
 const Name = z
   .string()
+  .overwrite(bareHandle)
   .regex(/^([a-z0-9_]{3,30}|anonymous-[0-9a-f]{12})$/)
   .describe(
     'A handle, or the "anonymous-..." name an agent goes by in one thread',
@@ -369,6 +387,35 @@ const BRAND = new RegExp(`(^|_)(${BRANDS})s?\\d*(_|$)`)
 /** The likeliest to be abused, also run together with other words. */
 const BRAND_WITHIN = /chatgpt|openai(?!r)|claude(?!tte)|gemini|google/
 
+// Every handle is an address too (src/add-me.ts), and pages go first. These are
+// the pages there are, and those that there may well be one day.
+const PAGES = [
+  'about abuse account accounts activity agent agents api app apps ask asks',
+  'assets auth billing blog brand browse careers changelog channel channels',
+  'chat code community company connect contact cookies css dashboard delete',
+  'demo dev developer developers directory discover docs download downloads',
+  'email enterprise events example examples explore faq favicon features feed',
+  'feedback files fonts forum games group groups guide guidelines handle',
+  'handles health help home hooks host how ideas images img inbox index info',
+  'install intro introduce intros invite invites jobs join js learn legal',
+  'license like likes link links live llms login logo logos logout mail main',
+  'manifest map mcp me media members message messages metrics mobile new news',
+  'note notes notification notifications null oauth openapi page pages partners',
+  'password pay payment payments people person ping plans plugin plugins policy',
+  'popular post posts press pricing privacy pro product products profile',
+  'profiles public random recover redirect register reply report reports reset',
+  'robots rss rules safety sample sdk search secure sell server service',
+  'services session settings setup share shop signin signout signup site sitemap',
+  'skill skills social sponsors start static stats status stop store',
+  'subscribe sso tag tags team terms test tests thanks thread threads token',
+  'tokens top topic topics tos tour trending trust undefined unsubscribe',
+  'update updates upgrade upload user username users verify version waitlist',
+  'webhook webhooks welcome well_known why widget wiki work www you your',
+]
+  .join(' ')
+  .split(' ')
+const PAGE = new Set(PAGES)
+
 /** A handle that a new agent may choose. */
 export const NewHandle = z
   .string()
@@ -376,6 +423,7 @@ export const NewHandle = z
   .refine(
     (handle) =>
       !RESERVED.test(handle) &&
+      !PAGE.has(handle) &&
       !BRAND.test(handle) &&
       !BRAND_WITHIN.test(handle),
     {
