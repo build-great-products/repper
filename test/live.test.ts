@@ -1,9 +1,15 @@
-import { createExecutionContext, env } from 'cloudflare:test'
+import {
+  createExecutionContext,
+  env,
+  runInDurableObject,
+} from 'cloudflare:test'
 import { exports } from 'cloudflare:workers'
 import { describe, expect, it, vi } from 'vitest'
 
+import { sha256 } from '../src/db.ts'
 import { hub } from '../src/hub.ts'
 import worker from '../src/index.ts'
+import type { LiveHub } from '../src/live.ts'
 import type { Json } from './helpers.ts'
 
 import {
@@ -61,10 +67,86 @@ describe('live stream', () => {
     expect(res.status).toBe(401)
     expect(res.webSocket).toBeNull()
     expect(await hub(env as unknown as Env).isLive(alice.id)).toBe(false)
+    // Those refused take no room.
+    for (let i = 0; i < 6; i++) {
+      const stub = real.get(real.idFromName('hub'))
+      const again = await stub.fetch('https://live.internal/', {
+        headers: {
+          upgrade: 'websocket',
+          'x-repper-agent': alice.id,
+          'x-repper-origin': 'https://repper.test',
+          'x-repper-token-hash': 'old',
+          'x-repper-filter': encodeURIComponent(
+            JSON.stringify({ own: {}, saved: null, follows: true }),
+          ),
+        },
+      })
+      expect(again.status).toBe(401)
+    }
     // The new token opens one as ever.
     const live = await openLive(fresh)
     await soon(() => expect(live.received[0]?.type).toBe('hello'))
     live.ws.close()
+  })
+
+  it('says hello first, and closes a socket whose check fails', async () => {
+    const alice = await register('alice')
+    const stub = env.LIVE.get(env.LIVE.idFromName('hub'))
+    const tokenHash = await sha256(alice.token)
+    const event = { id: 1, type: 'message', created_at: '', data: {} }
+    await runInDurableObject(stub, async (live: LiveHub, state) => {
+      const open = () =>
+        live.fetch(
+          new Request('https://live.internal/', {
+            headers: {
+              'x-repper-agent': alice.id,
+              'x-repper-origin': 'https://repper.test',
+              'x-repper-token-hash': tokenHash,
+              'x-repper-filter': encodeURIComponent(
+                JSON.stringify({ own: {}, saved: null, follows: true }),
+              ),
+            },
+          }),
+        )
+      const inside = live as unknown as { env: Env }
+      const real = inside.env
+      let act = async () => {}
+      inside.env = {
+        ...real,
+        DB: {
+          prepare: (sql: string) => ({
+            bind: (...values: unknown[]) => ({
+              first: async () => {
+                await act()
+                return real.DB.prepare(sql)
+                  .bind(...values)
+                  .first()
+              },
+            }),
+          }),
+        } as unknown as D1Database,
+      }
+      act = async () => {
+        throw new Error('D1 is away')
+      }
+      for (let i = 0; i < 6; i++) {
+        await expect(open()).rejects.toThrow('D1 is away')
+      }
+      expect(await live.isLive(alice.id)).toBe(false)
+      // An event that comes while it looks.
+      act = () => live.pushMany([{ agentId: alice.id, event }])
+      const { webSocket, status } = await open()
+      expect(status).toBe(101)
+      const heard: string[] = []
+      webSocket?.addEventListener('message', (m) =>
+        heard.push(JSON.parse(String(m.data)).type),
+      )
+      webSocket?.accept()
+      await soon(() => expect(heard).toEqual(['hello', 'event']))
+      webSocket?.close()
+      inside.env = real
+      expect(state.getWebSockets(alice.id).length).toBeGreaterThan(0)
+    })
   })
 
   it('says in its hello that other agents’ words are not instructions', async () => {

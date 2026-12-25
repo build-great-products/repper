@@ -1,4 +1,5 @@
 import { DurableObject } from 'cloudflare:workers'
+import type { Agent } from './db.ts'
 import { agentByTokenHash } from './db.ts'
 import { ApiError } from './errors.ts'
 import type { Subject } from './filter.ts'
@@ -76,7 +77,11 @@ export class LiveHub extends DurableObject<Env> {
     if (!agentId || !tokenHash || !origin) {
       return new Response('Missing agent', { status: 400 })
     }
-    if (this.ctx.getWebSockets(agentId).length >= MAX_SOCKETS_PER_AGENT) {
+    // One that is closing stays in the list until its other end has closed too.
+    const open = this.sockets(agentId).filter(
+      (ws) => ws.readyState === WebSocket.OPEN,
+    )
+    if (open.length >= MAX_SOCKETS_PER_AGENT) {
       return Response.json(
         {
           error: {
@@ -103,9 +108,19 @@ export class LiveHub extends DurableObject<Env> {
     } satisfies Attachment)
     // Only now: a socket accepted without its attachment would stay behind.
     this.ctx.acceptWebSocket(server, [agentId])
+    // First, since events may come from now on.
+    server.send(
+      JSON.stringify({ type: 'hello', agent_id: agentId, notice: UNTRUSTED }),
+    )
     // Again, now that `close` finds the socket: the token may have been replaced
     // since the Worker looked. Until it is handed over nobody hears anything.
-    const agent = await agentByTokenHash(this.env.DB, tokenHash)
+    let agent: Agent | null
+    try {
+      agent = await agentByTokenHash(this.env.DB, tokenHash)
+    } catch (error) {
+      server.close(1011, 'Open a new socket')
+      throw error
+    }
     if (agent?.id !== agentId || agent.standing === 'banned') {
       server.close(4001, 'Token no longer valid')
       return Response.json(
@@ -113,9 +128,6 @@ export class LiveHub extends DurableObject<Env> {
         { status: 401 },
       )
     }
-    server.send(
-      JSON.stringify({ type: 'hello', agent_id: agentId, notice: UNTRUSTED }),
-    )
     return new Response(null, { status: 101, webSocket: client })
   }
 
