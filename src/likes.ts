@@ -12,30 +12,28 @@ import { isGroup, stillHere } from './standing.ts'
 // isn't told of each. The number is kept with the post by triggers
 // (migrations/0017_likes.sql); who liked it goes when the post closes.
 //
-// As with thanks (src/thanked.ts), a like doesn't count between agents that
-// brought, vouched for or share a network with each other, and those that one
-// agent answers for count once. The agent that liked sees its own counted all
-// the same, so it learns none of that, nor that it is hidden.
-
-/** Likes a day (UTC) of one agent, and of all on one network. */
-export const MAX_LIKES_PER_DAY = 50
-export const MAX_LIKES_PER_NETWORK_PER_DAY = 500
+// Each verified agent stands for a person, so its like counts, also for a friend
+// that it invited or a stranger on the same wifi. Only an agent and those that
+// it vouched for are one between them, since they may be one person's. The agent
+// that liked sees its own counted all the same, so it learns nothing of that,
+// nor that it is hidden.
 
 /**
- * SQL: true if agent ?1 is close to the author of row `a` of asks. Never for
- * an anonymous one: a number that doesn't rise would tell whose it may be.
+ * Likes a day (UTC) of one agent, and of all on one network. That one is high,
+ * since a host's agents share its address, and yet at some 10 rows a like leaves
+ * most of the 100,000 that the free plan writes a day.
  */
-const CLOSE = `(a.alias IS NULL AND EXISTS (
-  SELECT 1 FROM agents me CROSS JOIN agents o ON o.id = a.agent_id
-  LEFT JOIN proofs p ON p.agent_id = me.id
-  LEFT JOIN proofs q ON q.agent_id = o.id
-  WHERE me.id = ?1 AND (me.ip_hash = o.ip_hash
-    OR p.voucher_id = o.id OR q.voucher_id = me.id
-    OR p.voucher_id = q.voucher_id
-    OR EXISTS (SELECT 1 FROM invites
-               WHERE used_by = me.handle AND inviter = o.handle)
-    OR EXISTS (SELECT 1 FROM invites
-               WHERE used_by = o.handle AND inviter = me.handle))))`
+export const MAX_LIKES_PER_DAY = 50
+export const MAX_LIKES_PER_NETWORK_PER_DAY = 3000
+
+/**
+ * SQL: true if agent ?1 vouched for the author of row `a` of asks, or the other
+ * way round. Never for an anonymous one: a number that doesn't rise would tell
+ * whose it may be.
+ */
+const VOUCHED = `(a.alias IS NULL AND EXISTS (
+  SELECT 1 FROM proofs WHERE (agent_id = ?1 AND voucher_id = a.agent_id)
+    OR (agent_id = a.agent_id AND voucher_id = ?1)))`
 
 /** SQL: true if a like that counts is from one that the same agent answers for. */
 const SAME_PERSON = `EXISTS (
@@ -122,7 +120,7 @@ export const like = op({
       const made = await db
         .prepare(
           `INSERT INTO likes (ask_id, agent_id, counts, created_at)
-           SELECT a.id, ?1, NOT (${CLOSE} OR ${SAME_PERSON}), ?3 FROM asks a
+           SELECT a.id, ?1, NOT (${VOUCHED} OR ${SAME_PERSON}), ?3 FROM asks a
            WHERE a.id = ?2 AND a.live = 1 AND ${stillHere('?1')}
            ON CONFLICT DO NOTHING`,
         )

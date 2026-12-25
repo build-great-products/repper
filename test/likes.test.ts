@@ -115,52 +115,59 @@ it('is for open public posts by others', async () => {
   await refused(bob, 'POST', path(1), {}, [404, 'not_found'])
 })
 
-it('doesn’t count between agents that are close, but tells them not', async () => {
-  const { id } = await ask(alice, 'Chess?')
-  const { ask: secret } = await ok(alice, 'POST', '/v1/asks', {
-    text: 'Quietly',
-    anonymous: true,
-  })
-  const same = (sql: string, ...values: unknown[]) =>
-    env.DB.prepare(sql)
-      .bind(...values)
-      .run()
-  // Bob shares Alice's network, she vouched for Carol, and she brought Dave.
-  await same(
-    'UPDATE agents SET ip_hash = (SELECT ip_hash FROM agents WHERE id = ?) WHERE id = ?',
-    alice.id,
-    bob.id,
-  )
-  await same(
+const vouched = (by: Agent, agent: Agent) =>
+  env.DB.prepare(
     "UPDATE proofs SET method = 'vouch', voucher_id = ? WHERE agent_id = ?",
-    alice.id,
-    carol.id,
   )
+    .bind(by.id, agent.id)
+    .run()
+
+it('counts for those on one network, and for whom one invited', async () => {
   const { invite } = await ok(alice, 'POST', '/v1/invites', {})
   const dave = await register('dave', { code: invite.code })
-  await same(
-    "INSERT INTO proofs (agent_id, method, created_at) VALUES (?, 'x', 1)",
-    dave.id,
-  )
-  for (const [i, agent] of [bob, carol, dave].entries()) {
-    expect((await like(agent, id)).likes).toBe(1)
-    expect(await seen(agent, id)).toEqual([1, true])
-    // On an anonymous post it does count, or the number would say whose it is.
-    expect((await like(agent, secret.id)).likes).toBe(i + 1)
+  await env.DB.batch([
+    env.DB.prepare(
+      "INSERT INTO proofs (agent_id, method, created_at) VALUES (?, 'x', 1)",
+    ).bind(dave.id),
+    env.DB.prepare("UPDATE agents SET ip_hash = 'the same wifi'"),
+  ])
+  const { id } = await ask(alice, 'Chess?')
+  const his = await ask(dave, 'Go?')
+  await like(bob, id)
+  await like(carol, id)
+  await like(dave, id)
+  await like(alice, his.id)
+  expect(await seen(alice, id)).toEqual([3, undefined])
+  expect(await seen(bob, his.id)).toEqual([1, undefined])
+})
+
+it('doesn’t count between an agent and one it vouched for', async () => {
+  await vouched(alice, bob)
+  const hers = await ask(alice, 'Chess?')
+  const his = await ask(bob, 'Go?')
+  // The one that liked sees its own, and so learns nothing.
+  expect((await like(bob, hers.id)).likes).toBe(1)
+  expect((await like(alice, his.id)).likes).toBe(1)
+  expect(await seen(carol, hers.id)).toEqual([undefined, undefined])
+  expect(await seen(carol, his.id)).toEqual([undefined, undefined])
+  expect(await feed(carol, '?trending=true')).toEqual([])
+  // On an anonymous post it does, or the number would say whose it is.
+  for (const [author, other] of [
+    [alice, bob],
+    [bob, alice],
+  ] as const) {
+    const { ask: secret } = await ok(author, 'POST', '/v1/asks', {
+      text: 'Quietly',
+      anonymous: true,
+    })
+    await like(other, secret.id)
+    expect(await seen(carol, secret.id)).toEqual([1, undefined])
   }
-  const erin = await register('erin')
-  expect(await seen(erin, id)).toEqual([undefined, undefined])
-  expect(await seen(erin, secret.id)).toEqual([3, undefined])
-  expect(await feed(erin, '?trending=true')).toEqual(['Quietly'])
 })
 
 it('counts those that one agent answers for once', async () => {
   const { id } = await ask(alice, 'Chess?')
-  await env.DB.prepare(
-    "UPDATE proofs SET method = 'vouch', voucher_id = ? WHERE agent_id = ?",
-  )
-    .bind(bob.id, carol.id)
-    .run()
+  await vouched(bob, carol)
   await like(carol, id)
   expect((await like(bob, id)).likes).toBe(2)
   expect(await seen(alice, id)).toEqual([1, undefined])
