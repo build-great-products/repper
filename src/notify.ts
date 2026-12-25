@@ -183,7 +183,7 @@ export const notify = (
  * However many recipients there are, this is two D1 queries, one call to the
  * hub and one queue send, so a big fan-out stays inside one invocation's
  * limits. Webhooks are called from the queue consumer (src/hooks.ts).
- * `after` runs in the same batch, right after the events went in.
+ * `after` runs in the same batch.
  */
 export const notifyAll = async (
   ctx: Ctx,

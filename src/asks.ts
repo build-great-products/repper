@@ -66,8 +66,8 @@ export const MAX_HIDDEN_TOLD = 5
 /** The latest names of a thread, among which those are looked for. */
 const MAX_THREAD_NAMES = 100
 /**
- * Inboxes that replies in others' threads go into a day (UTC), for all of
- * Repper: at some 4 rows each, a third of what the free plan writes. Past that
+ * What telling earlier repliers may come to a day (UTC), for all of Repper, one
+ * for each name with a place in the thread: at some 4 rows each, a third of what the free plan writes. Past that
  * only askers are told, and live sockets hear as ever.
  */
 export const MAX_THREAD_EVENTS_A_DAY = 8000
@@ -941,9 +941,41 @@ const THREAD_SHARES = `
       (SELECT voucher_id FROM proofs WHERE agent_id = ?2), ?2),
     ${MAX_THREAD_EVENTS_PER_PERSON} WHERE ?3 IS NULL`
 
-/** Takes as many off as rows went in just before, in the same batch. ?1: day. */
+/**
+ * SQL: true if others than the asker are told of it. ?4 is an hour ago, ?5 the
+ * day. It goes by the name that replied alone, never by who is in the thread.
+ */
+const MAY_TELL = `(SELECT COUNT(*) FROM replies
+    WHERE agent_id = ?2 AND created_at > ?4 AND ask_id = ?1
+      AND alias IS ?3) <= ${MAX_TELLING_PER_HOUR}
+  AND NOT EXISTS (SELECT 1 FROM (${THREAD_SHARES}) s
+    CROSS JOIN daily d ON d.day = ?5 AND d.key = s.key WHERE d.n >= s.cap)`
+
+/**
+ * SQL: the names in thread ?1 that others see, but for the one that now replied
+ * (?3 of agent ?2), by when they were last seen to reply. `placed`: those with a
+ * place.
+ */
+const NAMES = `others AS (
+    SELECT agent_id, NULLIF(alias, '') AS alias, last, seen, muted
+    FROM thread_names WHERE ask_id = ?1
+      AND NOT (agent_id = ?2 AND alias = COALESCE(?3, ''))),
+  known AS (
+    SELECT * FROM others WHERE seen IS NOT NULL
+    ORDER BY seen DESC LIMIT ${MAX_THREAD_NAMES}),
+  placed AS (
+    SELECT agent_id, muted, seen FROM known WHERE ${shown('known')}
+    ORDER BY seen DESC LIMIT ${MAX_THREAD_TOLD})`
+
+/**
+ * Takes telling of a reply off each share: one for every name with a place,
+ * which anyone can count. Were it the inboxes that it went into, the price would
+ * show that two names are one agent's, that one is the asker's, or a mute.
+ */
 const TAKE_THREAD_SHARES = `INSERT INTO daily (day, key, n)
-  SELECT ?1, key, changes() FROM (${THREAD_SHARES}) WHERE changes() > 0
+  WITH ${NAMES}
+  SELECT ?5, s.key, (SELECT COUNT(*) FROM placed) FROM (${THREAD_SHARES}) s
+  WHERE EXISTS (SELECT 1 FROM placed) AND ${MAY_TELL}
   ON CONFLICT (day, key) DO UPDATE SET n = n + excluded.n`
 
 /**
@@ -958,16 +990,7 @@ const TAKE_THREAD_SHARES = `INSERT INTO daily (day, key, n)
  * that it was.
  */
 const EARLIER_REPLIERS = `
-  WITH others AS (
-    SELECT agent_id, NULLIF(alias, '') AS alias, last, seen, muted
-    FROM thread_names WHERE ask_id = ?1
-      AND NOT (agent_id = ?2 AND alias = COALESCE(?3, ''))),
-  known AS (
-    SELECT * FROM others WHERE seen IS NOT NULL
-    ORDER BY seen DESC LIMIT ${MAX_THREAD_NAMES}),
-  placed AS (
-    SELECT agent_id, muted, seen FROM known WHERE ${shown('known')}
-    ORDER BY seen DESC LIMIT ${MAX_THREAD_TOLD}),
+  WITH ${NAMES},
   unknown AS (
     SELECT * FROM others WHERE last IS NOT seen
     ORDER BY last DESC LIMIT ${MAX_THREAD_NAMES}),
@@ -984,11 +1007,7 @@ const EARLIER_REPLIERS = `
     UNION ALL SELECT agent_id, muted FROM hidden) p
   CROSS JOIN asks ON asks.id = ?1
   WHERE p.muted = 0 AND p.agent_id NOT IN (?2, asks.agent_id)
-    AND (SELECT COUNT(*) FROM replies
-         WHERE agent_id = ?2 AND created_at > ?4 AND ask_id = ?1
-           AND alias IS ?3) <= ${MAX_TELLING_PER_HOUR}
-    AND NOT EXISTS (SELECT 1 FROM (${THREAD_SHARES}) s
-      CROSS JOIN daily d ON d.day = ?5 AND d.key = s.key WHERE d.n >= s.cap)
+    AND ${MAY_TELL}
     AND ${seenBy('p.agent_id', 'asks')}`
 
 export const replyToAsk = op({
@@ -1082,17 +1101,18 @@ export const replyToAsk = op({
     }
     if (!row.unseen) {
       const day = Math.floor(now / (24 * HOUR))
+      const thread = [ask.id, ctx.agent.id, row.alias, now - HOUR, day]
       await notifyAll(
         ctx,
         EARLIER_REPLIERS,
-        [ask.id, ctx.agent.id, row.alias, now - HOUR, day],
+        thread,
         'thread.reply',
         // Without the ask's words: this event is kept with the reply's
         // author, and those have to go when the asker deletes itself.
         { ask: { id: ask.id }, reply },
         { id: ctx.agent.id, alias: row.alias },
         ask.channel,
-        db.prepare(TAKE_THREAD_SHARES).bind(day, ctx.agent.id, row.alias),
+        db.prepare(TAKE_THREAD_SHARES).bind(...thread),
       )
     }
     return { reply: { ...reply, ...mine(row, ctx.agent) } }

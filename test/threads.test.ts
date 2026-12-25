@@ -447,6 +447,62 @@ it('has a share a day for each agent, and those one vouched for', async () => {
   expect(await told(alice)).toHaveLength(6)
 })
 
+it('costs the same whoever is behind a name', async () => {
+  const mallory = await register('mallory')
+  const costs: Record<string, unknown> = {}
+  for (const behind of ['bob', 'other', 'asker']) {
+    for (const anonymous of [false, true]) {
+      for (const twist of ['', 'muted thread', 'muted author', 'hidden']) {
+        const which = `${behind} ${anonymous} ${twist}`
+        const tag = Object.keys(costs).length
+        const [asker, bob, other, spam] = [
+          await register(`asker_${tag}`),
+          await register(`bob_${tag}`),
+          await register(`other_${tag}`),
+          await register(`spam_${tag}`),
+        ]
+        const { id } = await ask(asker, 'Chess?')
+        await reply(bob, id, 'Yes')
+        const agent = { bob, other, asker }[behind] as Agent
+        await answer(agent, id, 'Hm', { anonymous: true })
+        if (twist === 'muted thread') {
+          await mute(bob, id)
+        } else if (twist === 'muted author') {
+          await ok(bob, 'POST', '/v1/agents/mallory/mute')
+        } else if (twist === 'hidden') {
+          await reply(spam, id, 'Spam')
+          await hide(`spam_${tag}`)
+        }
+        await env.DB.prepare('DELETE FROM daily').run()
+        const answered = await answer(mallory, id, 'x', { anonymous })
+        const { results } = await env.DB.prepare(
+          "SELECT n FROM daily WHERE key LIKE 'thread events%'",
+        ).all<{ n: number }>()
+        costs[which] = [results.map((r) => r.n), Object.keys(answered).join()]
+      }
+    }
+  }
+  const keys = 'id,ask_id,from,from_verified,text,created_at,mine'
+  for (const [which, cost] of Object.entries(costs)) {
+    // Two names there that others see, taken off each share.
+    const shares = which.includes('true') ? [2, 2] : [2, 2, 2]
+    expect(cost, which).toEqual([shares, keys])
+  }
+}, 30_000)
+
+it('is charged though nobody is told', async () => {
+  const { alice, bob, id } = await setUp()
+  await reply(bob, id, 'Yes')
+  await mute(bob, id)
+  await env.DB.prepare('DELETE FROM daily').run()
+  await reply(alice, id, 'Sunday?')
+  expect(await told(bob)).toEqual([])
+  const n = await env.DB.prepare('SELECT n FROM daily WHERE key = ?')
+    .bind('thread events')
+    .first('n')
+  expect(n).toBe(1)
+})
+
 it('keeps no mutes once the thread is over', async () => {
   const { alice, bob, id } = await setUp()
   await reply(bob, id, 'Yes')
