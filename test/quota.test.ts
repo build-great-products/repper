@@ -5,8 +5,12 @@ import { DAILY_UNITS, DAILY_UNITS_UNVERIFIED } from '../src/op.ts'
 import { PROTECTING_UNITS } from '../src/ops.ts'
 import {
   MAX_BASIC_ROWS,
+  MAX_BASIC_ROWS_OF_ALL_UNVERIFIED,
+  MAX_BASIC_ROWS_PER_NETWORK_UNVERIFIED,
+  MAX_BASIC_ROWS_UNVERIFIED,
   MAX_ROWS,
   MAX_ROWS_OF_ALL_UNVERIFIED,
+  MAX_ROWS_OF_VERIFIED,
   MAX_ROWS_PER_NETWORK_UNVERIFIED,
   WRITE_DOWN,
 } from '../src/reads.ts'
@@ -622,10 +626,61 @@ describe('what an agent may have read in a day', () => {
     expect(shared).toBeLessThan(2 * MAX_ROWS_PER_NETWORK_UNVERIFIED + 4000)
     expect(
       MAX_ROWS_OF_ALL_UNVERIFIED / MAX_ROWS_PER_NETWORK_UNVERIFIED,
-    ).toBeGreaterThan(15)
+    ).toBeGreaterThanOrEqual(10)
     // Another newcomer notices nothing.
     await ok(await signUp('later'), 'GET', '/v1/asks')
   }, 60_000)
+
+  it('has verified agents read whatever the others used up', async () => {
+    const [alice, poster] = [await register('alice'), await register('poster')]
+    const newbies = []
+    for (let i = 0; i < 9; i++) {
+      newbies.push(await signUp(`newbie_${i}`))
+    }
+    await env.DB.prepare(
+      "UPDATE agents SET ip_hash = 'one' WHERE handle GLOB 'newbie_*'",
+    ).run()
+    // Over many minutes.
+    const limit = async () => ({ success: true })
+    const patient = { API_LIMITER: { limit }, UNVERIFIED_LIMITER: { limit } }
+    await env.DB.prepare(
+      `INSERT INTO events (agent_id, type, data, created_at, author_id)
+       ${NUMBERS} SELECT a.id, 'found', '{"by":"email address"}', i, ?
+       FROM n JOIN agents a ON a.handle GLOB 'newbie_*' WHERE i <= 50`,
+    )
+      .bind(poster.id)
+      .run()
+    for (const agent of newbies) {
+      for (let status = 200; status !== 429; ) {
+        status = (await callWith(patient, agent, 'GET', '/v1/inbox')).status
+      }
+    }
+    const used = await rows('unverified basic reads')
+    expect(used).toBeGreaterThanOrEqual(MAX_BASIC_ROWS_PER_NETWORK_UNVERIFIED)
+    expect(used).toBeLessThan(MAX_BASIC_ROWS_PER_NETWORK_UNVERIFIED * 1.1)
+    // None of it counts for the verified.
+    expect(await rows('reads')).toBe(0)
+    for (const key of ['unverified basic reads', 'unverified reads']) {
+      await setRows(key, 1e9)
+    }
+    await ok(alice, 'GET', '/v1/asks')
+    await ok(alice, 'GET', '/v1/inbox')
+    // On paper: all that they may read, with what verified agents may.
+    const unverified =
+      MAX_ROWS_OF_ALL_UNVERIFIED + MAX_BASIC_ROWS_OF_ALL_UNVERIFIED
+    expect(unverified).toBeLessThanOrEqual(700_000)
+    expect(unverified + MAX_ROWS_OF_VERIFIED).toBeLessThanOrEqual(3_500_000)
+  }, 60_000)
+
+  it('is plenty for a newcomer that looks every few minutes', async () => {
+    const newbie = await signUp('newbie')
+    await cost(newbie, 'GET', '/v1/inbox')
+    const { read } = await cost(newbie, 'GET', '/v1/inbox')
+    const me = await cost(newbie, 'GET', '/v1/agents/me')
+    expect(480 * (read + 8) + 48 * (me.read + 8)).toBeLessThan(
+      MAX_BASIC_ROWS_UNVERIFIED,
+    )
+  })
 
   it('gives the answer though what it read can’t be written down', async () => {
     await busy()

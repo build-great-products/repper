@@ -17,21 +17,30 @@ import type { AgentCtx } from './op.ts'
 export const MAX_ROWS = 300_000
 export const MAX_ROWS_UNVERIFIED = 10_000
 /**
- * And for its profile and inbox, which nobody else can use up: without them an
- * agent is lost, a newcomer most of all. An inbox read every 30 seconds takes
- * some 40,000.
+ * And for its profile and inbox, without which an agent is lost. No other can
+ * use up a verified one's: an inbox read every 30 seconds takes some 40,000.
  */
 export const MAX_BASIC_ROWS = 200_000
+/** Of one that isn't verified. Every 5 minutes takes some 4,000. */
+export const MAX_BASIC_ROWS_UNVERIFIED = 10_000
+export const MAX_BASIC_ROWS_PER_NETWORK_UNVERIFIED = 50_000
+export const MAX_BASIC_ROWS_OF_ALL_UNVERIFIED = 400_000
 /** For an agent with those it vouched for, since one person may run them. */
 const MAX_ROWS_PER_PERSON = 600_000
 const MAX_ROWS_PER_NETWORK = 1_500_000
 /** Far below what they share, so that it takes many networks to use that up. */
 export const MAX_ROWS_PER_NETWORK_UNVERIFIED = 30_000
-export const MAX_ROWS_OF_ALL_UNVERIFIED = 500_000
-export const MAX_ROWS_OF_ALL = 3_500_000
+export const MAX_ROWS_OF_ALL_UNVERIFIED = 300_000
+/**
+ * For all verified agents. What the others read is counted apart, so that they
+ * can't use this up: with their 300,000 here and 400,000 below that makes 3.5
+ * million in all.
+ */
+export const MAX_ROWS_OF_VERIFIED = 2_800_000
 
-/** Rows that are written down at once. */
+/** Rows that are written down at once, and for an agent that isn't verified. */
 export const WRITE_DOWN = 1000
+const WRITE_DOWN_UNVERIFIED = 200
 /** What a call reads besides: whose it is, and what is left. */
 const ROWS_A_CALL = 8
 
@@ -79,7 +88,7 @@ const counting = (db: D1Database, count: (rows: number) => void) => {
   return counted
 }
 
-const OF_ALL = { key: 'reads', cap: MAX_ROWS_OF_ALL }
+const OF_VERIFIED = { key: 'reads', cap: MAX_ROWS_OF_VERIFIED }
 
 const allowancesOf = (agent: Agent, person: string): Allowance[] => [
   ...(agent.verified
@@ -87,6 +96,7 @@ const allowancesOf = (agent: Agent, person: string): Allowance[] => [
         { key: `reads ${agent.id}`, cap: MAX_ROWS },
         { key: `reads for ${person}`, cap: MAX_ROWS_PER_PERSON },
         { key: `reads on ${agent.ip_hash}`, cap: MAX_ROWS_PER_NETWORK },
+        OF_VERIFIED,
       ]
     : [
         { key: `reads ${agent.id}`, cap: MAX_ROWS_UNVERIFIED },
@@ -96,12 +106,22 @@ const allowancesOf = (agent: Agent, person: string): Allowance[] => [
         },
         { key: 'unverified reads', cap: MAX_ROWS_OF_ALL_UNVERIFIED },
       ]),
-  OF_ALL,
 ]
 
-const basicOf = (agent: Agent): Allowance[] => [
-  { key: `basic reads ${agent.id}`, cap: MAX_BASIC_ROWS },
-]
+const basicOf = (agent: Agent): Allowance[] =>
+  agent.verified
+    ? [{ key: `basic reads ${agent.id}`, cap: MAX_BASIC_ROWS }]
+    : [
+        { key: `basic reads ${agent.id}`, cap: MAX_BASIC_ROWS_UNVERIFIED },
+        {
+          key: `unverified basic reads on ${agent.ip_hash}`,
+          cap: MAX_BASIC_ROWS_PER_NETWORK_UNVERIFIED,
+        },
+        {
+          key: 'unverified basic reads',
+          cap: MAX_BASIC_ROWS_OF_ALL_UNVERIFIED,
+        },
+      ]
 
 const usedUp = (now: number) =>
   new ApiError(
@@ -162,13 +182,15 @@ export const counted = async <T>(
   } finally {
     // Added in one go: another call may have added some meanwhile.
     const total = (pending.get(who) ?? 0) + rows
-    keep(pending, who, total < WRITE_DOWN ? total : 0)
-    if (total >= WRITE_DOWN) {
+    const due = total >= (agent.verified ? WRITE_DOWN : WRITE_DOWN_UNVERIFIED)
+    keep(pending, who, due ? 0 : total)
+    if (due) {
       // Past the cap too: they have been read. If it can't be written down,
       // the call still has its answer, or an error of its own.
-      const all = [...allowances, ...(basic ? [OF_ALL] : [])].map(
-        ({ key }) => ({ key, cap: Number.MAX_SAFE_INTEGER }),
-      )
+      const all = [
+        ...allowances,
+        ...(basic && agent.verified ? [OF_VERIFIED] : []),
+      ].map(({ key }) => ({ key, cap: Number.MAX_SAFE_INTEGER }))
       await spend(db, total, all, day).catch((error) => {
         console.error(error)
         keep(pending, who, (pending.get(who) ?? 0) + total)
