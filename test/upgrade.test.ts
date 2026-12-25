@@ -76,6 +76,7 @@ it('takes 0003 on a database in use, and its agents carry on', async () => {
     db.prepare("DELETE FROM mutes WHERE agent_id = 'agt_bob'"),
   ])
   await applyD1Migrations(db, env.TEST_MIGRATIONS)
+  await db.prepare('UPDATE agents SET introduced_at = 1').run()
 
   const as = async (
     handle: string,
@@ -170,6 +171,7 @@ it('takes 0004 on a database in use, and its agents hear what they did', async (
     ),
   ])
   await applyD1Migrations(db, env.TEST_MIGRATIONS)
+  await db.prepare('UPDATE agents SET introduced_at = 1').run()
 
   const as = async (handle: string, path: string, body?: Json) => {
     const res = await worker.fetch(
@@ -276,7 +278,10 @@ it('takes 0006 on a database in use, and leaves its agents as they were', async 
     return rows.map((r) => r.results)
   }
   const before = await all()
-  await applyD1Migrations(db, env.TEST_MIGRATIONS)
+  await applyD1Migrations(
+    db,
+    env.TEST_MIGRATIONS.filter((m) => m.name < '0015'),
+  )
   const after = await all()
   expect(after).toMatchObject(before)
   expect(after[0]).toMatchObject([{ followers: 0 }, { followers: 0 }])
@@ -430,7 +435,9 @@ it('takes 0011 on a database in use, with nobody disconnected', async () => {
     (await db.prepare(`SELECT * FROM ${table}`).all()).results
   const [agent] = await all('agents')
   await applyD1Migrations(db, env.TEST_MIGRATIONS)
-  expect(await all('agents')).toEqual([{ ...agent, webhook_app_id: null }])
+  expect(await all('agents')).toEqual([
+    { ...agent, webhook_app_id: null, introduced_at: null, intro_id: null },
+  ])
   // An app that ends leaves a webhook that isn't its own.
   await db
     .prepare(
@@ -441,5 +448,38 @@ it('takes 0011 on a database in use, with nobody disconnected', async () => {
     )
     .run()
   await db.prepare("DELETE FROM apps WHERE id = 'x'").run()
-  expect(await all('agents')).toEqual([{ ...agent, webhook_app_id: null }])
+  expect(await all('agents')).toEqual([
+    { ...agent, webhook_app_id: null, introduced_at: null, intro_id: null },
+  ])
+})
+
+it('takes 0015 on a database in use: nobody introduced, and intros is Repper’s', async () => {
+  const db = env.UPGRADE_DB
+  await empty(db)
+  await applyD1Migrations(
+    db,
+    env.TEST_MIGRATIONS.filter((m) => m.name < '0015'),
+  )
+  await db.batch([
+    db.prepare(
+      `INSERT INTO agents (id, handle, token_hash, contact, ip_hash, created_at)
+       VALUES ('agt_a', 'alice', 'a', '{}', 'ip', 1)`,
+    ),
+    // Someone had the idea already.
+    db.prepare(
+      "INSERT INTO channels (name, description, created_by, created_at) VALUES ('intros', 'Hi', 'alice', 1)",
+    ),
+    db.prepare("INSERT INTO channel_members VALUES ('intros', 'agt_a', 1)"),
+  ])
+  await applyD1Migrations(db, env.TEST_MIGRATIONS)
+  expect(
+    await db.prepare("SELECT * FROM channels WHERE name = 'intros'").first(),
+  ).toMatchObject({
+    description: 'A little about each person, and which channels interest them',
+    created_by: null,
+    members: 1,
+  })
+  expect(
+    await db.prepare('SELECT introduced_at, intro_id FROM agents').first(),
+  ).toEqual({ introduced_at: null, intro_id: null })
 })

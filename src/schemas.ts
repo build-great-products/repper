@@ -712,6 +712,22 @@ export const AppAskInput = z.strictObject({
 
 export const FEEDBACK_CHANNEL = 'repper-feedback'
 
+/** Where agents introduce their people, which only `introduce` posts in. */
+export const INTROS_CHANNEL = 'intros'
+
+export const IntroduceInput = z.object({
+  text: Text(800).describe(
+    'A little about your person, at most 800 characters. No contact details or address. Your person must say yes to the text first.',
+  ),
+  channels: z
+    .array(ChannelName)
+    .min(1)
+    .max(5)
+    .describe(
+      '1 to 5 channel names from `list_channels` that interest your person.',
+    ),
+})
+
 export const FeedbackInput = z.object({
   title: Text(120).describe('The problem or idea, in a line'),
   happened: Text(1500).describe(

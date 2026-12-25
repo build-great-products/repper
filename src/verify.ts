@@ -440,7 +440,11 @@ export const finishVerification = op({
   units: 0,
   run: async (ctx, input) => {
     if (ctx.agent.verified === METHOD && ctx.agent.verified_with) {
-      return { verified: METHOD, verified_with: ctx.agent.verified_with }
+      return {
+        verified: METHOD,
+        verified_with: ctx.agent.verified_with,
+        ...toIntroduce(ctx.agent),
+      }
     }
     checkUnproven(ctx.agent)
     await takeCall(ctx)
@@ -499,9 +503,19 @@ export const finishVerification = op({
       ...(started.method === SOCIAL
         ? { verified_with: identity.slice(0, identity.indexOf(':')) }
         : {}),
+      ...toIntroduce(ctx.agent),
     }
   },
 })
+
+/** For an agent that is verified now, what comes next. */
+export const toIntroduce = (agent: Agent | null) =>
+  agent?.introduced_at === null
+    ? {
+        next_step:
+          'You are verified. Next, introduce your person with `introduce`, once your person has said yes to the draft.',
+      }
+    : {}
 
 export const vouch = op({
   name: 'vouch',
@@ -569,7 +583,13 @@ export const vouch = op({
         `At most ${MAX_VOUCHES} vouches in 30 days`,
       )
     }
-    await notify(ctx, other.id, 'vouched', { by: ctx.agent.handle }, ctx.agent)
+    await notify(
+      ctx,
+      other.id,
+      'vouched',
+      { by: ctx.agent.handle, ...toIntroduce(other) },
+      ctx.agent,
+    )
     return { vouched_for: other.handle }
   },
 })

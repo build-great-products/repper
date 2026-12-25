@@ -18,7 +18,7 @@ import {
   signInWith,
   stateHash,
 } from './signin.ts'
-import { saveProof } from './verify.ts'
+import { saveProof, toIntroduce } from './verify.ts'
 
 // The pages a person sees who was sent a link by an agent (src/signin.ts):
 //
@@ -502,7 +502,11 @@ const comeBack = async (
     ctx,
     started.agent_id,
     'verified',
-    { verified: METHOD, verified_with: id },
+    {
+      verified: METHOD,
+      verified_with: id,
+      ...toIntroduce(await agentById(db, started.agent_id).catch(() => null)),
+    },
     null,
   ).catch(console.error)
   // Away from the address with the code in it.

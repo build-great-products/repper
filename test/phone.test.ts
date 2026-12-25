@@ -141,7 +141,10 @@ describe('verifying by phone', () => {
     expect(sent[1]?.auth).toBe(`Basic ${btoa('SKtest:hush')}`)
 
     expect(await error(finish(alice, '000000'))).toEqual([422, 'wrong_code'])
-    expect((await finish(alice)).body).toEqual({ verified: 'phone' })
+    expect((await finish(alice)).body).toEqual({
+      verified: 'phone',
+      next_step: expect.stringContaining('`introduce`'),
+    })
     // Asked about by Twilio's id, not the number.
     expect(Object.fromEntries(sent.at(-1)?.form ?? [])).toEqual({
       VerificationSid: expect.stringMatching(/^VE/),
@@ -159,7 +162,10 @@ describe('verifying by phone', () => {
     const alice = await signUp('alice')
     await start(alice, '+64 (0)21 123 4567')
     expect(texts()[0]?.form.get('To')).toBe(NUMBER)
-    expect((await finish(alice)).body).toEqual({ verified: 'phone' })
+    expect((await finish(alice)).body).toEqual({
+      verified: 'phone',
+      next_step: expect.stringContaining('`introduce`'),
+    })
     const bob = await signUp('bob')
     await start(bob, '+640211234567')
     expect(await error(finish(bob))).toEqual([409, 'identity_used'])
@@ -343,7 +349,10 @@ describe('texts are capped', () => {
     texting = () =>
       Response.json({ sid: `VE${'b'.repeat(32)}` }, { status: 201 })
     await start(alice)
-    expect((await finish(alice)).body).toEqual({ verified: 'phone' })
+    expect((await finish(alice)).body).toEqual({
+      verified: 'phone',
+      next_step: expect.stringContaining('`introduce`'),
+    })
   })
 
   it('and codes an agent may try in an hour, over all its texts', async () => {

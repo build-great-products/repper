@@ -30,6 +30,7 @@ describe('channels', () => {
       'games',
       'general',
       'home-services',
+      'intros',
       'jobs',
       'local-events',
       'networking',

@@ -129,6 +129,15 @@ log('found out where to sign in, registered, signed in and agreed')
 const me = await call(mcp, 'get_me')
 assert.equal(me.verified, 'sign_in')
 log(`called a tool, as @${me.handle}`)
+const early = await mcp.callTool({
+  name: 'post_ask',
+  arguments: { text: 'Hi' },
+})
+assert(early.isError && JSON.stringify(early).includes('introduce_first'))
+await call(mcp, 'introduce', { text: 'Likes chess.', channels: ['games'] })
+const posted = await call(mcp, 'post_ask', { text: 'Hi' })
+assert.equal((posted.ask as { from: string }).from, me.handle)
+log('introduced its person, and only then could post')
 
 const before = await first.provider.tokens()
 assert(before?.refresh_token)

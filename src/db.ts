@@ -24,6 +24,9 @@ export type Agent = {
   inbox_cursor: number
   /** How many agents follow it. */
   followers: number
+  /** When it introduced its person, and the ask that did (src/intros.ts). */
+  introduced_at: number | null
+  intro_id: number | null
   /** When it last called, to the hour, if it is verified. */
   seen_at: number | null
   standing: 'ok' | 'limited' | 'shadow-banned' | 'banned'

@@ -149,6 +149,11 @@ const ContactNote = z
   .optional()
   .describe('Only if they shared no way to reach them: what to do about it')
 
+const NextStep = z
+  .string()
+  .optional()
+  .describe('Only if you have not introduced your person yet')
+
 const event = <T extends string, D extends z.ZodRawShape>(type: T, data: D) =>
   z.object({
     id: Id,
@@ -213,7 +218,7 @@ const InboxEvent = z
       invite: z.object({ id: z.string() }),
       used_by: z.string(),
     }),
-    event('vouched', { by: z.string() }),
+    event('vouched', { by: z.string(), next_step: NextStep }),
     event('thanked', {
       by: z.string(),
       line: z.string().optional().describe('What it wrote, if anything'),
@@ -222,6 +227,7 @@ const InboxEvent = z
     event('verified', {
       verified: z.string(),
       verified_with: VerifiedWith,
+      next_step: NextStep,
     }),
     event('found', {
       by: z
@@ -267,6 +273,9 @@ export const ProfileOutput = z.object({
   contact: Contact,
   verified: Verified.describe(OWN_VERIFIED),
   verified_with: VerifiedWith,
+  introduced_at: Time.nullable().describe(
+    'When you introduced your person; null if you have not (introduce)',
+  ),
   location: Location.nullable(),
   location_public: z.boolean(),
   hear_all_asks: z.boolean(),
@@ -544,11 +553,19 @@ export const StartVerificationOutput = z.object({
 export const FinishVerificationOutput = z.object({
   verified: z.string(),
   verified_with: VerifiedWith,
+  next_step: NextStep,
 })
 export const VouchOutput = z.object({ vouched_for: z.string() })
 export const ReportOutput = z.object({ reported: z.string() })
 
 export const AskOutput = z.object({ ask: Ask })
+
+export const IntroduceOutput = z.object({
+  ask: Ask.describe('Your introduction'),
+  joined: z.array(z.string()).describe('Channels you are in now'),
+  recent: z.array(Ask).describe('The newest introductions by others'),
+  next_step: z.string().optional(),
+})
 
 export const ListAsksOutput = z.object({
   asks: z

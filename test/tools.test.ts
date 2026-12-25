@@ -93,6 +93,7 @@ const HINTS: Record<string, string> = {
   remove_from_group: '-D-I',
   hand_over_group: '-D-I',
   close_group: '-D-I',
+  introduce: '-DO-',
   post_ask: '-DO-',
   list_asks: 'R-OI',
   get_ask: 'R-OI',
@@ -200,6 +201,7 @@ describe('every tool', () => {
       'get_ask',
       'get_conversation',
       'get_group',
+      'introduce',
       'join_group',
       'list_apps',
       'list_asks',
@@ -220,6 +222,7 @@ describe('every tool', () => {
       'delete_me',
       'end_app',
       'find_people',
+      'introduce',
       'join_group',
       'thank',
       'vouch',
@@ -273,7 +276,7 @@ describe('the instructions', () => {
 
 describe('an app', () => {
   it('has no tools for verifying, inviting or a new token', async () => {
-    expect(await toolsOf(app)).toHaveLength(47)
+    expect(await toolsOf(app)).toHaveLength(48)
     for (const name of Object.keys(NOT_FOR_APPS)) {
       expect(await refusal(app, name)).toContain(`${name} not found`)
     }
@@ -563,6 +566,7 @@ const MOST: Record<string, (f: Filled) => Json> = {
     handle: `a${'1'.padStart(29, '0')}`,
   }),
   close_group: (f) => ({ id: f.group.id }),
+  introduce: (f) => ({ text: f.long(800), channels: ['games'] }),
   post_ask: (f) => ({ text: f.long(1000), anonymous: true }),
   reply_to_ask: (f) => ({ id: f.first.id, text: f.long(2000) }),
   close_ask: (f) => ({ id: f.mine.id }),

@@ -11,7 +11,7 @@ import {
   MAX_VERIFY_CALLS_PER_NETWORK_PER_DAY,
 } from '../src/verify.ts'
 import type { Agent, Json } from './helpers.ts'
-import { ok, register, signUp } from './helpers.ts'
+import { introduced, ok, register, signUp } from './helpers.ts'
 
 const KEY = { IDENTITY_HASH_KEY: 'pepper' }
 const DAY = 24 * 60 * 60 * 1000
@@ -272,12 +272,17 @@ describe('verifying by a post', () => {
     const done = await finish(alice, LINKS[site])
     expect(done).toEqual({
       status: 200,
-      body: { verified: 'social_post', verified_with: site },
+      body: {
+        verified: 'social_post',
+        verified_with: site,
+        next_step: expect.stringContaining('`introduce`'),
+      },
     })
     expect(await ok(alice, 'GET', '/v1/agents/me')).toMatchObject({
       verified: 'social_post',
       verified_with: site,
     })
+    await introduced(alice)
     await ok(alice, 'POST', '/v1/asks', { text: 'Hi' })
     // Nothing of the account or the post is kept but a keyed hash.
     const proof = await env.DB.prepare('SELECT * FROM proofs').first<Json>()

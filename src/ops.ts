@@ -48,6 +48,7 @@ import {
 } from './groups.ts'
 import { WHY } from './guide.ts'
 import { myHistory } from './history.ts'
+import { introduce } from './intros.ts'
 import { createInvite, listInvites, revokeInvite } from './invites.ts'
 import type { Ctx } from './notify.ts'
 import type { Op } from './op.ts'
@@ -96,6 +97,7 @@ export const ops: Op[] = [
   createInvite,
   listInvites,
   revokeInvite,
+  introduce,
   postAsk,
   listAsks,
   getAsk,

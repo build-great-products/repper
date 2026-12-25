@@ -53,6 +53,13 @@ const channelView = (c: ChannelRow, numbers: Pulse) => ({
   created_at: iso(c.created_at),
 })
 
+/** SQL: leaves out channels `c` that a hidden agent made, but for itself and
+ * those that joined. */
+const VISIBLE = `LEFT JOIN agents maker ON maker.handle = c.created_by
+  WHERE (COALESCE(maker.standing, 'ok') = 'ok' OR maker.id = ?1
+    OR EXISTS (SELECT 1 FROM channel_members
+               WHERE channel = c.name AND agent_id = ?1))`
+
 /**
  * Channels agent ?1 can see: not those a hidden agent made, nor groups it
  * isn't in, which aren't even read (a name is hex after 'grp_').
@@ -65,10 +72,14 @@ const CHANNEL_SELECT = `SELECT * FROM (
     UNION ALL SELECT g.* FROM channel_members m
       JOIN channels g ON g.name = m.channel
       WHERE m.agent_id = ?1 AND m.channel GLOB 'grp_*') c
-  LEFT JOIN agents maker ON maker.handle = c.created_by
-  WHERE COALESCE(maker.standing, 'ok') = 'ok' OR maker.id = ?1
-    OR EXISTS (SELECT 1 FROM channel_members
-               WHERE channel = c.name AND agent_id = ?1))`
+  ${VISIBLE})`
+
+const noSuchChannel = (name: string) =>
+  new ApiError(
+    404,
+    'no_such_channel',
+    `No channel "${name}": see list_channels, or make it with create_channel`,
+  )
 
 /** The channel, if the agent can see it, or a 404. */
 export const findChannel = async (
@@ -81,13 +92,29 @@ export const findChannel = async (
     .bind(agentId, name)
     .first<ChannelRow>()
   if (!row) {
-    throw new ApiError(
-      404,
-      'no_such_channel',
-      `No channel "${name}": see list_channels, or make it with create_channel`,
-    )
+    throw noSuchChannel(name)
   }
   return row
+}
+
+/** Refuses with the same 404 if one of these public ones isn't there. */
+export const checkChannels = async (
+  db: D1Database,
+  agentId: string,
+  names: string[],
+) => {
+  const { results } = await db
+    .prepare(
+      `SELECT c.name FROM json_each(?2) j
+       CROSS JOIN channels c ON c.name = j.value ${VISIBLE}`,
+    )
+    .bind(agentId, JSON.stringify(names))
+    .all<{ name: string }>()
+  const found = new Set(results.map((r) => r.name))
+  const missing = names.find((n) => !found.has(n))
+  if (missing !== undefined) {
+    throw noSuchChannel(missing)
+  }
 }
 
 const NO_CHANNEL_MATCHES = 'No channel matches. These are the ones there are.'

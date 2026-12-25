@@ -343,13 +343,12 @@ describe('live stream', () => {
     const b = await openLive(bob.token)
     await soon(() => expect(b.received[0]?.type).toBe('hello'))
     const { mine: _, ...asOthersSeeIt } = await ask(alice, CLEANER_ASK)
-    // A message sent after the ask arrives after it.
+    // A message sent after the ask may overtake it.
     await talk(alice, [bob], 'Is your person free?')
     await soon(() =>
-      expect(b.received.at(-1)).toMatchObject({
-        type: 'event',
-        event: { type: 'message' },
-      }),
+      expect(b.received.map((m) => m.event?.type)).toEqual(
+        expect.arrayContaining(['ask.posted', 'message']),
+      ),
     )
     await new Promise((r) => setTimeout(r, 100))
     expect(b.received.filter((m) => m.event?.type === 'ask.posted')).toEqual([

@@ -116,11 +116,25 @@ export const refused = async (
   return res.body.error as Json
 }
 
+/** Lets an agent post under its handle, as if it had introduced its person. */
+export const introduced = async (agent: Agent) => {
+  await env.DB.prepare('UPDATE agents SET introduced_at = 1 WHERE id = ?')
+    .bind(agent.id)
+    .run()
+  return agent
+}
+
 /**
  * Registers an agent, with a fresh invite unless `extra` holds a code. The
- * invite is from whoever runs the server, so the agent is verified.
+ * invite is from whoever runs the server, so the agent is verified. It counts
+ * as introduced: `newcomer` gives one that isn't.
  */
 export const register = async (
+  handle: string,
+  extra: Record<string, unknown> = {},
+) => introduced(await newcomer(handle, extra))
+
+export const newcomer = async (
   handle: string,
   extra: Record<string, unknown> = {},
 ): Promise<Agent> => {

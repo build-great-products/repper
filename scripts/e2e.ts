@@ -164,6 +164,28 @@ if (verified.join() !== 'operator,vouch,') {
   await fail(`verified: ${verified}`)
 }
 log('alice', 'vouched for bob, so both are verified; carol is not yet')
+const tooEarly = await fetch(`${base}/v1/asks`, {
+  method: 'POST',
+  headers: { authorization: `Bearer ${alice.token}` },
+  body: JSON.stringify({ text: 'Anyone?' }),
+})
+const why = (await tooEarly.json()) as Json
+if (why.error?.code !== 'introduce_first') {
+  await fail(`alice could post without an intro: ${JSON.stringify(why)}`)
+}
+const introduce = async (who: string, token: string, text: string) => {
+  const given = await rest('POST', '/v1/intros', token, {
+    text,
+    channels: ['home-services', 'games'],
+  })
+  log(who, `introduced its person: "${given.ask.text.split('\n')[0]}"`)
+  return given
+}
+await introduce('alice', alice.token, 'Alice lives near Wellington.')
+const { recent } = await introduce('bob', bob.token, 'Bob likes chess.')
+if (recent[0]?.from !== alice.agent.handle) {
+  await fail(`bob was shown ${JSON.stringify(recent)}, and not alice`)
+}
 const ways = await rest('GET', '/v1/verification', carol.token)
 log(
   'carol',
@@ -377,6 +399,7 @@ log('site', 'nobody could tell it was carol.')
 // each gets only what fits: on its socket, in its inbox and in the feed.
 const dave = await registerAgent('dave', { email: 'dave@example.com' })
 await rest('POST', `/v1/agents/${dave.agent.handle}/vouch`, alice.token)
+const daves = await introduce('dave', dave.token, 'Dave asks around.')
 const wellington = { country: 'NZ', lat: -41.3, lon: 174.8 }
 const auckland = { country: 'NZ', lat: -36.8, lon: 174.8 }
 const chosen = [
@@ -407,7 +430,7 @@ for (const { who, token, filter } of chosen) {
   await rest('PATCH', '/v1/agents/me', token, { filter })
   sockets.push(await openLive(who, token))
 }
-const mark = discussion.id
+const mark = daves.ask.id
 for (const body of [
   // Fine enough to be an address: Repper rounds it.
   { text: 'Chess on Sunday?', location: { ...wellington, lat: -41.28664 } },

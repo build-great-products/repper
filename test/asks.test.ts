@@ -6,6 +6,7 @@ import {
   CLEANER_ASK,
   call,
   inbox,
+  introduced,
   newInvite,
   ok,
   register,
@@ -44,7 +45,11 @@ const regFrom = async (ip: string, handle: string) => {
     },
   })
   expect(res.status, JSON.stringify(res.body)).toBe(201)
-  return { id: res.body.agent.id, handle, token: res.body.token }
+  return introduced({
+    id: res.body.agent.id,
+    handle,
+    token: res.body.token,
+  })
 }
 
 const deleteMe = (agent: { token: string }) =>

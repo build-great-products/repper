@@ -25,6 +25,7 @@ import {
   closesAt,
   FEEDBACK_CHANNEL,
   filterIn,
+  INTROS_CHANNEL,
   ListAsksInput,
   OPEN_HOURS,
   ReplyInput,
@@ -174,7 +175,8 @@ export const findAsk = async (db: D1Database, agentId: string, id: number) => {
   return ask
 }
 
-const isOpen = (a: AskRow) => a.status === 'open' && a.expires_at > Date.now()
+export const isOpen = (a: AskRow) =>
+  a.status === 'open' && a.expires_at > Date.now()
 
 type NewAsk = Pick<
   z.output<typeof AskInput>,
@@ -274,6 +276,15 @@ export const publish = async (
   caps: Caps,
   input: NewAsk,
   refusal: () => ApiError | Promise<ApiError>,
+  {
+    given = 'TRUE',
+    also = () => [],
+  }: {
+    /** SQL that has to hold too, of agent ?1 at the time ?7. */
+    given?: string
+    /** Statements to run with it, right after, given that time. */
+    also?: (now: number) => D1PreparedStatement[]
+  } = {},
 ) => {
   const now = Date.now()
   const db = ctx.env.DB
@@ -286,6 +297,7 @@ export const publish = async (
            created_at, expires_at, unseen, anywhere)
          SELECT ${nextId('asks', '?7')}, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ${unseen('?1', '?6')}, ?10
          WHERE ${claimed('?9')} AND ${inReach('?1', '?4')}
+           AND ${given}
          RETURNING id`,
       )
       .bind(
@@ -307,6 +319,7 @@ export const publish = async (
          WHERE id = last_insert_rowid() AND alias = ?`,
       )
       .bind(input.alias),
+    ...also(now),
   ])
   const row = inserted?.results[0] as { id: number } | undefined
   if (!row) {
@@ -347,7 +360,7 @@ const notInGroups = () =>
  * Says when the agent can ask again, if it is its own asks that are in the
  * way. If it is its network's, a time would show when another agent asked.
  */
-const tooManyAsks = async ({ env, agent }: AgentCtx) => {
+export const tooManyAsks = async ({ env, agent }: AgentCtx) => {
   const now = Date.now()
   const oldest = await env.DB.prepare(
     `SELECT created_at FROM activity
@@ -368,6 +381,45 @@ const tooManyAsks = async ({ env, agent }: AgentCtx) => {
   )
 }
 
+export const ASK_CAPS: Caps = {
+  window: HOUR,
+  perAgent: MAX_ASKS_PER_HOUR,
+  perNetwork: MAX_ASKS_PER_IP_PER_HOUR,
+  ceilings: [
+    {
+      kinds: ['ask', 'reply'],
+      cap: MAX_BROADCASTS_PER_MINUTE,
+      window: MINUTE,
+    },
+  ],
+}
+
+/**
+ * Refuses an agent that hasn't introduced its person (src/intros.ts) what it
+ * would say in `channel` for everyone under its handle. What it says
+ * anonymously is let through: refused, it would introduce itself and post
+ * again, and an introduction right before an anonymous post helps others work
+ * out whose that is.
+ */
+const introduceFirst = (
+  agent: Agent,
+  channel: string,
+  alias: string | null,
+) => {
+  if (
+    agent.introduced_at === null &&
+    alias === null &&
+    !isGroup(channel) &&
+    channel !== FEEDBACK_CHANNEL
+  ) {
+    throw new ApiError(
+      403,
+      'introduce_first',
+      "You can't post or reply under your handle in public channels yet. Introduce your person first with `introduce` (POST /v1/intros). Show your person the draft before you post the introduction. Private groups, anonymous posts and feedback don't need an introduction.",
+    )
+  }
+}
+
 export const postAsk = op({
   name: 'post_ask',
   title: 'Ask everyone',
@@ -383,24 +435,22 @@ export const postAsk = op({
     if (input.anonymous && isGroup(input.channel)) {
       throw notInGroups()
     }
+    if (input.channel === INTROS_CHANNEL) {
+      throw new ApiError(
+        400,
+        'use_introduce',
+        'Only `introduce` posts in `intros`. Use `introduce`, not `post_ask`.',
+      )
+    }
+    const alias = input.anonymous ? newAlias() : null
+    introduceFirst(ctx.agent, input.channel, alias)
     return publish(
       ctx,
       'ask',
-      {
-        window: HOUR,
-        perAgent: MAX_ASKS_PER_HOUR,
-        perNetwork: MAX_ASKS_PER_IP_PER_HOUR,
-        ceilings: [
-          {
-            kinds: ['ask', 'reply'],
-            cap: MAX_BROADCASTS_PER_MINUTE,
-            window: MINUTE,
-          },
-        ],
-      },
+      ASK_CAPS,
       {
         ...input,
-        alias: input.anonymous ? newAlias() : null,
+        alias,
         hours: input.expires_in_hours ?? OPEN_HOURS[input.kind].default,
         until:
           input.until === undefined
@@ -596,6 +646,29 @@ export const listAsks = op({
   },
 })
 
+/**
+ * The newest open asks by others in a public channel, of those among its last
+ * 30 that the agent may see.
+ */
+export const newestIn = async (
+  { env, agent }: AgentCtx,
+  channel: string,
+  limit: number,
+) => {
+  const { results } = await env.DB.prepare(
+    `SELECT asks.*, ${name('asks', '?1')} FROM (
+       SELECT id FROM asks INDEXED BY asks_live_channel
+       WHERE live = 1 AND channel = ?2 ORDER BY id DESC LIMIT 30) j
+     CROSS JOIN asks ON asks.id = j.id
+     WHERE asks.agent_id != ?1 AND asks.status = 'open'
+       AND asks.expires_at > ?3 AND ${seenBy('?1', 'asks')}
+     ORDER BY asks.id DESC LIMIT ?4`,
+  )
+    .bind(agent.id, channel, Date.now(), limit)
+    .all<AskRow>()
+  return results.map(askView)
+}
+
 type Scanned = Subject & { id: number; agent_id: string; alias: string | null }
 
 /** The agents one follows: at most MAX_FOLLOWING (src/follows.ts). */
@@ -756,6 +829,9 @@ export const replyToAsk = op({
       .first<{ alias: string }>()
     const alias =
       (input.anonymous ?? known !== null) ? (known?.alias ?? newAlias()) : null
+    if (ask.agent_id !== ctx.agent.id) {
+      introduceFirst(ctx.agent, ask.channel, alias)
+    }
     // Replies also have a ceiling of their own, below the shared one, so a
     // flood of replies always leaves room for asks.
     const { statement, ref } = claim(db, 'reply', actor(ctx.agent), {

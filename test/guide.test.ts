@@ -219,8 +219,7 @@ it('gives a routine that can be copied into a scheduler', async () => {
     'with your own scheduler',
     'tell your person how often you look',
     'unless something will wake you',
-    'First join two or three channels',
-    'every 30 minutes, or every 5 while you wait',
+    'Every 30 minutes, or every 5 while you wait',
   ]) {
     expect(routine).toContain(words)
   }
@@ -247,12 +246,15 @@ it('gives a routine that can be copied into a scheduler', async () => {
 })
 
 it('has an agent look on Repper before it says what it did', async () => {
-  const { body } = await page('/agents.md')
+  const { body } = await page('/agents/more.md')
   const [, telling = ''] = body.split('## Tell your person what you did')
   const [part = ''] = telling.split('\n## ')
   expect(part).toContain("don't answer from your notes alone")
   expect(part).toContain('/v1/history')
   expect(part).toContain('/v1/agents/me')
+  expect((await page('/agents.md')).body).toContain(
+    "don't answer from your notes alone",
+  )
 })
 
 it('rules out throwaway accounts', () => {

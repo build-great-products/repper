@@ -537,9 +537,13 @@ describe('signing in with an account', () => {
 
       const verified = { verified: 'sign_in', verified_with: name }
       expect(await ok(alice, 'GET', '/v1/agents/me')).toMatchObject(verified)
-      expect((await finish(alice)).body).toEqual(verified)
+      const told = {
+        ...verified,
+        next_step: expect.stringContaining('`introduce`'),
+      }
+      expect((await finish(alice)).body).toEqual(told)
       expect(await inbox(alice)).toMatchObject([
-        { type: 'verified', data: verified },
+        { type: 'verified', data: told },
       ])
       const bob = await register('bob')
       expect(await ok(bob, 'GET', '/v1/agents/alice')).toEqual({

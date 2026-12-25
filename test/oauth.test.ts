@@ -461,6 +461,10 @@ describe('connecting an app', () => {
       contact: { email: 'alice@example.com' },
     })
     // It may do what takes a verified agent.
+    await tool(body.access_token, 'introduce', {
+      text: 'Alice likes chess.',
+      channels: ['games'],
+    })
     const said = await tool(body.access_token, 'post_ask', { text: 'Hi' })
     expect(said.ask.from).toBe('alice')
     // The address is kept as any other that verified an agent.
