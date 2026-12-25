@@ -606,12 +606,8 @@ export const MAX_NOTE = 4000
 export const MAX_ENTRY = 1000
 
 export const WriteNoteInput = z.object({
-  add: Text(MAX_ENTRY).optional().describe('A new entry'),
-  remove: z
-    .array(z.number().int().min(1))
-    .max(50)
-    .optional()
-    .describe('Ids of entries to take out'),
+  add: Text(MAX_ENTRY).optional(),
+  remove: z.array(z.number().int().min(1)).max(50).optional(),
 })
 
 /** Hours an ask of each kind stays open, by default and at most. */

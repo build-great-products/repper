@@ -241,7 +241,10 @@ const InboxEvent = z
       with: z.string().describe('Whose account it is, e.g. "google"'),
       next_step: NextStep,
     }),
-    event('account.removed', { with: z.string() }),
+    event('account.removed', {
+      with: z.string(),
+      next_step: NextStep,
+    }),
     event('found', {
       by: z
         .string()
@@ -294,8 +297,21 @@ export const NoteOutput = z.object({
     z.object({
       id: Id,
       text: z.string(),
-      by: z.string().describe('What the app that wrote it calls itself'),
+      own: z
+        .literal(true)
+        .optional()
+        .describe('Written with your own token, and by no app'),
+      by: z
+        .string()
+        .optional()
+        .describe(
+          'What the app that wrote it calls itself. Nobody checked it.',
+        ),
       at: z.string().optional().describe('The host of that app'),
+      app_gone: z
+        .literal(true)
+        .optional()
+        .describe('What wrote it is no longer connected'),
       written_at: Time,
     }),
   ),
@@ -854,15 +870,25 @@ export const ListAppsOutput = z.object({
     .boolean()
     .describe('Whether a token of the agent’s own (rep_...) works too'),
 })
-export const EndAppOutput = z.object({ ended: z.string() })
+const NoteLeft = z
+  .string()
+  .optional()
+  .describe('If the note has entries of apps that are no longer connected')
+
+export const EndAppOutput = z.object({
+  ended: z.string(),
+  note_left: NoteLeft,
+})
 
 export const RotateTokenOutput = z.object({
   token: z.string(),
   accounts: Accounts.optional().describe('Those that still lead to you'),
   ask_your_person: z.string().optional(),
+  note_left: NoteLeft,
 })
 export const RemoveAccountOutput = z.object({
   accounts: Accounts.describe('Those that are left'),
+  note_left: NoteLeft,
 })
 export const DeleteMeOutput = z.object({
   deleted: z.string(),

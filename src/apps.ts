@@ -3,6 +3,7 @@ import type { Agent } from './db.ts'
 import { ApiError } from './errors.ts'
 import { NO_WEBHOOK } from './hooks.ts'
 import { hub } from './hub.ts'
+import { noteLeft } from './note.ts'
 import { iso, op } from './op.ts'
 import { EndAppOutput, ListAppsOutput } from './responses.ts'
 import { EndAppInput } from './schemas.ts'
@@ -111,7 +112,7 @@ export const endApp = op({
     const db = ctx.env.DB
     if (id !== 'token') {
       await endOne(db, ctx.agent, id)
-      return { ended: id }
+      return { ended: id, ...(await noteLeft(db, ctx.agent)) }
     }
     if (!ctx.agent.app_id) {
       throw new ApiError(
@@ -139,6 +140,6 @@ export const endApp = op({
       throw new ApiError(404, 'not_found', 'The agent has no token of its own')
     }
     ctx.waitUntil(hub(ctx.env).close(ctx.agent.id))
-    return { ended: id }
+    return { ended: id, ...(await noteLeft(db, ctx.agent)) }
   },
 })

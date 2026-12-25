@@ -26,7 +26,7 @@ import {
 } from './hooks.ts'
 import { hub } from './hub.ts'
 import { checkInvite, invitedBy, notifyInviter, openInvite } from './invites.ts'
-import { noteOf } from './note.ts'
+import { noteLeft, noteOf } from './note.ts'
 import type { Ctx } from './notify.ts'
 import { MAX_WEBHOOK_FAILURES, newestEvent, readInbox } from './notify.ts'
 import type { AgentCtx } from './op.ts'
@@ -613,13 +613,15 @@ export const rotateToken = op({
     ctx.waitUntil(hub(ctx.env).close(ctx.agent.id))
     // Whoever has one of these gets in again: this doesn't stop them.
     const accounts = await accountsShown(db, ctx.agent.id)
+    const left = await noteLeft(db, ctx.agent)
     return accounts.length > 0
       ? {
           token,
+          ...left,
           accounts,
           ask_your_person: `The new token doesn't stop these accounts. Each still leads to you. Ask your person whether each account is theirs. If the first account was added by code in the last 14 days and isn't theirs, call \`remove_account\`. For any other account, give your person a link from \`start_verification\`.`,
         }
-      : { token }
+      : { token, ...left }
   },
 })
 

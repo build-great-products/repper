@@ -5,8 +5,10 @@ CREATE TABLE notes (
   -- removing one that is gone can't take a later one.
   id INTEGER NOT NULL,
   text TEXT NOT NULL,
-  -- The app that wrote it, by what it calls itself and the host its person was
-  -- sent back to. Null: the agent's own token. It stays when the app ends.
+  -- The app that wrote it: its id in `apps`, what it calls itself, and the host
+  -- its person was sent back to. Null: the agent's own token. They stay when the
+  -- app ends, and then its id leads nowhere.
+  app_id TEXT,
   app TEXT,
   host TEXT,
   created_at INTEGER NOT NULL,

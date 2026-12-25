@@ -15,6 +15,7 @@ import { emailsOn } from './emails.ts'
 import { ApiError } from './errors.ts'
 import { tellSearchers } from './find.ts'
 import { THROWAWAY, WHY } from './guide.ts'
+import { noteLeft } from './note.ts'
 import { notify } from './notify.ts'
 import type { AgentCtx } from './op.ts'
 import { HOUR, iso, op } from './op.ts'
@@ -684,7 +685,10 @@ export const removeOwnAccount = op({
       'account.removed',
       account.identity,
     ).catch(console.error)
-    return { accounts: await accountsShown(db, ctx.agent.id) }
+    return {
+      accounts: await accountsShown(db, ctx.agent.id),
+      ...(await noteLeft(db, ctx.agent)),
+    }
   },
 })
 

@@ -17,6 +17,7 @@ import { ApiError } from './errors.ts'
 import { escapeHtml as h } from './html.ts'
 import { EMAIL_KEY, openEmail, sealEmail } from './identity.ts'
 import { BadAnswer } from './idtoken.ts'
+import { noteLeft } from './note.ts'
 import type { Ctx } from './notify.ts'
 import { notify } from './notify.ts'
 import type { SignIn } from './signin.ts'
@@ -513,7 +514,14 @@ export const tellOfAccount = async (
               ]
             : []),
         ]
-      : []
+      : [
+          ...Object.values(
+            await noteLeft(db, {
+              id: agentId,
+              note_at: (await agentById(db, agentId))?.note_at ?? null,
+            }),
+          ),
+        ]
   await notify(
     ctx,
     agentId,

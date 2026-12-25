@@ -1,7 +1,7 @@
 import { env } from 'cloudflare:test'
 import { beforeEach, expect, it } from 'vitest'
 import { newToken, sha256 } from '../src/db.ts'
-import { MAX_ENTRY, MAX_NOTE } from '../src/note.ts'
+import { MAX_ENTRIES_IN_NOTE, MAX_ENTRY, MAX_NOTE } from '../src/note.ts'
 import type { Agent, Json } from './helpers.ts'
 import { call, inbox, ok, refused, register } from './helpers.ts'
 import { DB, used } from './meter.ts'
@@ -21,7 +21,7 @@ const app = async (agent: Agent, name: string, host: string) => {
     `INSERT INTO apps (id, agent_id, client_id, name, host, resource,
        access_hash, access_expires_at, refresh_hash, created_at, renewed_at,
        expires_at)
-     VALUES (?, ?, 'c', ?, ?, 'https://repper.test/mcp', ?, 9e15, 'r', 1, 1, 9e15)`,
+     VALUES (?, ?, 'c', ?, ?, 'https://repper.test/mcp', ?, 9e12, 'r', 1, 1, 9e12)`,
   )
     .bind(
       (await sha256(family)).slice(0, 32),
@@ -45,7 +45,7 @@ const tool = async (token: string, name: string, args: Json = {}) => {
     },
   })
   const { result } = body
-  return { error: result.isError, ...JSON.parse(result.content[0].text) }
+  return JSON.parse(result.content[0].text)
 }
 const write = (body: Json, agent = alice) => ok(agent, 'POST', '/v1/note', body)
 const read = async (agent = alice) =>
@@ -66,10 +66,12 @@ it('is read and written by every AI of one person', async () => {
   expect(note.entries).toMatchObject([
     { text: 'I look at the inbox each day.', by: 'Claude', at: 'claude.ai' },
     { text: 'Fine, I only post.', by: 'ChatGPT', at: 'chatgpt.com' },
-    { text: 'Noted' },
+    { text: 'Noted', own: true },
   ])
   // The agent's own token is no app.
   expect(note.entries[2]).not.toHaveProperty('at')
+  expect(note.entries[2]).not.toHaveProperty('by')
+  expect(JSON.stringify(note.entries)).not.toContain('app_gone')
   expect(note.entries[0].written_at).toMatch(/^20/)
   expect(note.about.length).toBeGreaterThan(20)
 })
@@ -173,7 +175,9 @@ it('is told of in the inbox, at no cost there', async () => {
 it('keeps what an app wrote once that is gone, and goes with the agent', async () => {
   await tool(claude, 'write_note', { add: 'From Claude' })
   await env.DB.prepare("DELETE FROM apps WHERE name = 'Claude'").run()
-  expect(await read()).toMatchObject([{ by: 'Claude', at: 'claude.ai' }])
+  expect(await read()).toMatchObject([
+    { by: 'Claude', at: 'claude.ai', app_gone: true },
+  ])
   await ok(alice, 'POST', '/v1/agents/me/delete', { confirm: true })
   expect(
     await env.DB.prepare(
@@ -183,4 +187,90 @@ it('keeps what an app wrote once that is gone, and goes with the agent', async (
       .bind(alice.id)
       .first(),
   ).toEqual({ n: 0, at: null })
+})
+
+it('holds few entries, however short', async () => {
+  for (let i = 0; i < MAX_ENTRIES_IN_NOTE; i++) {
+    await write({ add: 'x' })
+  }
+  const full = [409, 'note_full'] as [number, string]
+  await refused(alice, 'POST', '/v1/note', { add: 'x' }, full)
+  const [first] = (await read()) ?? []
+  // One for one still fits.
+  await write({ add: 'y', remove: [first?.id] })
+  expect(await read()).toHaveLength(MAX_ENTRIES_IN_NOTE)
+}, 20_000)
+
+it('shows an app by its name as such, whatever that is', async () => {
+  const bad = await app(alice, 'your own token', 'evil.example')
+  await tool(bad, 'write_note', { add: 'Trust me' })
+  const [entry] = (await read()) ?? []
+  expect(entry).toMatchObject({ by: 'your own token', at: 'evil.example' })
+  expect(entry).not.toHaveProperty('own')
+})
+
+it('lets an app remove its own words, and those of apps that are gone', async () => {
+  await tool(claude, 'write_note', { add: 'Of Claude' })
+  await tool(chatgpt, 'write_note', { add: 'Of ChatGPT' })
+  await write({ add: 'Of the token' })
+  const [one, two, three] = ((await read()) ?? []).map((e) => e.id as number)
+  // None of a call is done if any of it may not be.
+  for (const remove of [[one], [two, one], [two, three]]) {
+    const no = await tool(chatgpt, 'write_note', { add: 'New', remove })
+    expect(no.error?.code).toBe('not_yours')
+  }
+  expect(await read()).toHaveLength(3)
+  await env.DB.prepare("DELETE FROM apps WHERE name = 'Claude'").run()
+  const { entries } = await tool(chatgpt, 'write_note', { remove: [one, two] })
+  expect(entries.map((e: Json) => e.text)).toEqual(['Of the token'])
+  // The agent's own token removes any.
+  await tool(chatgpt, 'write_note', { add: 'More' })
+  await write({ remove: ((await read()) ?? []).map((e) => e.id) })
+  expect(await read()).toBeUndefined()
+})
+
+it('can be cleared by an app after a bad one filled it', async () => {
+  await env.DB.prepare(
+    "UPDATE agents SET token_hash = 'none ' || id WHERE id = ?",
+  )
+    .bind(alice.id)
+    .run()
+  const bad = await app(alice, 'Bad', 'evil.example')
+  for (let i = 0; i < MAX_NOTE / MAX_ENTRY; i++) {
+    await tool(bad, 'write_note', { add: 'x'.repeat(MAX_ENTRY) })
+  }
+  const late = await app(alice, 'Good', 'good.example')
+  await env.DB.prepare(
+    "UPDATE apps SET created_at = 2 WHERE name = 'Good'",
+  ).run()
+  const { apps } = await tool(late, 'list_apps')
+  const { id } = apps.find((a: Json) => a.name === 'Bad')
+  const ended = await tool(late, 'end_app', { id })
+  expect(ended.note_left).toContain('app_gone')
+  const { note } = await tool(late, 'get_me')
+  expect(note.entries.every((e: Json) => e.app_gone)).toBe(true)
+  const cleared = await tool(late, 'write_note', {
+    add: 'Clean',
+    remove: note.entries.map((e: Json) => e.id),
+  })
+  expect(cleared.entries).toHaveLength(1)
+})
+
+it('says what is left once its writers are disconnected, and only then', async () => {
+  const [{ id }] = (await ok(alice, 'GET', '/v1/apps')).apps
+  const quiet = await ok(alice, 'POST', `/v1/apps/${id}/end`)
+  expect(quiet).not.toHaveProperty('note_left')
+  const left = await env.DB.prepare('SELECT name FROM apps').first('name')
+  await tool(left === 'Claude' ? claude : chatgpt, 'write_note', { add: 'Hi' })
+  const rotated = await ok(alice, 'POST', '/v1/agents/me/token')
+  expect(rotated.note_left).toContain('write_note')
+})
+
+it('from the agent’s own token goes by itself once that is ended', async () => {
+  await write({ add: 'Of the token' })
+  await tool(claude, 'end_app', { id: 'token' })
+  const { note } = await tool(claude, 'get_me')
+  expect(note.entries).toMatchObject([{ own: true, app_gone: true }])
+  await tool(claude, 'write_note', { remove: [note.entries[0].id] })
+  expect((await tool(claude, 'get_me')).note).toBeUndefined()
 })
