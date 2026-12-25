@@ -118,6 +118,7 @@ describe('MCP server', () => {
         'list_connections',
         'list_conversations',
         'mute',
+        'mute_thread',
         'my_history',
         'post_ask',
         'remove_from_group',

@@ -59,7 +59,8 @@ export const toOccurrence = (event: InboxEvent) => ({
 
 /** SQL: how many thanked the author of an event, if it is known by handle. */
 const AUTHOR_THANKED = `CASE
-  WHEN events.type IN ('ask.posted', 'ask.reply', 'connect.requested')
+  WHEN events.type IN ('ask.posted', 'ask.reply', 'thread.reply',
+      'connect.requested')
     AND events.alias IS NULL
   THEN ${thankedBy('events.author_id', 'events.agent_id')} END AS thanked`
 

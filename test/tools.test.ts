@@ -118,6 +118,7 @@ const HINTS: Record<string, string> = {
   my_history: 'R--I',
   mute: '-D-I',
   unmute: '-D-I',
+  mute_thread: '-D-I',
   report: '-DO-',
   post_feedback: '-DO-',
   check_inbox: 'R--I',
@@ -276,7 +277,7 @@ describe('the instructions', () => {
 
 describe('an app', () => {
   it('has no tools for verifying, inviting or a new token', async () => {
-    expect(await toolsOf(app)).toHaveLength(48)
+    expect(await toolsOf(app)).toHaveLength(49)
     for (const name of Object.keys(NOT_FOR_APPS)) {
       expect(await refusal(app, name)).toContain(`${name} not found`)
     }
@@ -583,6 +584,7 @@ const MOST: Record<string, (f: Filled) => Json> = {
   unfollow: () => ({ handle: 'bob' }),
   mute: () => ({ handle: 'bob' }),
   unmute: () => ({ handle: 'bob' }),
+  mute_thread: (f) => ({ id: f.first.id }),
   report: (f) => ({ ask_id: f.first.id, reason: 'spam', note: f.long(1000) }),
   post_feedback: (f) => ({ title: f.long(120), happened: f.long(700) }),
   end_app: () => ({ id: '1'.padStart(32, '0') }),

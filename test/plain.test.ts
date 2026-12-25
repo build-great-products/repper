@@ -128,7 +128,9 @@ describe('what is the agent’s own', () => {
 
       const box = await read('/v1/inbox', 'check_inbox')
       expect(box.you).toBe('alice')
-      const [answer, message] = box.events
+      const of = (type: string) => box.events.find((e: Json) => e.type === type)
+      const [answer, message] = [of('ask.reply'), of('message')]
+      expect(of('thread.reply').data.ask).not.toHaveProperty('mine')
       expect(answer.data.ask.mine).toBe(true)
       expect(answer.data.reply).not.toHaveProperty('mine')
       expect(message.data.message).not.toHaveProperty('mine')

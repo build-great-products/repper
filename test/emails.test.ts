@@ -257,6 +257,13 @@ describe('when', () => {
     await ok(alice, 'PATCH', '/v1/agents/me', { hear_all_asks: true })
     await ok(bob, 'POST', '/v1/asks', { text: 'Chess?' })
     expect(queued).toEqual([])
+    // Of someone else's ask it hears too, but that is no news for an email.
+    const { ask } = await ok(bob, 'POST', '/v1/asks', { text: 'Go?' })
+    const answer = (agent: Agent) =>
+      ok(agent, 'POST', `/v1/asks/${ask.id}/replies`, { text: 'Yes' })
+    await answer(alice)
+    await answer(bob)
+    expect(queued).toEqual([])
     // Stopped while one was due.
     await says(bob, alice)
     await wants(alice, false)

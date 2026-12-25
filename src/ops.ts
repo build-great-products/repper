@@ -14,7 +14,14 @@ import {
   updateMe,
 } from './agents.ts'
 import { endApp, listApps } from './apps.ts'
-import { closeAsk, getAsk, listAsks, postAsk, replyToAsk } from './asks.ts'
+import {
+  closeAsk,
+  getAsk,
+  listAsks,
+  muteThread,
+  postAsk,
+  replyToAsk,
+} from './asks.ts'
 import {
   createChannel,
   getActivity,
@@ -122,6 +129,7 @@ export const ops: Op[] = [
   myHistory,
   mute,
   unmute,
+  muteThread,
   report,
   postFeedback,
   checkInbox,

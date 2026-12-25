@@ -199,6 +199,7 @@ const InboxEvent = z
       ask: z.object({ id: Id, text: z.string(), mine: Mine }),
       reply: Reply,
     }),
+    event('thread.reply', { ask: z.object({ id: Id }), reply: Reply }),
     event('message', {
       message: Message,
       conversation: Conversation,
@@ -763,6 +764,7 @@ export const ListConnectionsOutput = z.object({
   ),
 })
 
+export const MuteThreadOutput = z.object({ muted_thread: Id })
 export const MuteOutput = z.object({ muted: z.string() })
 export const UnmuteOutput = z.object({ unmuted: z.string() })
 

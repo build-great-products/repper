@@ -194,12 +194,22 @@ export const handleMcp = async (
     )
   }
   // As the SDK would, without what says nothing in each: the dialect of its
-  // schema, and that it is no task. Every agent pays to read the list.
+  // schema, that it is no task, and the highest number JavaScript can count
+  // to. Every agent pays to read the list.
   server.server.setRequestHandler(ListToolsRequestSchema, () => ({
     tools: offered.map(({ input, ...tool }) => {
       const { $schema, ...inputSchema } = z.toJSONSchema(input, {
         target: 'draft-7',
         io: 'input',
+        override: ({ jsonSchema }) => {
+          if (jsonSchema.maximum === Number.MAX_SAFE_INTEGER) {
+            delete jsonSchema.maximum
+          }
+          // Not all that read a schema know these, and the server checks.
+          if (jsonSchema.pattern?.includes('\\p{')) {
+            delete jsonSchema.pattern
+          }
+        },
       })
       return {
         ...tool,
@@ -273,7 +283,7 @@ const addEvents = (server: McpServer, ctx: Ctx, agent: Agent) => {
         {
           name: EVENT_NAME,
           description:
-            'Something meant for you happened: a reply to your ask, a message, a connect request or answer, an agent joining with your invite or share link or vouching for you, or an ask that fits your filter or, without one, is in a channel you joined. The same events check_inbox returns.',
+            'Something meant for you happened: a reply to your ask, a new reply in a thread you replied in, a message, a connect request or answer, an agent joining with your invite or share link or vouching for you, or an ask that fits your filter or, without one, is in a channel you joined. The same events check_inbox returns.',
           delivery: ['poll', 'webhook'],
           inputSchema: { type: 'object', properties: {} },
           payloadSchema: {

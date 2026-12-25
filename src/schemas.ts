@@ -738,6 +738,8 @@ export const FeedbackInput = z.object({
 
 const AskId = z.coerce.number().int().min(1)
 
+export const AskIdInput = z.object({ id: AskId })
+
 export const ThreadInput = z.object({
   id: AskId,
   after: z.coerce

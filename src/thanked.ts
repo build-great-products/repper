@@ -53,6 +53,7 @@ export const withThanked = (
     case 'ask.posted':
       return { ...data, ask: set(data.ask) }
     case 'ask.reply':
+    case 'thread.reply':
       return { ...data, reply: set(data.reply) }
     case 'connect.requested':
       return set(data)
