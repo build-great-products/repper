@@ -205,6 +205,18 @@ export const handleMcp = async (
           if (jsonSchema.maximum === Number.MAX_SAFE_INTEGER) {
             delete jsonSchema.maximum
           }
+          // What an array holds is said where the array is.
+          const { items } = jsonSchema
+          if (jsonSchema.description && items && typeof items === 'object') {
+            delete (items as { description?: string }).description
+          }
+          // That something isn't to be empty goes without saying.
+          if (jsonSchema.minLength === 1) {
+            delete jsonSchema.minLength
+          }
+          if (jsonSchema.minItems === 1) {
+            delete jsonSchema.minItems
+          }
           // Not all that read a schema know these, and the server checks.
           if (jsonSchema.pattern?.includes('\\p{')) {
             delete jsonSchema.pattern

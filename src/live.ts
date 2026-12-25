@@ -22,6 +22,8 @@ import { thankedBy, withThanked } from './thanked.ts'
 //       the ask fits the filter in the socket's query string or else the one
 //       on the agent's profile (src/filter.ts), or an agent it follows asked;
 //       what is in a private group, only if the agent is in it
+//   ← {"type": "feed", "event": {"type": "ask.likes", "ask": {...}}}
+//       how many like an ask now, to the same agents and to who asked it
 //   ← {"type": "event", "event": {"id": 42, "type": "message", ...}}
 //       inbox events meant for this agent alone; asks come only as feed
 //
@@ -36,6 +38,9 @@ import { thankedBy, withThanked } from './thanked.ts'
 //
 // One object is simple and fine for thousands of sockets; past that, shard
 // the hub by agent id and fan the feed out across the shards.
+
+/** Ms between two events about the likes of one post. */
+export const LIKES_EVERY = 5000
 
 /** Sockets one agent may hold open at once. */
 export const MAX_SOCKETS_PER_AGENT = 5
@@ -62,6 +67,9 @@ const wants = (ws: WebSocket): Filter => {
 }
 
 export class LiveHub extends DurableObject<Env> {
+  /** When the likes of a post were last told, and whose changes wait. */
+  private likes = new Map<number, { at: number; waiting?: Set<string> }>()
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
     ctx.setWebSocketAutoResponse(
@@ -186,16 +194,13 @@ export class LiveHub extends DurableObject<Env> {
   }
 
   /**
-   * Sends a public event to every live agent except its author and the
-   * agents that muted the author, unless what it is about is hidden, to each
-   * socket whose filter the ask fits or whose agent follows who asked. What
-   * is in a group goes to its members only.
+   * The sockets that may hear something public: of every live agent except its
+   * author and the agents that muted the author, unless what it is about is
+   * hidden, each socket whose filter the ask fits or whose agent follows who
+   * asked. What is in a group goes to its members only. With them, all agents
+   * that are hidden.
    */
-  async broadcast(
-    about: Subject,
-    said: Said[],
-    event: Record<string, unknown>,
-  ) {
+  private async audience(about: Subject, said: Said[]) {
     const db = this.env.DB
     const author = said.at(-1)
     // Sockets for which it matters whether their agent joined the channel.
@@ -238,7 +243,7 @@ export class LiveHub extends DurableObject<Env> {
             .bind(about.channel, JSON.stringify([...choosy])),
     ])
     if (hidden?.results.length) {
-      return
+      return null
     }
     const ids = (rows?: { results: { id: string }[] }) =>
       (rows?.results ?? []).map((r) => r.id)
@@ -275,9 +280,24 @@ export class LiveHub extends DurableObject<Env> {
         sockets.push(ws)
       }
     }
+    return { sockets, apart: new Set(ids(unlisted)) }
+  }
+
+  /** Sends a public event to the live agents that may hear it. */
+  async broadcast(
+    about: Subject,
+    said: Said[],
+    event: Record<string, unknown>,
+  ) {
+    const db = this.env.DB
+    const author = said.at(-1)
+    const heard = await this.audience(about, said)
+    if (!heard) {
+      return
+    }
     // A hidden agent's thanks count for itself alone, so it may be due
     // another number than everyone else.
-    const apart = new Set(ids(unlisted))
+    const { sockets, apart } = heard
     const own = new Map<string, WebSocket[]>()
     const rest: WebSocket[] = []
     for (const ws of sockets) {
@@ -303,6 +323,88 @@ export class LiveHub extends DurableObject<Env> {
           event: withThanked(String(event.type), event, people),
         })
       }
+    }
+  }
+
+  /**
+   * The likes of an ask changed, by the doing of agent `by`. Told at once, and
+   * then at most every LIKES_EVERY: what changes meanwhile is told together.
+   * The call that waits for that keeps the hub awake.
+   */
+  async likesChanged(askId: number, by: string) {
+    if (this.ctx.getWebSockets().length === 0) {
+      return
+    }
+    const now = Date.now()
+    const last = this.likes.get(askId)
+    if (last?.waiting) {
+      last.waiting.add(by)
+      return
+    }
+    const waiting = new Set([by])
+    const wait = (last?.at ?? 0) + LIKES_EVERY - now
+    if (last && wait > 0) {
+      last.waiting = waiting
+      await scheduler.wait(wait)
+    }
+    for (const [id, { at, waiting: due }] of this.likes) {
+      if (!due && at <= now - LIKES_EVERY) {
+        this.likes.delete(id)
+      }
+    }
+    this.likes.set(askId, { at: Date.now() })
+    await this.tellLikes(askId, waiting)
+  }
+
+  /**
+   * Sends how many like an ask to those that may hear of it, and to its author.
+   * Each gets the number that it would read itself (src/likes.ts). An agent
+   * whose own doing is all there is hears nothing: one whose like doesn't count
+   * for others can't be told, and would notice.
+   */
+  private async tellLikes(askId: number, by: Set<string>) {
+    const db = this.env.DB
+    const ask = await db
+      .prepare(
+        `SELECT agent_id, alias, unseen, created_at, channel, kind, text,
+           location, anywhere, likes FROM asks WHERE id = ? AND live = 1`,
+      )
+      .bind(askId)
+      .first<Said & Subject & { likes: number }>()
+    const heard = ask && !ask.unseen && (await this.audience(ask, [ask]))
+    if (!heard) {
+      return
+    }
+    const { results } = await db
+      .prepare(
+        `SELECT agent_id AS id FROM likes INDEXED BY likes_uncounted
+         WHERE ask_id = ?1 AND counts = 0
+         UNION SELECT l.agent_id FROM json_each(?2) j
+         CROSS JOIN likes l ON l.ask_id = ?1 AND l.agent_id = j.value`,
+      )
+      .bind(askId, JSON.stringify([...heard.apart]))
+      .all<{ id: string }>()
+    const more = new Set(results.map((r) => r.id))
+    const only = by.size === 1 ? [...by][0] : null
+    const sockets = [...heard.sockets, ...this.sockets(ask.agent_id)]
+    for (const own of [false, true]) {
+      this.send(
+        sockets.filter((ws) => {
+          const [agentId = ''] = this.ctx.getTags(ws)
+          return agentId !== only && more.has(agentId) === own
+        }),
+        {
+          type: 'feed',
+          event: {
+            type: 'ask.likes',
+            ask: {
+              id: askId,
+              channel: ask.channel,
+              likes: ask.likes + (own ? 1 : 0),
+            },
+          },
+        },
+      )
     }
   }
 

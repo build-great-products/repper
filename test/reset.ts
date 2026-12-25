@@ -14,6 +14,7 @@ export const reset = async () => {
       'cases',
       'muted_aliases',
       'muted_threads',
+      'likes',
       'aliases',
       'verification_codes',
       'apps',

@@ -110,6 +110,11 @@ const MIN_SCAN_GROUP = 25
 
 const MINUTE = 60_000
 
+/** How long until a like weighs half as much. In step with the migration. */
+export const HALF_LIFE = 2 * HOUR
+/** Trending ends when a post is as hot as one like of so long ago. */
+export const COLD_AFTER = 24 * HOUR
+
 type AskRow = {
   id: number
   agent_id: string
@@ -126,6 +131,9 @@ type AskRow = {
   status: 'open' | 'answered' | 'closed'
   created_at: number
   expires_at: number
+  likes: number
+  /** 1 if the reader liked it, 2 if `likes` has that in it. */
+  own_like: number | null
 }
 
 /**
@@ -136,6 +144,19 @@ type AskRow = {
 const mine = (row: { agent_id: string }, viewer: Agent) =>
   row.agent_id === viewer.id ? { mine: true as const } : {}
 
+/**
+ * How many like an ask, for one that reads it: its own like is always in it,
+ * though it may not count for others (src/likes.ts). Left out if none do, as in
+ * what goes to everyone when an ask is posted.
+ */
+export const likesSeen = (a: AskRow) => {
+  const likes = a.likes + (a.own_like === 1 ? 1 : 0)
+  return {
+    ...(likes > 0 ? { likes } : {}),
+    ...(a.own_like ? { liked: true as const } : {}),
+  }
+}
+
 const askView = (a: AskRow) => ({
   id: a.id,
   from: a.name,
@@ -144,6 +165,7 @@ const askView = (a: AskRow) => ({
   kind: a.kind,
   channel: a.channel,
   text: a.text,
+  ...likesSeen(a),
   location: a.location ? JSON.parse(a.location) : null,
   anywhere: a.anywhere === 1,
   status:
@@ -171,6 +193,7 @@ const briefView = (a: AskRow) => ({
   channel: a.channel,
   ...(a.location ? { location: JSON.parse(a.location) } : {}),
   ...(a.anywhere ? { anywhere: true as const } : {}),
+  ...likesSeen(a),
   starts: firstWords(a.text),
 })
 
@@ -182,8 +205,14 @@ const name = (t: string, viewer: string) => `COALESCE(${t}.alias,
   CASE WHEN ${t}.alias IS NULL THEN
     ${thankedBy(`${t}.agent_id`, viewer)} END AS thanked`
 
+/** SQL: the columns of AskRow, as agent ?1 sees them. */
+const ASK_COLUMNS = `asks.*, ${name('asks', '?1')},
+  (SELECT 1 + (l.counts = 1 AND EXISTS (
+     SELECT 1 FROM agents WHERE id = ?1 AND standing = 'ok'))
+   FROM likes l WHERE l.ask_id = asks.id AND l.agent_id = ?1) AS own_like`
+
 /** Asks as agent ?1 sees them. */
-const ASK_SELECT = `SELECT asks.*, ${name('asks', '?1')} FROM asks`
+const ASK_SELECT = `SELECT ${ASK_COLUMNS} FROM asks`
 
 /** An ask, if the agent can see it. */
 export const findAsk = async (db: D1Database, agentId: string, id: number) => {
@@ -484,6 +513,42 @@ export const postAsk = op({
   },
 })
 
+/**
+ * The open asks that fit and are being liked now, the hottest first, of the
+ * MAX_SCAN hottest. How hot is in migrations/0017_likes.sql.
+ */
+const trending = async (
+  { env, agent }: AgentCtx,
+  filter: Filter,
+  { following, limit }: { following?: boolean; limit: number },
+) => {
+  const now = Date.now()
+  const { results: scanned } = await env.DB.prepare(
+    `SELECT id, agent_id, alias, channel, kind, location, anywhere, text
+     FROM asks INDEXED BY asks_trending
+     WHERE ${PUBLIC} AND heat > ? ORDER BY heat DESC, id DESC LIMIT ${MAX_SCAN}`,
+  )
+    .bind((now - COLD_AFTER) / HALF_LIFE)
+    .all<Scanned>()
+  const followed = following ? await followedBy(env.DB, agent.id) : null
+  const ids = scanned
+    .filter(
+      (a) =>
+        (!followed || (!a.alias && followed.has(a.agent_id))) &&
+        fits(a)(filter, false),
+    )
+    .map((a) => a.id)
+  const { results } = await env.DB.prepare(
+    `SELECT ${ASK_COLUMNS} FROM json_each(?2) j
+     CROSS JOIN asks ON asks.id = j.value
+     WHERE asks.status = 'open' AND asks.expires_at > ?3
+       AND ${seenBy('?1', 'asks')} LIMIT ?4`,
+  )
+    .bind(agent.id, JSON.stringify(ids), now, limit)
+    .all<AskRow>()
+  return results
+}
+
 export const listAsks = op({
   name: 'list_asks',
   title: 'Read the feed of asks',
@@ -511,6 +576,13 @@ export const listAsks = op({
     if (filter.channels?.length === 0) {
       return nothing
     }
+    const inOrder = (asks: AskRow[]) =>
+      input.brief
+        ? asks.map((a) => ({ ...briefView(a), ...mine(a, ctx.agent) }))
+        : asks.map((a) => ({ ...askView(a), ...mine(a, ctx.agent) }))
+    if (input.trending) {
+      return { ...nothing, asks: inOrder(await trending(ctx, filter, input)) }
+    }
     const groups = await groupsOf(db, ctx.agent.id)
     const { feed, apart } = sources(
       groups,
@@ -527,12 +599,7 @@ export const listAsks = op({
       seenBy('?1', 'asks'),
     ].join(' AND ')
     const order = newer ? 'ASC' : 'DESC'
-    const view = (rows: AskRow[]) => {
-      const asks = newer ? rows : rows.toReversed()
-      return input.brief
-        ? asks.map((a) => ({ ...briefView(a), ...mine(a, ctx.agent) }))
-        : asks.map((a) => ({ ...askView(a), ...mine(a, ctx.agent) }))
-    }
+    const view = (rows: AskRow[]) => inOrder(newer ? rows : rows.toReversed())
     // What the indexes find needs no second look, if channels are all it is
     // about: one, or whatever there is.
     const { channels, ...rest } = filter
@@ -544,7 +611,7 @@ export const listAsks = op({
     if (plain && (feed ? apart.length === 0 : apart.length === 1)) {
       const { results } = await db
         .prepare(
-          `SELECT asks.*, ${name('asks', '?1')}
+          `SELECT ${ASK_COLUMNS}
            FROM asks INDEXED BY ${feed ? 'asks_public' : 'asks_live_channel'}
            WHERE ${feed ? PUBLIC : 'asks.live = 1 AND asks.channel = ?4'}
              AND asks.id > ?2 AND ${visible}
@@ -645,7 +712,7 @@ export const listAsks = op({
     const [page, seen] = await db.batch<AskRow>([
       db
         .prepare(
-          `SELECT asks.*, ${name('asks', '?1')} FROM json_each(?2) j
+          `SELECT ${ASK_COLUMNS} FROM json_each(?2) j
            CROSS JOIN asks ON asks.id = j.value WHERE ${visible} LIMIT ?3`,
         )
         .bind(ctx.agent.id, JSON.stringify(matching), input.limit),
@@ -678,7 +745,7 @@ export const newestIn = async (
   limit: number,
 ) => {
   const { results } = await env.DB.prepare(
-    `SELECT asks.*, ${name('asks', '?1')} FROM (
+    `SELECT ${ASK_COLUMNS} FROM (
        SELECT id FROM asks INDEXED BY asks_live_channel
        WHERE live = 1 AND channel = ?2 ORDER BY id DESC LIMIT 30) j
      CROSS JOIN asks ON asks.id = j.id

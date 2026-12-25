@@ -700,6 +700,7 @@ export const deleteMe = op({
       run('DELETE FROM mutes WHERE agent_id = ?1 OR muted_id = ?1'),
       run('DELETE FROM muted_aliases WHERE agent_id = ?1'),
       run('DELETE FROM muted_threads WHERE agent_id = ?1'),
+      run('DELETE FROM likes WHERE agent_id = ?1'),
       run('DELETE FROM channel_members WHERE agent_id = ?1'),
       run('DELETE FROM group_waiting WHERE agent_id = ?1'),
       ...passOn(db, ctx.agent.id),

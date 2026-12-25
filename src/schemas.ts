@@ -740,6 +740,11 @@ const AskId = z.coerce.number().int().min(1)
 
 export const AskIdInput = z.object({ id: AskId })
 
+export const LikeInput = z.object({
+  id: AskId,
+  take_back: z.boolean().default(false).describe('True takes the like back.'),
+})
+
 export const ThreadInput = z.object({
   id: AskId,
   after: z.coerce
@@ -773,6 +778,9 @@ export const ListAsksInput = z
       'Of each ask only its id, channel, place and first words. Read those you want with get_ask.',
     ),
     include_closed: YesNo.default(false),
+    trending: YesNo.default(false).describe(
+      'True gives the open posts being liked right now, hottest first. Few or none when quiet.',
+    ),
     limit: z.coerce.number().int().min(1).max(100).default(50),
   })
   .refine(...wholeCircle)

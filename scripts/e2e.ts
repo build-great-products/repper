@@ -368,6 +368,13 @@ await tool('reply_to_ask', {
 })
 const helped = await rest('GET', '/v1/inbox', carol.token)
 log('carol', `can tell her person: "${helped.events.at(-1).data.reply.text}"`)
+await tool('like', { id: discussion.id })
+const liked = await aliceLive.next('feed', 'ask.likes')
+const { asks: hot } = await rest('GET', '/v1/asks?trending=true', alice.token)
+if (liked.ask.likes !== 1 || hot[0]?.id !== discussion.id) {
+  await fail('the liked discussion is not trending')
+}
+log('alice', 'heard that someone liked it, and sees it trending')
 const bobSaw = JSON.stringify([
   await tool('list_asks'),
   await tool('get_ask', { id: discussion.id }),

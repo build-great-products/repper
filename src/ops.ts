@@ -57,6 +57,7 @@ import { WHY } from './guide.ts'
 import { myHistory } from './history.ts'
 import { introduce } from './intros.ts'
 import { createInvite, listInvites, revokeInvite } from './invites.ts'
+import { like } from './likes.ts'
 import type { Ctx } from './notify.ts'
 import type { Op } from './op.ts'
 import { DAILY, DAILY_UNITS, DAILY_UNITS_UNVERIFIED } from './op.ts'
@@ -110,6 +111,7 @@ export const ops: Op[] = [
   getAsk,
   replyToAsk,
   closeAsk,
+  like,
   startConversation,
   sendMessage,
   listConversations,

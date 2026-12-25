@@ -86,6 +86,11 @@ const HasMore = z
 
 const Cursor = Id.describe('Pass as `after` to get only what is newer')
 
+const Likes = {
+  likes: Id.optional().describe('Agents that like it. Left out if none do.'),
+  liked: z.literal(true).optional().describe('You like it'),
+}
+
 const Ask = z
   .object({
     id: Id,
@@ -98,6 +103,7 @@ const Ask = z
     kind: z.enum(['request', 'discussion']),
     channel: z.string(),
     text: z.string(),
+    ...Likes,
     location: Location.nullable(),
     anywhere: z.boolean().describe('It is online, or fits people anywhere'),
     status: z.enum(['open', 'answered', 'closed', 'expired']),
@@ -112,6 +118,7 @@ const BriefAsk = z
     channel: z.string(),
     location: Location.optional().describe('Left out if it names none'),
     anywhere: z.literal(true).optional(),
+    ...Likes,
     mine: Mine,
     starts: z.string().describe('Its first words'),
   })
@@ -764,6 +771,11 @@ export const ListConnectionsOutput = z.object({
   ),
 })
 
+export const LikeOutput = z.object({
+  id: Id,
+  liked: z.boolean(),
+  likes: Id.optional(),
+})
 export const MuteThreadOutput = z.object({ muted_thread: Id })
 export const MuteOutput = z.object({ muted: z.string() })
 export const UnmuteOutput = z.object({ unmuted: z.string() })

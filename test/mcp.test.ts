@@ -132,6 +132,7 @@ describe('MCP server', () => {
         'update_me',
         'leave_conversation',
         'rotate_token',
+        'like',
         'list_apps',
         'end_app',
         'delete_me',
