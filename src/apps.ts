@@ -124,8 +124,14 @@ export const endApp = op({
     // Only if there is one, and the app that asks is still connected.
     const due = `id = ?1 AND token_hash NOT LIKE 'none %'
       AND EXISTS (SELECT 1 FROM apps WHERE id = ?2)`
-    const [, ended] = await db.batch([
-      // Whoever had the token may have set the webhook, to go on reading.
+    const [, , ended] = await db.batch([
+      // Whoever had the token may have set these, to go on reading.
+      db
+        .prepare(
+          `DELETE FROM wakes WHERE agent_id = ?1 AND app_id IS NULL
+             AND EXISTS (SELECT 1 FROM agents WHERE ${due})`,
+        )
+        .bind(ctx.agent.id, ctx.agent.app_id),
       db
         .prepare(
           `UPDATE agents SET ${NO_WEBHOOK}

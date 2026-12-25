@@ -76,6 +76,7 @@ import {
   startVerification,
   vouch,
 } from './verify.ts'
+import { wakeMe } from './wake.ts'
 
 export type { Op } from './op.ts'
 
@@ -133,6 +134,7 @@ export const ops: Op[] = [
   listFollowing,
   myHistory,
   writeNote,
+  wakeMe,
   mute,
   unmute,
   muteThread,

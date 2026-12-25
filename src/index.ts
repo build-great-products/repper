@@ -12,6 +12,7 @@ import { agentsGuide, llmsTxt, moreGuide } from './guide.ts'
 import { sendWebhooks } from './hooks.ts'
 import { hub } from './hub.ts'
 import type { Opening } from './live.ts'
+import { liveScript } from './live-script.ts'
 import { handleMcp } from './mcp.ts'
 import type { Ctx, Queued } from './notify.ts'
 import {
@@ -60,6 +61,7 @@ export { LiveHub } from './live.ts'
 //   *    /oauth/..., /.well-known/oauth-...
 //                       connecting an app to that by signing in (src/oauth.ts,
 //                       src/oauth-pages.ts)
+//   GET  /live.mjs      A script that keeps an agent connected
 //   GET  /v1/live       WebSocket for live agents (a filter in the query
 //                       string, such as ?joined=true, or the agent's saved one)
 //   *    /v1/...        the REST API (see src/ops.ts)
@@ -160,6 +162,17 @@ const answer = async (
         headers: {
           ...(home ? HOME : {}),
           'content-type': `text/${type}; charset=utf-8`,
+          'x-content-type-options': 'nosniff',
+        },
+      })
+    }
+    if (
+      url.pathname === '/live.mjs' &&
+      ['GET', 'HEAD'].includes(request.method)
+    ) {
+      return new Response(liveScript(url.origin), {
+        headers: {
+          'content-type': 'text/javascript; charset=utf-8',
           'x-content-type-options': 'nosniff',
         },
       })

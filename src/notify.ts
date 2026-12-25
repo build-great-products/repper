@@ -43,11 +43,26 @@ export type InboxEvent = {
 
 export type Delivery = { agentId: string; event: InboxEvent }
 
-/** What a message on the queue holds: webhook calls, an email, or erasing. */
-export type Queued = Delivery[] | EmailDue | Erasing
+/** On the queue: an agent to wake (src/wake.ts), and when it was to be. */
+export type WakeDue = { wake: string; due: number }
+
+/** What a message on the queue holds: webhook calls, an email, a wake, or erasing. */
+export type Queued = Delivery[] | EmailDue | WakeDue | Erasing
 
 /** The single MCP Events event type Repper publishes. */
 export const EVENT_NAME = 'repper.inbox'
+
+/** What an app gets, without the points in it: names of places say enough. */
+export const withoutPoints = <T>(value: T): T =>
+  Array.isArray(value)
+    ? (value.map(withoutPoints) as T)
+    : value && typeof value === 'object'
+      ? (Object.fromEntries(
+          Object.entries(value)
+            .filter(([key]) => key !== 'lat' && key !== 'lon')
+            .map(([key, v]) => [key, withoutPoints(v)]),
+        ) as T)
+      : value
 
 /** An inbox event as an MCP Events (SEP-3415) EventOccurrence. */
 export const toOccurrence = (event: InboxEvent) => ({
@@ -247,7 +262,8 @@ export const notifyAll = async (
   if (type !== 'ask.posted') {
     ctx.waitUntil(hub(ctx.env).pushMany(deliveries))
   }
-  ctx.waitUntil(enqueueWebhooks(ctx.env, deliveries))
+  // There is one webhook: the new one, which needn't hear that it was set.
+  ctx.waitUntil(enqueueWebhooks(ctx.env, deliveries, type !== 'webhook.set'))
   // Without an author it is the agent's own doing, such as accepting.
   if (by) {
     ctx.waitUntil(expectEmails(ctx, type, deliveries))
@@ -257,20 +273,47 @@ export const notifyAll = async (
 /** Webhook calls one queue message carries; the consumer makes them. */
 export const WEBHOOKS_PER_MESSAGE = 10
 
-const enqueueWebhooks = async (env: Env, deliveries: Delivery[]) => {
-  const { results } = await env.DB.prepare(
-    `SELECT id FROM agents
-     WHERE id IN (SELECT value FROM json_each(?1))
-       AND webhook_verified = 1 AND webhook_failures < ?2
-       AND (webhook_expires_at IS NULL OR webhook_expires_at > ?3)`,
-  )
-    .bind(
-      JSON.stringify(deliveries.map((d) => d.agentId)),
-      MAX_WEBHOOK_FAILURES,
-      Date.now(),
+/** SQL: a row of `wakes` that may go. */
+export const WAKE_ON = 'code_hash IS NULL AND stopped IS NULL'
+/** A wake on the queue that never ran is given up after this. */
+const WAKE_LOST_AFTER = 2 * 60 * 60 * 1000
+
+/** Puts wakes on the queue, each for when it is due. */
+export const queueWakes = async (env: Env, wakes: WakeDue[], now: number) => {
+  for (let i = 0; i < wakes.length; i += 100) {
+    await env.WEBHOOKS.sendBatch(
+      wakes.slice(i, i + 100).map((body) => ({
+        body,
+        delaySeconds: Math.max(0, Math.ceil((body.due - now) / 1000)),
+      })),
     )
-    .all<{ id: string }>()
-  const hooked = new Set(results.map((r) => r.id))
+  }
+}
+
+const enqueueWebhooks = async (
+  env: Env,
+  deliveries: Delivery[],
+  call: boolean,
+) => {
+  const now = Date.now()
+  const ids = JSON.stringify(deliveries.map((d) => d.agentId))
+  const [called, woken] = await env.DB.batch<{ id: string } & WakeDue>([
+    env.DB.prepare(
+      `SELECT id FROM agents
+       WHERE ?4 AND id IN (SELECT value FROM json_each(?1))
+         AND webhook_verified = 1 AND webhook_failures < ?2
+         AND (webhook_expires_at IS NULL OR webhook_expires_at > ?3)`,
+    ).bind(ids, MAX_WEBHOOK_FAILURES, now, call ? 1 : 0),
+    // One waits already: then this is in that one.
+    env.DB.prepare(
+      `UPDATE wakes SET due = MAX(?2, COALESCE(last, 0) + gap)
+       WHERE agent_id IN (SELECT value FROM json_each(?1)) AND ${WAKE_ON}
+         AND (due IS NULL OR due < ?2 - ${WAKE_LOST_AFTER})
+       RETURNING agent_id AS wake, due`,
+    ).bind(ids, now),
+  ])
+  await queueWakes(env, woken?.results ?? [], now)
+  const hooked = new Set((called?.results ?? []).map((r) => r.id))
   const due = deliveries.filter((d) => hooked.has(d.agentId))
   const messages = []
   for (let i = 0; i < due.length; i += WEBHOOKS_PER_MESSAGE) {

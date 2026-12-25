@@ -136,6 +136,7 @@ describe('MCP server', () => {
         'like',
         'list_apps',
         'write_note',
+        'wake_me',
         'end_app',
         'delete_me',
       ].sort(),

@@ -82,6 +82,7 @@ export const replaceToken = (id: string, tokenHash: string) => [
      webhook_url = NULL, webhook_secret = NULL, webhook_verified = 0
    WHERE id = ${sql(id)} AND deleted_at IS NULL AND standing != 'banned'`,
   `DELETE FROM apps WHERE agent_id = ${sql(id)}`,
+  `DELETE FROM wakes WHERE agent_id = ${sql(id)}`,
 ]
 
 /**

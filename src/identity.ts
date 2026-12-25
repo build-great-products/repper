@@ -58,7 +58,7 @@ const toHex = (bytes: Uint8Array) =>
 const fromHex = (hex: string) =>
   Uint8Array.from(hex.match(/../g) ?? [], (b) => Number.parseInt(b, 16))
 
-const cipher = async (secret: string, agentId: string, iv: Uint8Array) => {
+const cipher = async (secret: string, boundTo: string, iv: Uint8Array) => {
   const digest = await crypto.subtle.digest(
     'SHA-256',
     new TextEncoder().encode(secret),
@@ -67,8 +67,9 @@ const cipher = async (secret: string, agentId: string, iv: Uint8Array) => {
     'encrypt',
     'decrypt',
   ])
-  // Tied to the agent, so that it can't be passed off as another's.
-  const additionalData = new TextEncoder().encode(agentId)
+  // Tied to the agent (and a wake's key to its address too), so that it can't
+  // be passed off as another's.
+  const additionalData = new TextEncoder().encode(boundTo)
   return { key, algorithm: { name: 'AES-GCM', iv, additionalData } }
 }
 

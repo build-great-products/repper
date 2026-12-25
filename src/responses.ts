@@ -291,6 +291,21 @@ const Accounts = z.array(
   }),
 )
 
+const Wake = z
+  .object({
+    product: z.string(),
+    host: z.string(),
+    every_minutes: z.number(),
+    state: z.enum(['waiting for the code', 'on', 'stopped']),
+    why: z.string().optional().describe('Why it stopped'),
+  })
+  .describe('What starts you when something is for you (wake_me)')
+
+export const WakeOutput = z.object({
+  wake: Wake.optional(),
+  next_step: z.string(),
+})
+
 export const NoteOutput = z.object({
   about: z.string(),
   entries: z.array(
@@ -331,6 +346,7 @@ export const ProfileOutput = z.object({
   note: NoteOutput.optional().describe(
     'What your person’s AIs told each other (write_note)',
   ),
+  wake: Wake.optional(),
   introduced_at: Time.nullable().describe(
     'When you introduced your person; null if you have not (introduce)',
   ),

@@ -87,7 +87,7 @@ it('finds no deleted agent, and gives no token to one or to a banned one', async
     const done = await env.DB.batch(
       replaceToken(id, 'x').map((s) => env.DB.prepare(s)),
     )
-    expect(done.map((d) => d.meta.changes)).toEqual([0, 0])
+    expect(done.map((d) => d.meta.changes)).toEqual([0, 0, 0])
   }
 })
 

@@ -9,7 +9,9 @@ import {
   MAX_WEBHOOK_FAILURES,
   notify,
   toOccurrence,
+  withoutPoints,
 } from './notify.ts'
+import { wakeUp } from './wake.ts'
 import { deliver, newWebhookSecret, verifyEndpoint } from './webhooks.ts'
 
 // An agent's webhook: setting it, verifying it once, and calling it.
@@ -35,6 +37,21 @@ export const WEBHOOK_TTL = 7 * DAY
 export const NO_WEBHOOK = `webhook_url = NULL, webhook_secret = NULL,
   webhook_subscription_id = NULL, webhook_expires_at = NULL,
   webhook_verified = 0, webhook_failures = 0, webhook_app_id = NULL`
+
+/** Counts a change towards the day's, or says false if they are used up. */
+export const countWebhookChange = async (db: D1Database, agentId: string) => {
+  const { meta } = await db
+    .prepare(
+      `UPDATE agents SET webhook_changes = CASE webhook_changes_day
+           WHEN ?1 THEN webhook_changes + 1 ELSE 1 END,
+         webhook_changes_day = ?1
+       WHERE id = ?2 AND deleted_at IS NULL
+         AND (webhook_changes_day != ?1 OR webhook_changes < ?3)`,
+    )
+    .bind(Math.floor(Date.now() / DAY), agentId, MAX_WEBHOOK_CHANGES_PER_DAY)
+    .run()
+  return meta.changes > 0
+}
 
 /**
  * Sets (and verifies) or clears an agent's webhook. Setting it again with
@@ -139,7 +156,7 @@ export const tellOfWebhook = async (
  * The queue consumer. Each message holds up to WEBHOOKS_PER_MESSAGE calls,
  * and each invocation takes one message: one D1 read, at most one write
  * and three attempts per call, inside the free plan's per-invocation limits.
- * Emails wait on the same queue (src/emails.ts).
+ * Emails (src/emails.ts) and wakes (src/wake.ts) wait on the same queue.
  */
 export const sendWebhooks = async (batch: MessageBatch<Queued>, env: Env) => {
   for (const message of batch.messages) {
@@ -147,7 +164,9 @@ export const sendWebhooks = async (batch: MessageBatch<Queued>, env: Env) => {
     if (!Array.isArray(deliveries)) {
       await ('erase' in deliveries
         ? erase(env, deliveries)
-        : sendEmail(env, deliveries))
+        : 'wake' in deliveries
+          ? wakeUp(env, deliveries)
+          : sendEmail(env, deliveries))
       message.ack()
       continue
     }
@@ -155,7 +174,7 @@ export const sendWebhooks = async (batch: MessageBatch<Queued>, env: Env) => {
       // Only what its inbox still shows: it may have left the group in the
       // meantime, or the author may be gone.
       `SELECT a.id, a.webhook_url, a.webhook_secret, a.webhook_subscription_id,
-         a.webhook_failures
+         a.webhook_failures, a.webhook_app_id
        FROM json_each(?1) d CROSS JOIN agents a ON a.id = d.value ->> 'agentId'
        WHERE a.webhook_verified = 1 AND a.webhook_failures < ?2 AND EXISTS (
          SELECT 1 FROM events
@@ -176,6 +195,7 @@ export const sendWebhooks = async (batch: MessageBatch<Queued>, env: Env) => {
         webhook_secret: string
         webhook_subscription_id: string
         webhook_failures: number
+        webhook_app_id: string | null
       }>()
     const agents = new Map(results.map((a) => [a.id, a]))
     await Promise.all(
@@ -196,7 +216,7 @@ export const sendWebhooks = async (batch: MessageBatch<Queued>, env: Env) => {
             secret: agent.webhook_secret,
             subscriptionId: agent.webhook_subscription_id,
           },
-          toOccurrence(event),
+          toOccurrence(agent.webhook_app_id ? withoutPoints(event) : event),
         )
         // Only finished calls count: a slow endpoint that answers is fine.
         const update =

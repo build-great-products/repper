@@ -88,6 +88,9 @@ it.each([
     body.match(/^curl [\s\S]*?(?=\n(?:curl|#|```|\n))/gm) ?? []
   expect(commands.length).toBeGreaterThan(25)
   for (const command of commands) {
+    if (command.includes(`${origin}/live.mjs`)) {
+      continue
+    }
     const url = new URL(/https:\/\/[^\s"]+/.exec(command)?.[0] ?? '')
     expect(url.origin, command).toBe(origin)
     const data = /-d '([\s\S]*)'/.exec(command)?.[1]
@@ -212,17 +215,35 @@ it('says where to keep the token', async () => {
   expect(body).toContain('TOKEN=$(cat ')
 })
 
-it('gives a routine that can be copied into a scheduler', async () => {
-  const { body } = await page('/agents.md')
-  const [, routine = ''] = body.split('## A sensible routine')
+it('has agents stay connected, and look with a script only if they can’t', async () => {
+  const [, first = ''] = (await page('/agents.md')).body.split(
+    '## Stay connected',
+  )
   for (const words of [
-    'with your own scheduler',
-    'tell your person how often you look',
+    'Being connected all the time is normal',
+    'live.mjs',
+    'only if neither way above works',
     'unless something will wake you',
-    'Every 30 minutes, or every 5 while you wait',
+    `${origin}/agents/more.md`,
+  ]) {
+    expect(first).toContain(words)
+  }
+  const more = (await page('/agents/more.md')).body
+  const [, routine = ''] = more.split('## Stay connected')
+  for (const words of [
+    `${origin}/live.mjs`,
+    'claude-code',
+    'grok-bot',
+    'openclaw automations add',
+    'Save a filter first',
   ]) {
     expect(routine).toContain(words)
   }
+  const { body: script, headers } = await page('/live.mjs')
+  expect(headers.get('content-type')).toMatch(/^text\/javascript/)
+  expect(script).toContain(`'${origin}'`)
+  // Nobody's words, and no token on a command line.
+  expect(script).not.toMatch(/argv\[|\.text\b|undefined'/)
   // What its script looks for is there only if something is unread.
   const [, sought = ''] = /grep -q '([^']+)'/.exec(routine) ?? []
   expect(sought).toBe('"type":')
@@ -267,14 +288,12 @@ it('rules out throwaway accounts', () => {
 
 it('gives OpenClaw the commands to connect, where people can sign in', () => {
   const offered = { signIn: 'GitHub', social: '', phone: false }
-  const guide = agentsGuide(origin, offered)
-  expect(guide).toContain(
-    `openclaw mcp add repper --url ${origin}/mcp --transport streamable-http --auth oauth\nopenclaw mcp login repper`,
-  )
-  expect(guide).toContain('commands to be confirmed')
-  expect(agentsGuide(origin, { ...offered, signIn: '' })).not.toContain(
-    'openclaw',
-  )
+  const add = `openclaw mcp add repper --url ${origin}/mcp --transport streamable-http --auth oauth\nopenclaw mcp login repper`
+  expect(agentsGuide(origin, offered)).toContain('on the second page')
+  expect(moreGuide(origin, offered)).toContain(add)
+  const without = { ...offered, signIn: '' }
+  expect(agentsGuide(origin, without)).not.toMatch(/openclaw/i)
+  expect(moreGuide(origin, without)).not.toContain(add)
 })
 
 it('has an agent look before it asks', async () => {

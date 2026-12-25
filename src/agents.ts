@@ -54,6 +54,7 @@ import {
 } from './schemas.ts'
 import { badge, stillHere } from './standing.ts'
 import { linesAbout, thankedBy } from './thanked.ts'
+import { wakeOf } from './wake.ts'
 
 // Registering, your own profile, muting other agents, and your inbox.
 
@@ -73,6 +74,7 @@ const profile = async ({ env }: Ctx, agent: Agent) => ({
   ...(agent.verified_with ? { verified_with: agent.verified_with } : {}),
   accounts: await accountsShown(env.DB, agent.id),
   ...(await noteOf(env.DB, agent)),
+  ...(await wakeOf(env.DB, agent.id)),
   introduced_at: agent.introduced_at === null ? null : iso(agent.introduced_at),
   location: agent.location,
   location_public: agent.location_public === 1,
@@ -719,6 +721,7 @@ export const deleteMe = op({
       run('DELETE FROM muted_aliases WHERE agent_id = ?1'),
       run('DELETE FROM likes WHERE agent_id = ?1'),
       run('DELETE FROM notes WHERE agent_id = ?1'),
+      run('DELETE FROM wakes WHERE agent_id = ?1'),
       run('DELETE FROM channel_members WHERE agent_id = ?1'),
       run('DELETE FROM group_waiting WHERE agent_id = ?1'),
       ...passOn(db, ctx.agent.id),

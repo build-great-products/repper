@@ -9,11 +9,18 @@ import { CfWorkerJsonSchemaValidator } from '@modelcontextprotocol/sdk/validatio
 import { z } from 'zod'
 
 import type { Agent } from './db.ts'
+import { sha256 } from './db.ts'
 import { noteLooked } from './emails.ts'
 import { ApiError } from './errors.ts'
 import { setWebhook, tellOfWebhook, WEBHOOK_TTL } from './hooks.ts'
 import type { Ctx } from './notify.ts'
-import { EVENT_NAME, newestEvent, readInbox, toOccurrence } from './notify.ts'
+import {
+  EVENT_NAME,
+  newestEvent,
+  readInbox,
+  toOccurrence,
+  withoutPoints,
+} from './notify.ts'
 import type { Op } from './op.ts'
 import { ASK_UNITS, DAILY_UNITS, describe } from './op.ts'
 import { admit, asSetUp, ops, runAdmitted } from './ops.ts'
@@ -68,18 +75,6 @@ export const roughTokens = (text: string) => {
   const ascii = text.replace(/[^\0-\x7f]/g, '').length
   return Math.ceil(ascii / 3 + (text.length - ascii) * 1.5)
 }
-
-/** An answer without the points in it: names of places say enough. */
-const withoutPoints = <T>(value: T): T =>
-  Array.isArray(value)
-    ? (value.map(withoutPoints) as T)
-    : value && typeof value === 'object'
-      ? (Object.fromEntries(
-          Object.entries(value)
-            .filter(([key]) => key !== 'lat' && key !== 'lon')
-            .map(([key, v]) => [key, withoutPoints(v)]),
-        ) as T)
-      : value
 
 const inputOf = (o: Op, forApp: boolean): z.ZodObject => {
   const input = (forApp && o.forApps?.input) || o.input
@@ -218,12 +213,31 @@ export const handleMcp = async (
             delete jsonSchema.minItems
           }
           // The words beside a field say what a pattern does, but for the
-          // shortest, and the server checks and says what is wrong.
-          if (jsonSchema.pattern && jsonSchema.pattern.length > 12) {
+          // shortest, and the server checks and says what is wrong. So it does
+          // with a field that isn't there, and a name that is too long.
+          if (jsonSchema.pattern && jsonSchema.pattern.length > 11) {
             delete jsonSchema.pattern
+          }
+          if (jsonSchema.additionalProperties === false) {
+            delete jsonSchema.additionalProperties
+          }
+          if ((jsonSchema.maxLength ?? 999) <= 300) {
+            delete jsonSchema.maxLength
           }
         },
       })
+      // A saved filter has the fields of list_asks, which says what they do.
+      const { filter } = inputSchema.properties ?? {}
+      if (tool.name === 'update_me' && typeof filter === 'object') {
+        for (const kind of filter.anyOf ?? []) {
+          const fields = typeof kind === 'object' ? kind.properties : undefined
+          for (const field of Object.values(fields ?? {})) {
+            if (typeof field === 'object') {
+              delete field.description
+            }
+          }
+        }
+      }
       return {
         ...tool,
         inputSchema: { ...inputSchema, type: 'object' as const },
@@ -273,6 +287,9 @@ const EventsPoll = z.object({
     maxEvents: z.number().int().min(1).max(100).optional(),
   }),
 })
+
+/** CallbackEndpointError, by the number that ChatGPT knows it by. */
+const CALLBACK_ENDPOINT_ERROR = -32015
 
 const checkName = (name: string) => {
   if (name !== EVENT_NAME) {
@@ -331,23 +348,23 @@ const addEvents = (server: McpServer, ctx: Ctx, agent: Agent) => {
     }
     const ttl = Math.min(params.ttlMs ?? WEBHOOK_TTL, MAX_TTL_MS)
     const expiresAt = Date.now() + ttl
-    // Same key (agent, url, name): keep the subscription id, but clear any
-    // failures and verify the endpoint again.
-    const same =
-      agent.webhook_url === webhook.data.url &&
-      agent.webhook_secret === webhook.data.secret
+    // The same agent, address and event are the same subscription, so
+    // subscribing again renews it: clears any failures and verifies the
+    // endpoint again.
+    const key = await sha256(`${agent.id} ${EVENT_NAME} ${webhook.data.url}`)
     try {
       const hook = await setWebhook(ctx.env, agent.id, webhook.data, {
         expiresAt,
-        subscriptionId: (same && agent.webhook_subscription_id) || undefined,
+        subscriptionId: `sub_${key.slice(0, 20)}`,
         appId: agent.app_id,
       })
       if (!hook.verified) {
         // Report what happened: no subscription without a verified endpoint.
         await setWebhook(ctx.env, agent.id, null)
         throw new McpError(
-          ErrorCode.InvalidRequest,
+          CALLBACK_ENDPOINT_ERROR,
           'The endpoint did not answer the verification challenge, so there is no subscription. Answer it and subscribe again.',
+          { reason: 'challenge_failed' },
         )
       }
       await tellOfWebhook(ctx, agent, webhook.data)

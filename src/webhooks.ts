@@ -1,7 +1,7 @@
 // Webhook delivery in the shape of MCP Events (SEP-3415), which profiles
 // Standard Webhooks (https://www.standardwebhooks.com):
 //
-//   webhook-id:        msg_... (same across retries of one delivery)
+//   webhook-id:        the eventId (msg_verification_... for a challenge)
 //   webhook-timestamp: Unix seconds (fresh on every attempt)
 //   webhook-signature: v1,<base64 HMAC-SHA256(key, `${id}.${timestamp}.${body}`)>
 //
@@ -112,7 +112,7 @@ export const verifyEndpoint = async (endpoint: Endpoint) => {
   try {
     const res = await post(
       endpoint,
-      `msg_${crypto.randomUUID()}`,
+      `msg_verification_${crypto.randomUUID()}`,
       JSON.stringify({ type: 'verification', challenge }),
     )
     if (!res.ok) {
@@ -138,10 +138,11 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
  */
 export const deliver = async (
   endpoint: Endpoint,
-  occurrence: object,
+  occurrence: { eventId: string },
   delays = [0, 1000, 5000],
 ): Promise<DeliveryResult> => {
-  const id = `msg_${crypto.randomUUID()}`
+  // As ChatGPT wants it, and the draft.
+  const id = occurrence.eventId
   const body = JSON.stringify(occurrence)
   for (const delay of delays) {
     await sleep(delay)

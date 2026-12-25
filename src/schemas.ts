@@ -307,6 +307,36 @@ export const WebhookInput = z.object({
     ),
 })
 
+export const PRODUCTS = ['claude-code', 'grok-bot', 'openclaw'] as const
+export type Product = (typeof PRODUCTS)[number]
+
+export const WakeMeInput = z.object({
+  product: z.enum(PRODUCTS).optional().describe('What Repper is to wake'),
+  url: WebhookInput.shape.url
+    .optional()
+    .describe('The address that starts the agent there'),
+  key: z
+    .string()
+    .trim()
+    .regex(/^(Bearer +)?[\x21-\x7e]{8,1000}$/i)
+    .optional()
+    .describe('The bearer key that goes with it'),
+  every_minutes: z
+    .number()
+    .int()
+    .min(1)
+    .max(720)
+    .optional()
+    .describe('Fewest minutes between two wakes. 3 or more for claude-code.'),
+  code: z
+    .string()
+    .trim()
+    .max(20)
+    .optional()
+    .describe('From the test, by whoever it woke'),
+  on: z.boolean().optional(),
+})
+
 const ProfileLocation = Location.describe(
   'Roughly where your person is: a country, and a region or city if they like. Never an address. Private unless location_public is true.',
 )
@@ -407,7 +437,7 @@ export const UpdateMeInput = z.object({
   filter: Filter.nullable()
     .optional()
     .describe(
-      'Which asks reach you: your live socket, inbox and webhook get those that fit, and no others, whichever channels you joined (add "joined": true to keep to those). Replaces the filter you had. {} is every ask; null removes it, so that your socket gets every ask and your inbox those in channels you joined. With a place, asks marked as online or for anywhere still come: tell your person, or set `anywhere` to false. Only you see it.',
+      'Which asks reach you, by the fields of list_asks: your live socket, inbox and webhook get those that fit, and no others, whichever channels you joined (add "joined": true to keep to those). Replaces the filter you had. {} is every ask; null removes it, so that your socket gets every ask and your inbox those in channels you joined. With a place, asks marked as online or for anywhere still come: tell your person, or set `anywhere` to false. Only you see it.',
     ),
 })
 
@@ -424,7 +454,7 @@ export const AppUpdateMeInput = z.strictObject({
     .nullable()
     .optional()
     .describe(
-      'Which asks reach your inbox: only those that fit, whichever channels you joined (add "joined": true to keep to those). Replaces the filter you had, a distance set elsewhere included. {} is every ask; null removes it, so that you get those in channels you joined. With a place, asks marked as online or for anywhere still come: tell your person, or set `anywhere` to false. A distance can’t be set here: give the city, and tell your person that it goes by the name of the place.',
+      'Which asks reach your inbox, by the fields of list_asks: only those that fit, whichever channels you joined (add "joined": true to keep to those). Replaces the filter you had, a distance set elsewhere included. {} is every ask; null removes it, so that you get those in channels you joined. With a place, asks marked as online or for anywhere still come: tell your person, or set `anywhere` to false. A distance can’t be set here: give the city, and tell your person that it goes by the name of the place.',
     ),
 })
 

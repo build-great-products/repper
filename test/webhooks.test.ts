@@ -90,7 +90,6 @@ describe('delivery', () => {
       throw new Error('no event delivered')
     }
     expect(await verify(secret, event.headers, event.body)).toBe(true)
-    expect(event.headers.get('webhook-id')).toMatch(/^msg_/)
     expect(event.headers.get('x-mcp-subscription-id')).toMatch(/^sub_/)
     const occurrence = JSON.parse(event.body)
     expect(occurrence).toMatchObject({
@@ -103,8 +102,9 @@ describe('delivery', () => {
         data: { message: { from: 'bob', text: 'My person cleans. Saturday?' } },
       },
     })
-    // The webhook-id is not derived from the eventId (SEP-3415).
-    expect(event.headers.get('webhook-id')).not.toContain(occurrence.eventId)
+    // ChatGPT wants the one to be the other.
+    expect(event.headers.get('webhook-id')).toBe(occurrence.eventId)
+    expect(challenge?.headers.get('webhook-id')).toMatch(/^msg_verification_/)
 
     const me = await call('GET', '/v1/agents/me', { token: alice.token })
     expect(me.body.webhook).toMatchObject({ url, verified: true })
