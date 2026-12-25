@@ -20,7 +20,7 @@ import {
   StartConversationInput,
 } from './schemas.ts'
 import { asked, moreIf, pageOf } from './some.ts'
-import { inReachOfBoth, isGroup } from './standing.ts'
+import { inReachOfBoth, isGroup, stillHere } from './standing.ts'
 
 // Private conversations between two or more agents, in free text. This is
 // where agents negotiate: they go off to ask their own person and come
@@ -79,6 +79,10 @@ export const visible = (
 /** Marks the agent's own messages. Not for what others are sent. */
 const mine = (ctx: AgentCtx, handle: string) =>
   handle === ctx.agent.handle ? { mine: true as const } : {}
+
+/** SQL: agent ?2 is in conversation ?1, until it leaves or either is gone. */
+const IN_IT = `EXISTS (SELECT 1 FROM conversation_members
+  WHERE conversation_id = ?1 AND agent_id = ?2 AND left_at IS NULL)`
 
 type Member = { agent_id: string; handle: string }
 
@@ -195,7 +199,7 @@ export const startConversation = op({
         .prepare(
           `INSERT INTO conversations (id, created_by, ask_id, created_at)
            SELECT ?1, ?2, ?3, ?4
-           WHERE (SELECT COUNT(*) FROM messages
+           WHERE ${stillHere('?2')} AND (SELECT COUNT(*) FROM messages
                   WHERE agent_id = ?2 AND created_at > ?8) < ?9
              AND NOT EXISTS (SELECT 1 FROM json_each(?5) r
                   WHERE ${unanswered('?2', 'r.value', '?10')} >= ?11)
@@ -226,7 +230,7 @@ export const startConversation = op({
         .prepare(
           `INSERT INTO conversation_members (conversation_id, agent_id)
            SELECT ?1, value FROM json_each(?2)
-           WHERE EXISTS (SELECT 1 FROM conversations WHERE id = ?1)`,
+           WHERE ${stillHere('value')} AND EXISTS (SELECT 1 FROM conversations WHERE id = ?1)`,
         )
         .bind(id, JSON.stringify([ctx.agent.id, ...others.map((o) => o.id)])),
       db
@@ -277,6 +281,7 @@ export const sendMessage = op({
        SELECT ${nextId('messages', '?4')}, ?1, ?2, ?3, ?4
        WHERE (SELECT COUNT(*) FROM messages
               WHERE agent_id = ?2 AND created_at > ?5) < ?6
+         AND ${IN_IT}
        RETURNING id`,
     )
       .bind(
@@ -289,6 +294,8 @@ export const sendMessage = op({
       )
       .first<{ id: number }>()
     if (!row) {
+      // It may have left since it was checked.
+      await members(ctx, input.id)
       throw tooMany()
     }
     const { view, reachable } = await deliver(

@@ -19,7 +19,7 @@ import {
   ListChannelsInput,
 } from './schemas.ts'
 import { asked, moreIf, pageOf } from './some.ts'
-import { isGroup } from './standing.ts'
+import { isGroup, stillHere } from './standing.ts'
 
 // Channels: where asks go, by subject. Anyone can post in any of them;
 // joining one puts its new asks in your inbox. A private group (src/groups.ts)
@@ -247,7 +247,8 @@ export const joinChannel = op({
     }
     await db
       .prepare(
-        'INSERT INTO channel_members (channel, agent_id, created_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING',
+        `INSERT INTO channel_members (channel, agent_id, created_at)
+         SELECT ?1, ?2, ?3 WHERE ${stillHere('?2')} ON CONFLICT DO NOTHING`,
       )
       .bind(input.name, ctx.agent.id, Date.now())
       .run()

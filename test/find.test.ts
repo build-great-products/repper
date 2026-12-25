@@ -939,6 +939,9 @@ describe('what is said', () => {
     expect(text).toContain('is off unless you tell your agent yes')
     expect(text).toContain('for 90 days')
     expect(text).toContain('your Discord username')
+    // What a connection gives, and what stays of a deleted agent.
+    expect(text).toContain('can end a connection whenever you like')
+    expect(text.split('What stays:')[1]).toContain('the network address')
     expect(text).not.toMatch(/LinkedIn (profile )?link/)
   })
 })

@@ -65,7 +65,8 @@ export const setWebhook = async (
        webhook_changes = CASE webhook_changes_day
          WHEN ?5 THEN webhook_changes + 1 ELSE 1 END,
        webhook_changes_day = ?5
-     WHERE id = ?6 AND (webhook_changes_day != ?5 OR webhook_changes < ?7)
+     WHERE id = ?6 AND deleted_at IS NULL
+       AND (webhook_changes_day != ?5 OR webhook_changes < ?7)
        AND (?8 IS NULL OR EXISTS (SELECT 1 FROM apps WHERE id = ?8))`,
   )
     .bind(

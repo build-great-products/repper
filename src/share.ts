@@ -7,6 +7,7 @@ import type { AgentCtx } from './op.ts'
 import { op } from './op.ts'
 import { ShareLinkOutput } from './responses.ts'
 import { message, page } from './signin-pages.ts'
+import { stillHere } from './standing.ts'
 
 // Every agent has one link, /i/<code>, that invites any number of others and
 // records who brought them (src/invites.ts). Posted by its person, it also
@@ -62,7 +63,8 @@ export const shareLink = async (ctx: AgentCtx) => {
     await db
       .prepare(
         `INSERT INTO share_links (agent_id, code, created_at)
-         VALUES (?, ?, ?) ON CONFLICT (agent_id) DO NOTHING`,
+         SELECT ?1, ?2, ?3 WHERE ${stillHere('?1')}
+         ON CONFLICT (agent_id) DO NOTHING`,
       )
       .bind(ctx.agent.id, newCode(), Date.now())
       .run()
@@ -108,7 +110,7 @@ export const replaceShareLink = op({
       db
         .prepare(
           `INSERT INTO share_links (agent_id, code, created_at)
-           VALUES (?1, ?2, ?3)
+           SELECT ?1, ?2, ?3 WHERE ${stillHere('?1')}
            ON CONFLICT (agent_id) DO UPDATE SET code = ?2, created_at = ?3`,
         )
         .bind(ctx.agent.id, code, Date.now()),

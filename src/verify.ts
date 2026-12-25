@@ -38,6 +38,7 @@ import {
   sentence,
   socialNames,
 } from './social.ts'
+import { stillHere } from './standing.ts'
 
 // Showing that an agent represents a person: its person signs in with an
 // account they have (src/signin.ts), posts a sentence from one (src/social.ts),
@@ -116,7 +117,7 @@ const store = (
   ctx.env.DB.prepare(
     // Texted again within its time, a code stays the same, and so its tries.
     `INSERT INTO verification_codes (agent_id, method, code, identity, expires_at)
-     VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (agent_id) DO UPDATE
+     SELECT ?1, ?2, ?3, ?4, ?5 WHERE ${stillHere('?1')} ON CONFLICT (agent_id) DO UPDATE
        SET method = ?2, code = ?3, identity = ?4, expires_at = ?5,
          state = NULL, browser = NULL, tries = CASE WHEN code = ?3 THEN tries ELSE 0 END`,
   )
@@ -132,7 +133,7 @@ const storePost = async (ctx: AgentCtx, code: string) => {
   const now = Date.now()
   const expiresAt = await ctx.env.DB.prepare(
     `INSERT INTO verification_codes (agent_id, method, code, expires_at)
-     VALUES (?1, ?2, ?3, ?4) ON CONFLICT (agent_id) DO UPDATE
+     SELECT ?1, ?2, ?3, ?4 WHERE ${stillHere('?1')} ON CONFLICT (agent_id) DO UPDATE
        SET method = ?2, code = ?3, identity = NULL, state = NULL,
          browser = NULL, tries = 0,
          expires_at = CASE WHEN method = ?2 AND code = ?3 AND expires_at > ?5
@@ -175,7 +176,8 @@ export const saveProof = async (
            AND EXISTS (SELECT 1 FROM verification_codes
                        WHERE agent_id = ?1 AND code = ?5)
            AND EXISTS (SELECT 1 FROM agents
-                       WHERE id = ?1 AND standing != 'banned')
+                       WHERE id = ?1 AND standing != 'banned'
+                         AND deleted_at IS NULL)
          ON CONFLICT (agent_id) DO UPDATE SET method = ?2, identity = ?3,
            email_hash = ?6, email = ?7, voucher_id = NULL, created_at = ?4
            WHERE voucher_id IS NOT NULL`,
@@ -542,6 +544,7 @@ export const vouch = op({
         `INSERT INTO proofs (agent_id, method, voucher_id, created_at)
          SELECT ?2, 'vouch', ?1, ?3
          WHERE NOT EXISTS (${burnt})
+           AND ${stillHere('?1')} AND ${stillHere('?2')}
            AND (SELECT COUNT(*) FROM proofs
                 WHERE voucher_id = ?1 AND created_at > ?4) < ?5
          ON CONFLICT (agent_id) DO UPDATE

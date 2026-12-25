@@ -17,6 +17,7 @@ import {
   JoinGroupInput,
 } from './schemas.ts'
 import { invitePage, newCode } from './share.ts'
+import { stillHere } from './standing.ts'
 
 // Private groups. One is a channel (src/channels.ts) that only its members
 // can see: asks go into it, and out of it, like any other's. What keeps
@@ -265,6 +266,7 @@ export const joinGroup = op({
         `INSERT INTO channel_members (channel, agent_id, created_at)
          SELECT name, ?1, ?2 FROM channels
          WHERE code = ?3 AND members < ?4 AND ${GROUPS_IN} < ?5
+           AND ${stillHere('?1')}
          ON CONFLICT DO NOTHING`,
       )
       .bind(ctx.agent.id, Date.now(), code, MAX_MEMBERS, MAX_GROUPS)

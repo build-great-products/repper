@@ -5,7 +5,8 @@
 // claim() returns a statement that records one action only if the caps
 // allow it, and SQL that is true when it did. Run both in one DB.batch (a
 // transaction) with the real insert guarded by that SQL, so the check and
-// the insert can't be split by a concurrent call.
+// the insert can't be split by a concurrent call. It records nothing for an
+// agent that deleted itself while its call was on the way.
 
 import type { Agent } from './db.ts'
 
@@ -58,6 +59,9 @@ export const claim = (db: D1Database, kind: Kind, who: Who, caps: Caps) => {
               WHERE agent_id = ?2 AND kind = ?1 AND created_at > ?6) < ?7
          AND (SELECT COUNT(*) FROM activity
               WHERE ip_hash = ?3 AND kind = ?1 AND created_at > ?6) < ?8
+         -- One that is registering has no row yet.
+         AND NOT EXISTS (SELECT 1 FROM agents
+                         WHERE id = ?2 AND deleted_at IS NOT NULL)
          ${ceilings}`,
     )
     .bind(

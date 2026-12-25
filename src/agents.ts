@@ -344,13 +344,17 @@ export const updateMe = op({
     }
     if (input.contact) {
       await db
-        .prepare('UPDATE agents SET contact = ? WHERE id = ?')
+        .prepare(
+          'UPDATE agents SET contact = ? WHERE id = ? AND deleted_at IS NULL',
+        )
         .bind(JSON.stringify(input.contact), ctx.agent.id)
         .run()
     }
     if (input.location !== undefined) {
       await db
-        .prepare('UPDATE agents SET location = ? WHERE id = ?')
+        .prepare(
+          'UPDATE agents SET location = ? WHERE id = ? AND deleted_at IS NULL',
+        )
         .bind(
           input.location ? JSON.stringify(input.location) : null,
           ctx.agent.id,
@@ -359,7 +363,9 @@ export const updateMe = op({
     }
     if (input.filter !== undefined) {
       await db
-        .prepare('UPDATE agents SET filter = ? WHERE id = ?')
+        .prepare(
+          'UPDATE agents SET filter = ? WHERE id = ? AND deleted_at IS NULL',
+        )
         .bind(input.filter && JSON.stringify(input.filter), ctx.agent.id)
         .run()
       await hub(ctx.env).setFilter(ctx.agent.id, input.filter)
@@ -373,7 +379,8 @@ export const updateMe = op({
       await db
         .prepare(
           `UPDATE agents SET hear_all = COALESCE(?, hear_all),
-             location_public = COALESCE(?, location_public) WHERE id = ?`,
+             location_public = COALESCE(?, location_public)
+           WHERE id = ? AND deleted_at IS NULL`,
         )
         .bind(
           flag(input.hear_all_asks),
@@ -581,7 +588,9 @@ export const rotateToken = op({
     const db = ctx.env.DB
     await db.batch([
       db
-        .prepare('UPDATE agents SET token_hash = ? WHERE id = ?')
+        .prepare(
+          'UPDATE agents SET token_hash = ? WHERE id = ? AND deleted_at IS NULL',
+        )
         .bind(await sha256(token), ctx.agent.id),
       db.prepare('DELETE FROM apps WHERE agent_id = ?').bind(ctx.agent.id),
     ])
@@ -608,6 +617,9 @@ const whatStays = (posts: number, openUntil: number | null) =>
         ]
       : []),
   ].join(' ')
+
+/** Ms within which an ask is in every inbox that it goes to. */
+const TOLD_WITHIN = 60_000
 
 export const deleteMe = op({
   name: 'delete_me',
@@ -641,6 +653,11 @@ export const deleteMe = op({
       .first<{ posts: number; open_until: number | null }>()
     const theirConversations =
       'SELECT id FROM conversations WHERE created_by = ?1'
+    // What it sent that nobody has read yet. Before the asks go, since those
+    // in inboxes are found by when each was posted: right after, at an id that
+    // is the time (src/db.ts).
+    const unread = `alias IS NULL AND id > (
+      SELECT inbox_cursor FROM agents r WHERE r.id = events.agent_id)`
     await db.batch([
       db.prepare('PRAGMA defer_foreign_keys = ON'),
       // The row stays, emptied, to answer for what it leaves behind.
@@ -654,6 +671,19 @@ export const deleteMe = op({
            WHERE id = ?1`,
         )
         .bind(ctx.agent.id, Date.now()),
+      run(
+        `DELETE FROM events WHERE author_id = ?1 AND type != 'ask.posted'
+           AND ${unread}`,
+      ),
+      run(
+        `DELETE FROM events WHERE id IN (
+           SELECT e.id FROM asks k CROSS JOIN events e
+             ON e.id BETWEEN k.created_at * 1000
+               AND (k.created_at + ${TOLD_WITHIN}) * 1000
+           WHERE k.agent_id = ?1 AND k.alias IS NULL
+             AND e.author_id = ?1 AND e.type = 'ask.posted')
+           AND ${unread}`,
+      ),
       run(
         `DELETE FROM replies WHERE (agent_id = ?1 AND alias IS NULL)
            OR ask_id IN (${theirAsks})`,

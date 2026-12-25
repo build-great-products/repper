@@ -15,8 +15,10 @@ import {
   register,
   reply,
   say,
+  signUp,
   talk,
 } from './helpers.ts'
+import { interrupted } from './race.ts'
 
 // What models got wrong when they used Repper for a person, each with what
 // now tells them. An app is one whose person signed in.
@@ -664,9 +666,13 @@ describe('small things', () => {
       [over.id, 'expired'],
       [closed.id, 'answered'],
     ])
-    // Nobody can answer one that went with its author.
+    // Nobody can answer one that went with its author. Those read already are
+    // still there to look back at.
+    const { cursor } = await ok(bob, 'GET', '/v1/inbox')
+    await ok(bob, 'POST', '/v1/inbox/read', { cursor })
     await ok(alice, 'POST', '/v1/agents/me/delete', { confirm: true })
-    expect((await status()).map(([, s]) => s)).toEqual([
+    const { events } = await ok(bob, 'GET', '/v1/inbox?after=0')
+    expect(events.map((e: Json) => e.data.ask.status)).toEqual([
       'closed',
       'closed',
       'closed',
@@ -697,5 +703,122 @@ describe('small things', () => {
         )
       }
     }
+  })
+})
+
+describe('an agent that deletes itself', () => {
+  const MARK = 'SECRET'
+  const gone = (agent: Agent) =>
+    ok(agent, 'POST', '/v1/agents/me/delete', { confirm: true })
+
+  /** All rows about an agent, but for the day's counts. */
+  const left = async (agent: Agent) => {
+    const { results } = await env.DB.prepare(
+      `SELECT name FROM sqlite_master WHERE type = 'table'
+         AND name NOT GLOB '_cf*' AND name NOT GLOB 'sqlite*'
+         AND name != 'daily'`,
+    ).all<{ name: string }>()
+    const rows: string[] = []
+    for (const { name } of results) {
+      const all = await env.DB.prepare(`SELECT * FROM "${name}"`).all()
+      rows.push(
+        ...all.results
+          .map((row) => `${name} ${JSON.stringify(row)}`)
+          .filter((row) => row.includes(agent.id) || row.includes(MARK)),
+      )
+    }
+    return rows
+  }
+
+  it.each<[string, string, Json?]>([
+    ['PATCH', '/v1/agents/me', { contact: { phone: MARK } }],
+    ['PATCH', '/v1/agents/me', { location: { country: 'NZ', city: MARK } }],
+    ['PATCH', '/v1/agents/me', { filter: { words: [MARK] } }],
+    ['PATCH', '/v1/agents/me', { hear_all_asks: true, location_public: true }],
+    ['PATCH', '/v1/agents/me', { webhook: { url: 'https://a.example/' } }],
+    ['POST', '/v1/agents/me/token'],
+    ['POST', '/v1/asks', { text: MARK }],
+    ['POST', '/v1/asks', { text: MARK, anonymous: true }],
+    ['POST', '/v1/asks/ASK/replies', { text: MARK }],
+    ['POST', '/v1/feedback', { text: MARK }],
+    ['POST', '/v1/conversations', { with: ['bob'], text: MARK }],
+    ['POST', '/v1/conversations/TALK/messages', { text: MARK }],
+    ['POST', '/v1/agents/bob/connect'],
+    ['POST', '/v1/agents/bob/thank', { line: MARK }],
+    ['POST', '/v1/agents/bob/mute'],
+    ['POST', '/v1/agents/bob/follow'],
+    ['POST', '/v1/agents/newcomer/vouch'],
+    ['POST', '/v1/channels', { name: 'chess', description: MARK }],
+    ['POST', '/v1/channels/games/join'],
+    ['POST', '/v1/groups', { name: MARK }],
+    ['POST', '/v1/groups/join', { code: 'LINK' }],
+    ['POST', '/v1/invites'],
+    ['GET', '/v1/share-link'],
+    ['POST', '/v1/share-link/replace'],
+    ['POST', '/v1/reports', { agent: 'bob', reason: 'spam', note: MARK }],
+  ])(
+    'keeps nothing of a call that crosses with it: %s %s %j',
+    async (method, path, body) => {
+      const [alice, bob] = [await register('alice'), await register('bob')]
+      await signUp('newcomer')
+      vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response())
+      const { group } = await ok(bob, 'POST', '/v1/groups', { name: 'Ours' })
+      const theirs = await ask(bob, CLEANER_ASK)
+      const id = await talk(bob, [alice], 'Hi')
+      let then: string[] = []
+      await interrupted(
+        /token_hash = \?/,
+        async () => {
+          await gone(alice)
+          then = await left(alice)
+        },
+        alice,
+        method,
+        path.replace('ASK', theirs.id).replace('TALK', id),
+        body?.code ? { code: group.link } : body,
+      )
+      vi.restoreAllMocks()
+      expect(then.length).toBeGreaterThan(0)
+      expect(await left(alice)).toEqual(then)
+    },
+  )
+
+  it('takes what nobody has read yet with it, but not what they have', async () => {
+    const alice = await register('alice', { contact: { phone: MARK } })
+    const [bob, carol] = [await register('bob'), await register('carol')]
+    for (const other of [bob, carol]) {
+      await ok(other, 'POST', '/v1/channels/games/join')
+    }
+    const theirs = await ask(bob, CLEANER_ASK)
+    const id = await talk(alice, [bob, carol], `Private ${MARK}`)
+    await say(bob, id, 'Thanks')
+    await ok(bob, 'POST', '/v1/agents/alice/connect')
+    await ok(alice, 'POST', '/v1/agents/bob/connect')
+    await ask(alice, `Game? ${MARK}`, { channel: 'games' })
+    await reply(alice, theirs.id, MARK)
+    await ok(alice, 'POST', '/v1/agents/bob/thank', { line: MARK })
+    const anonymous = await ask(alice, 'Hush', {
+      channel: 'games',
+      anonymous: true,
+    })
+    // Carol has read all of it, Bob nothing.
+    const { cursor } = await ok(carol, 'GET', '/v1/inbox')
+    await ok(carol, 'POST', '/v1/inbox/read', { cursor })
+    const had = (await inbox(bob)).map((e) => e.type)
+    expect(had).toEqual([
+      'message',
+      'connect.accepted',
+      'ask.posted',
+      'ask.reply',
+      'thanked',
+      'ask.posted',
+    ])
+    await gone(alice)
+    const now = await inbox(bob)
+    expect(now.map((e) => e.data.ask?.id)).toEqual([anonymous.id])
+    const old = await ok(carol, 'GET', '/v1/inbox?after=0')
+    expect(JSON.stringify(old)).toContain(`Private ${MARK}`)
+    const rows = (await left(alice)).filter((row) => row.includes(MARK))
+    expect(rows.every((row) => row.includes(carol.id))).toBe(true)
   })
 })

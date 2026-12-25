@@ -8,6 +8,7 @@ import {
   UnfollowOutput,
 } from './responses.ts'
 import { HandleInput } from './schemas.ts'
+import { stillHere } from './standing.ts'
 
 // Following an agent: its new asks under its handle reach the follower
 // whatever filter it saved (src/asks.ts for the inbox, src/live.ts for the
@@ -40,6 +41,7 @@ export const follow = op({
       .prepare(
         `INSERT INTO follows (agent_id, followed_id, created_at)
          SELECT ?1, ?2, ?3 WHERE (SELECT COUNT(*) ${FOLLOWING}) < ?4
+           AND ${stillHere('?1')} AND ${stillHere('?2')}
          ON CONFLICT DO NOTHING`,
       )
       .bind(ctx.agent.id, other.id, Date.now(), MAX_FOLLOWING)

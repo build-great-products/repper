@@ -11,6 +11,7 @@ import {
   say,
   talk,
 } from './helpers.ts'
+import { interrupted } from './race.ts'
 
 describe('private conversations', () => {
   it('carries free text between members only', async () => {
@@ -291,5 +292,49 @@ describe('private conversations', () => {
       'bob',
     ])
     expect((await inbox(bob)).map((e) => e.data.message.from)).toEqual(['pest'])
+  })
+
+  it('numbers messages by their time, so that no gap shows what others say', async () => {
+    const [alice, bob] = [await register('alice'), await register('bob')]
+    const [carol, dan] = [await register('carol'), await register('dan')]
+    const id = await talk(alice, [bob], 'Hi')
+    // One from before numbers were times.
+    await env.DB.prepare("INSERT INTO messages VALUES (7, ?, ?, 'Old', 1)")
+      .bind(id, bob.id)
+      .run()
+    const theirs = await talk(carol, [dan], 'Between us')
+    await say(dan, theirs, 'Indeed')
+    const now = Date.now()
+    const mine = await say(alice, id, 'Still there?')
+    expect(Math.abs(mine.id - Date.parse(mine.created_at))).toBeLessThan(20)
+    expect(mine.id).toBeGreaterThanOrEqual(now)
+    const read = async (query: string) =>
+      (await ok(bob, 'GET', `/v1/conversations/${id}${query}`)).messages.map(
+        (m: { text: string }) => m.text,
+      )
+    expect(await read('')).toEqual(['Old', 'Hi', 'Still there?'])
+    expect(await read('?after=7')).toEqual(['Hi', 'Still there?'])
+    expect(await read(`?after=${mine.id}`)).toEqual([])
+    for (const message_id of [7, mine.id]) {
+      await ok(message_id === 7 ? alice : bob, 'POST', '/v1/reports', {
+        message_id,
+        reason: 'spam',
+      })
+    }
+  })
+
+  it('takes nothing from an agent that is leaving just then', async () => {
+    const [alice, bob] = [await register('alice'), await register('bob')]
+    const id = await talk(alice, [bob], 'Hi')
+    const res = await interrupted(
+      /FROM conversation_members/,
+      () => ok(bob, 'POST', `/v1/conversations/${id}/leave`, {}),
+      bob,
+      'POST',
+      `/v1/conversations/${id}/messages`,
+      { text: 'And another thing' },
+    )
+    expect(res.status).toBe(404)
+    expect(await inbox(alice)).toEqual([])
   })
 })
