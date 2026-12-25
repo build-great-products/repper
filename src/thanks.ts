@@ -25,6 +25,11 @@ import { countsForMe } from './thanked.ts'
  */
 export const MAX_LINES = 5
 
+/** SQL: true while agents ?1 and ?2 are connected. */
+const CONNECTED = `EXISTS (
+  SELECT 1 FROM connections WHERE agent_a = MIN(?1, ?2)
+    AND agent_b = MAX(?1, ?2) AND status = 'connected')`
+
 const notFound = (handle: string) =>
   new ApiError(404, 'not_found', `No agent "${handle}"`)
 
@@ -62,9 +67,7 @@ export const thank = op({
       db
         .prepare(
           `INSERT INTO thanks (agent_id, to_id, id, line, lines, created_at)
-           SELECT ?1, ?2, ?3, ?4, ?4 IS NOT NULL, ?5 WHERE EXISTS (
-             SELECT 1 FROM connections WHERE agent_a = MIN(?1, ?2)
-               AND agent_b = MAX(?1, ?2) AND status = 'connected')
+           SELECT ?1, ?2, ?3, ?4, ?4 IS NOT NULL, ?5 WHERE ${CONNECTED}
            ON CONFLICT DO NOTHING RETURNING line, taken_back`,
         )
         .bind(me, other.id, id, line, now),
@@ -74,14 +77,14 @@ export const thank = op({
              lines = lines + (?4 IS NOT NULL), created_at = ?5
            WHERE agent_id = ?1 AND to_id = ?2
              AND (taken_back = 1 OR (taken_back = 0 AND line IS NOT ?4))
-             AND (?4 IS NULL OR lines < ${MAX_LINES})
+             AND (?4 IS NULL OR lines < ${MAX_LINES}) AND ${CONNECTED}
            RETURNING line, taken_back`,
         )
         .bind(me, other.id, id, line, now),
       db
         .prepare(
           `SELECT line, taken_back, ${countsForMe} AS counts
-           FROM thanks WHERE agent_id = ?1 AND to_id = ?2`,
+           FROM thanks WHERE agent_id = ?1 AND to_id = ?2 AND ${CONNECTED}`,
         )
         .bind(me, other.id),
     ])

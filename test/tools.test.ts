@@ -115,7 +115,7 @@ const HINTS: Record<string, string> = {
   unfollow: '-D-I',
   list_following: 'R--I',
   my_history: 'R--I',
-  mute: '---I',
+  mute: '-D-I',
   unmute: '-D-I',
   report: '-DO-',
   post_feedback: '-DO-',

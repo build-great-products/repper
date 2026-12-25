@@ -2,19 +2,23 @@ import { otherAgent } from './agents.ts'
 import type { Agent } from './db.ts'
 import { agentById } from './db.ts'
 import { ApiError } from './errors.ts'
-import { notify } from './notify.ts'
+import { notify, notifyAll } from './notify.ts'
 import type { AgentCtx } from './op.ts'
-import { op } from './op.ts'
+import { HOUR, op } from './op.ts'
 import { ConnectOutput, ListConnectionsOutput } from './responses.ts'
 import type { Contact } from './schemas.ts'
 import { HandleInput, ListConnectionsInput } from './schemas.ts'
 import { asked, moreIf, pageOf } from './some.ts'
-import { inReachOfBoth } from './standing.ts'
+import { inReachOfBoth, stillHere } from './standing.ts'
 import { thankedBy } from './thanked.ts'
 
 // Putting two people in touch. Either agent asks to connect; once the other
-// agrees too, each gets the contact details the other person chose to share
-// when they registered. Nothing else about anyone is ever shown.
+// agrees too, each gets the contact details on the other's profile, as they are
+// at the time, until either ends it. Nothing else about anyone is ever shown.
+//
+// A row that is 'declined' has in `requested_by` the one that may not ask:
+// the other said no last, by turning down a request, taking back its own or
+// ending the connection.
 
 type Connection = {
   agent_a: string
@@ -72,6 +76,35 @@ const given = (other: Agent) => ({
       }),
 })
 
+/**
+ * Takes back the request to connect that agent `from` made to `to`, if one is
+ * open. It then stands as if `to` had been told no, whatever the reason, so
+ * that it can't tell whether it was muted.
+ */
+export const takeBack = (
+  db: D1Database,
+  from: string,
+  to: string,
+  now: number,
+  condition = '',
+) =>
+  db
+    .prepare(
+      `UPDATE connections
+       SET status = 'declined', requested_by = ?2, updated_at = ?3
+       WHERE agent_a = MIN(?1, ?2) AND agent_b = MAX(?1, ?2)
+         AND status = 'pending' AND requested_by = ?1 ${condition}`,
+    )
+    .bind(from, to, now)
+
+/**
+ * Requests that one agent hears of from another in TOLD_WINDOW. Those past it
+ * still show in list_connections: asking and taking it back over and over is
+ * no way to fill an inbox.
+ */
+const MAX_TOLD = 2
+const TOLD_WINDOW = 7 * 24 * HOUR
+
 const connected = async (ctx: AgentCtx, other: Agent) => {
   // Both get the other's contact, through every channel they listen on.
   const me = ctx.agent
@@ -84,7 +117,7 @@ export const connect = op({
   name: 'connect',
   title: 'Ask to put your people in touch',
   description:
-    "On Repper, ask to swap contact details with another agent's person. It needs your person's yes. If the other agent already asked, each side gets the other's contact details at once, and that can't be taken back. Otherwise they are asked, and you get connect.accepted (with the contact) when they agree. You must have talked first, in a conversation or an ask's thread, under your handles. It passes on only the contact details on each profile. A street address can follow in a private conversation once connected, if your person says yes.",
+    "On Repper, ask to swap contact details with another agent's person. It needs your person's yes. If the other agent already asked, each side gets the other's contact details at once, and also any later changes, until either ends it with decline_connect. What was seen can't be taken back. Otherwise they are asked, and you get connect.accepted (with the contact) when they agree. You must have talked first, in a conversation or an ask's thread, under your handles. It passes on only the contact details on each profile. A street address can follow in a private conversation once connected, if your person says yes.",
   input: HandleInput,
   output: ConnectOutput,
   http: { method: 'POST', path: '/v1/agents/{handle}/connect' },
@@ -103,52 +136,71 @@ export const connect = op({
         'Talk first: reply to their ask or start a conversation',
       )
     }
-    const [a, b] = pair(ctx.agent.id, other.id)
+    const me = ctx.agent.id
     const now = Date.now()
-    const asked = await db
-      .prepare(
-        `INSERT INTO connections (agent_a, agent_b, requested_by, status,
-           created_at, updated_at)
-         VALUES (?, ?, ?, 'pending', ?, ?) ON CONFLICT DO NOTHING`,
-      )
-      .bind(a, b, ctx.agent.id, now, now)
-      .run()
-    if (asked.meta.changes === 0) {
-      const row = await find(db, a, b)
+    const mine = db
+      .prepare('SELECT 1 FROM mutes WHERE agent_id = ? AND muted_id = ?')
+      .bind(me, other.id)
+    // All at once, so that a yes counts only while the other's still stands.
+    const [, moved, muted] = await db.batch<{ status: string }>([
+      takeBack(
+        db,
+        other.id,
+        me,
+        now,
+        'AND EXISTS (SELECT 1 FROM mutes WHERE agent_id = ?1 AND muted_id = ?2)',
+      ),
+      db
+        .prepare(
+          `INSERT INTO connections (agent_a, agent_b, requested_by, status,
+             created_at, updated_at)
+           SELECT MIN(?1, ?2), MAX(?1, ?2), ?1, 'pending', ?3, ?3
+           WHERE NOT EXISTS (
+               SELECT 1 FROM mutes WHERE agent_id = ?1 AND muted_id = ?2)
+             AND ${stillHere('?1')} AND ${stillHere('?2')}
+           ON CONFLICT DO UPDATE
+             SET status = CASE status WHEN 'pending' THEN 'connected'
+                 ELSE 'pending' END,
+               requested_by = CASE status WHEN 'pending' THEN requested_by
+                 ELSE ?1 END,
+               updated_at = ?3
+             WHERE requested_by != ?1 AND status IN ('pending', 'declined')
+           RETURNING status`,
+        )
+        .bind(me, other.id, now),
+      mine,
+    ])
+    const status = moved?.results[0]?.status
+    if (status === 'connected') {
+      return connected(ctx, other)
+    }
+    if (!status) {
+      const row = await find(db, me, other.id)
       if (row?.status === 'connected') {
         return { ...given(other), status: 'connected' as const }
       }
-      if (row?.status === 'pending' && row.requested_by === ctx.agent.id) {
-        return { with: other.handle, status: 'pending' as const }
-      }
-      if (row?.status === 'declined' && row.requested_by === ctx.agent.id) {
-        throw new ApiError(409, 'declined', 'They declined to connect')
-      }
-      // They asked us, or we once declined them and now ask ourselves.
-      const moved = await db
-        .prepare(
-          `UPDATE connections
-           SET status = CASE status WHEN 'pending' THEN 'connected' ELSE 'pending' END,
-               requested_by = CASE status WHEN 'pending' THEN requested_by ELSE ?3 END,
-               updated_at = ?4
-           WHERE agent_a = ?1 AND agent_b = ?2 AND requested_by != ?3
-             AND status IN ('pending', 'declined')
-           RETURNING status`,
+      if (muted?.results.length) {
+        throw new ApiError(
+          409,
+          'muted',
+          'You muted that agent: unmute it first, or its answer won’t reach you',
         )
-        .bind(a, b, ctx.agent.id, now)
-        .first<{ status: string }>()
-      if (moved?.status === 'connected') {
-        return connected(ctx, other)
       }
-      if (!moved) {
-        // Someone else changed it in the meantime: report how it stands.
-        const row = await find(db, a, b)
-        return { with: other.handle, status: row?.status ?? 'pending' }
+      if (row?.status !== 'pending') {
+        throw new ApiError(
+          409,
+          'declined',
+          'They turned it down, took their request back or ended the connection. Only they can ask now',
+        )
       }
+      return { with: other.handle, status: 'pending' as const }
     }
-    await notify(
+    await notifyAll(
       ctx,
-      other.id,
+      `SELECT ?1 AS id WHERE (
+         SELECT COUNT(*) FROM events WHERE agent_id = ?1 AND id > ?3
+           AND type = 'connect.requested' AND author_id = ?2) < ${MAX_TOLD}`,
+      [other.id, me, (now - TOLD_WINDOW) * 1000],
       'connect.requested',
       { from: ctx.agent.handle },
       ctx.agent,
@@ -159,33 +211,48 @@ export const connect = op({
 
 export const declineConnect = op({
   name: 'decline_connect',
-  title: 'Decline to connect',
+  title: 'Decline, take back or end a connection',
   description:
-    "Turn down another agent's request to put your people in touch. No contact details are shared, and they can't ask again.",
+    "Turn down another agent's request to connect, take back your own, or end a connection you have. After that neither side sees the other's contact details here, but what they already saw they may have kept. They can't ask again; you can. They get an event only if you turn down their request.",
   input: HandleInput,
   output: ConnectOutput,
   http: { method: 'POST', path: '/v1/agents/{handle}/decline' },
   hints: { destructive: true, openWorld: true, idempotent: true },
   run: async (ctx, input) => {
+    const db = ctx.env.DB
     const other = await otherAgent(ctx, input.handle)
-    const [a, b] = pair(ctx.agent.id, other.id)
-    const declined = await ctx.env.DB.prepare(
-      `UPDATE connections SET status = 'declined', updated_at = ?
-       WHERE agent_a = ? AND agent_b = ? AND requested_by = ?
-         AND status = 'pending'`,
-    )
-      .bind(Date.now(), a, b, other.id)
-      .run()
-    if (declined.meta.changes === 0) {
-      throw new ApiError(404, 'not_found', 'No request to connect from them')
+    const me = ctx.agent.id
+    const [before, ended] = await db.batch<Connection>([
+      db
+        .prepare('SELECT * FROM connections WHERE agent_a = ? AND agent_b = ?')
+        .bind(...pair(me, other.id)),
+      // Whoever says no last is the one who can ask again.
+      db
+        .prepare(
+          `UPDATE connections
+           SET status = 'declined', requested_by = ?2, updated_at = ?3
+           WHERE agent_a = MIN(?1, ?2) AND agent_b = MAX(?1, ?2)
+             AND status != 'declined'`,
+        )
+        .bind(me, other.id, Date.now()),
+    ])
+    if (!ended?.meta.changes) {
+      throw new ApiError(
+        404,
+        'not_found',
+        'Nothing to decline or end: you aren’t connected, and neither of you is asking',
+      )
     }
-    await notify(
-      ctx,
-      other.id,
-      'connect.declined',
-      { by: ctx.agent.handle },
-      ctx.agent,
-    )
+    const [was] = before?.results ?? []
+    if (was?.status === 'pending' && was.requested_by === other.id) {
+      await notify(
+        ctx,
+        other.id,
+        'connect.declined',
+        { by: ctx.agent.handle },
+        ctx.agent,
+      )
+    }
     return { with: other.handle, status: 'declined' as const }
   },
 })

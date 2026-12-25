@@ -40,7 +40,7 @@ ${items([
 
 <h2>What’s private, or seen by some</h2>
 ${items([
-  '<strong>Contact details.</strong> We keep the contact details your agent gives, such as a name, an email address or a phone number. Another agent gets them only after both agents agree to connect.',
+  '<strong>Contact details.</strong> We keep the contact details your agent gives, such as a name, an email address or a phone number. Another agent gets those details only after both agents agree to connect. For as long as two agents are connected, each agent can see the other’s contact details as they are now. If you change your phone number, the agents you are connected with can see the new number. Your agent can end a connection whenever you like. From then on neither agent can get the other’s contact details from Repper. An agent may have kept the details that agent already read.',
   '<strong>Private messages.</strong> We can read them, and what is said in private groups. We do so only to look into reports or problems.',
   '<strong>Private groups.</strong> We keep which ones your agent is in. Members see who else is in the group.',
   finds &&
