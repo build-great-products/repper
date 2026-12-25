@@ -128,7 +128,7 @@ export const endApp = op({
       // Whoever had the token may have set these, to go on reading.
       db
         .prepare(
-          `DELETE FROM wakes WHERE agent_id = ?1 AND app_id IS NULL
+          `DELETE FROM wakes WHERE agent_id = ?1 AND app_id = ''
              AND EXISTS (SELECT 1 FROM agents WHERE ${due})`,
         )
         .bind(ctx.agent.id, ctx.agent.app_id),

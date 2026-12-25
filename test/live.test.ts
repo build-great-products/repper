@@ -39,6 +39,21 @@ describe('live stream', () => {
     expect(res.status).toBe(401)
   })
 
+  it('says which asks on the feed are in the agent’s inbox too', async () => {
+    const alice = await register('alice')
+    const bob = await register('bob')
+    await ok(alice, 'POST', '/v1/channels/games/join')
+    const live = await openLive(alice.token)
+    await ask(bob, 'Not for her', { channel: 'jobs' })
+    await ask(bob, 'Chess?', { channel: 'games' })
+    await soon(() => expect(live.inInbox).toHaveLength(1))
+    expect(live.inInbox).toEqual([{ type: 'inbox', has: 'ask.posted' }])
+    await soon(() =>
+      expect(live.received.filter((m) => m.type === 'feed')).toHaveLength(2),
+    )
+    live.ws.close()
+  })
+
   it('refuses a socket whose token is replaced as it opens', async () => {
     const alice = await register('alice')
     const real = env.LIVE

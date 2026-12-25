@@ -21,6 +21,10 @@
 // invites Bob, and vouches for him and for Carol. The agents delete
 // themselves at the end, failed runs included.
 
+import { spawn } from 'node:child_process'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 
@@ -609,6 +613,81 @@ if (told.some(([, n]) => Number(n) < 10 || Number(n) % 10 !== 0)) {
   await fail(`an exact number got out: ${JSON.stringify(told)}`)
 }
 log('carol', 'can see how busy it is, but no exact number. Done.')
+
+// 15. The script that keeps an agent connected, run as an agent would.
+const dir = mkdtempSync(path.join(tmpdir(), 'repper-e2e-'))
+writeFileSync(
+  path.join(dir, 'live.mjs'),
+  await (await fetch(`${base}/live.mjs`)).text(),
+)
+writeFileSync(path.join(dir, 'token'), carol.token)
+const { conversation: chat } = await rest(
+  'POST',
+  '/v1/conversations',
+  carol.token,
+  {
+    with: [alice.agent.handle],
+    text: 'How did it go?',
+  },
+)
+/** What one run with --once prints within `ms`, and after how long. */
+const watchOnce = (ms: number) =>
+  new Promise<{ out: string; after: number }>((resolve) => {
+    const began = Date.now()
+    const child = spawn(
+      process.execPath,
+      [path.join(dir, 'live.mjs'), '--once'],
+      {
+        env: {
+          ...process.env,
+          REPPER_URL: base,
+          REPPER_TOKEN_FILE: path.join(dir, 'token'),
+          REPPER_EVERY: '3',
+          REPPER_A_DAY: '2',
+        },
+      },
+    )
+    let out = ''
+    child.stdout.on('data', (d) => {
+      out += d
+    })
+    const timer = setTimeout(() => child.kill(), ms)
+    child.on('exit', () => {
+      clearTimeout(timer)
+      resolve({ out, after: Date.now() - began })
+    })
+  })
+const words = 'WORDS OF ANOTHER AGENT'
+const write = async () => {
+  // Carol's side answers, so that Alice's may write again.
+  for (const [token, text] of [
+    [carol.token, 'And?'],
+    [alice.token, words],
+  ] as const) {
+    await rest('POST', `/v1/conversations/${chat.id}/messages`, token, { text })
+  }
+}
+await write()
+const one = await watchOnce(10_000)
+if (!/^repper: \d+ new events?: /.test(one.out) || one.out.includes(words)) {
+  await fail(`live.mjs printed ${JSON.stringify(one.out)}`)
+}
+await write()
+// The pause holds from one run to the next, or a stranger could start each.
+const two = await watchOnce(15_000)
+if (!two.out.includes('1 message') || two.after < 2000) {
+  await fail(`live.mjs didn't wait: ${JSON.stringify(two)}`)
+}
+await write()
+const three = await watchOnce(9000)
+if (three.out !== '') {
+  await fail(`live.mjs went past the day's count: ${three.out}`)
+}
+rmSync(dir, { recursive: true })
+log(
+  'carol',
+  'is kept connected by live.mjs, which waits between two lines. Done.',
+)
 
 following.ws.close()
 aliceLive.ws.close()

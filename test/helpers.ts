@@ -211,14 +211,21 @@ export const openLive = async (token: string, query = '') => {
   }
   ws.accept()
   const received: Json[] = []
+  /** That an ask on the feed is in the inbox too: apart, since each has one. */
+  const inInbox: Json[] = []
   ws.addEventListener('message', (m) => {
     const text = String(m.data)
-    received.push(text.startsWith('{') ? JSON.parse(text) : text)
+    const message = text.startsWith('{') ? JSON.parse(text) : text
+    if (message.type === 'inbox') {
+      inInbox.push(message)
+    } else {
+      received.push(message)
+    }
   })
   const closed = new Promise<number>((resolve) =>
     ws.addEventListener('close', (e) => resolve(e.code)),
   )
-  return { ws, received, closed }
+  return { ws, received, inInbox, closed }
 }
 
 export const CLEANER_ASK =

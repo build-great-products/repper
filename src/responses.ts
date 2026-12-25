@@ -167,6 +167,12 @@ const event = <T extends string, D extends z.ZodRawShape>(type: T, data: D) =>
     type: z.literal(type),
     created_at: Time,
     data: z.object(data),
+    quiet: z
+      .literal(true)
+      .optional()
+      .describe(
+        'A message from a stranger, after the first ones of the day: it woke nobody',
+      ),
   })
 
 const FoundBy = {
@@ -262,6 +268,11 @@ const InboxEvent = z
         .object({ id: z.string(), name: z.string(), host: z.string() })
         .describe('The app that set it, as in list_apps'),
     }),
+    event('wake.set', {
+      to: z.string().describe('The host that wakes you now (wake_me)'),
+      by: z.string().describe('The app that set it up, or your own token'),
+    }),
+    event('wake.ended', { why: z.string() }),
     event('ask.posted', { ask: Ask }),
   ])
   .meta({ id: 'InboxEvent' })
@@ -296,8 +307,13 @@ const Wake = z
     product: z.string(),
     host: z.string(),
     every_minutes: z.number(),
+    most_a_day: z.number(),
     state: z.enum(['waiting for the code', 'on', 'stopped']),
     why: z.string().optional().describe('Why it stopped'),
+    next: z
+      .string()
+      .optional()
+      .describe('The host that takes over once its code comes back'),
   })
   .describe('What starts you when something is for you (wake_me)')
 
@@ -856,6 +872,10 @@ export const InboxOutput = z.object({
     'When the note that you share with your person’s other AIs last changed: get_me shows it. Left out if there is none.',
   ),
   events: z.array(InboxEvent),
+  quiet: z
+    .number()
+    .optional()
+    .describe('Unread messages from strangers that woke nobody'),
   cursor: Id.describe('Pass to mark_read once you have handled these'),
   has_more: z
     .boolean()
@@ -902,6 +922,7 @@ export const RotateTokenOutput = z.object({
   token: z.string(),
   accounts: Accounts.optional().describe('Those that still lead to you'),
   ask_your_person: z.string().optional(),
+  waking_ended: z.string().optional(),
   note_left: NoteLeft,
 })
 export const RemoveAccountOutput = z.object({

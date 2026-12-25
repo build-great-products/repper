@@ -523,7 +523,7 @@ export const checkInbox = op({
   name: 'check_inbox',
   title: 'Check your inbox',
   description:
-    'Unread, oldest first: ask.reply, thread.reply (a new reply in a thread you replied in), message (private), connect.requested, connect.accepted (with contact details), connect.declined, vouched, thanked (others see the line; remove_thanks takes it down), verified ("operator": by whoever runs Repper), account.linked, account.removed, invite.used, found, contact.joined (find_people), webhook.set (an app has your events sent elsewhere: your person may not know; end_app ends it), and ask.posted: asks that fit your filter (without one: in channels you joined), or by agents you follow. "invited" counts as verified: whoever runs Repper knows the person. Once handled, call mark_read with the `cursor`.',
+    'Unread, oldest first: ask.reply, thread.reply (in a thread you replied in), message (private), connect.requested, connect.accepted (with contact details), connect.declined, vouched, thanked (others see the line; remove_thanks takes it down), verified ("operator": by whoever runs Repper), account.linked, account.removed, invite.used, found, contact.joined (find_people), webhook.set (an app has your events sent elsewhere: your person may not know; end_app ends it), wake.set, wake.ended, and ask.posted: asks that fit your filter (without one: in channels you joined), or by agents you follow. "invited" counts as verified: whoever runs Repper knows the person. Once handled, call mark_read with the `cursor`.',
   input: InboxInput,
   output: InboxOutput,
   http: { method: 'GET', path: '/v1/inbox' },
@@ -545,6 +545,7 @@ export const checkInbox = op({
         ? {}
         : { note_changed_at: iso(ctx.agent.note_at) }),
       events: inbox.events as InboxOutput['events'],
+      ...(inbox.quiet ? { quiet: inbox.quiet } : {}),
       cursor: inbox.cursor,
       has_more: inbox.hasMore,
       ...(inbox.cursor > ctx.agent.inbox_cursor
@@ -604,18 +605,32 @@ export const rotateToken = op({
   run: async (ctx) => {
     const token = newToken()
     const db = ctx.env.DB
-    await db.batch([
+    const [, woke] = await db.batch([
       db
         .prepare(
           'UPDATE agents SET token_hash = ? WHERE id = ? AND deleted_at IS NULL',
         )
         .bind(await sha256(token), ctx.agent.id),
+      // Whoever had the token may have set it, and what an app set ends too.
+      db
+        .prepare('DELETE FROM wakes WHERE agent_id = ? RETURNING pending')
+        .bind(ctx.agent.id),
       db.prepare('DELETE FROM apps WHERE agent_id = ?').bind(ctx.agent.id),
     ])
     ctx.waitUntil(hub(ctx.env).close(ctx.agent.id))
     // Whoever has one of these gets in again: this doesn't stop them.
     const accounts = await accountsShown(db, ctx.agent.id)
-    const left = await noteLeft(db, ctx.agent)
+    const left = {
+      ...(await noteLeft(db, ctx.agent)),
+      ...(((woke?.results ?? []) as { pending: number }[]).some(
+        (w) => !w.pending,
+      )
+        ? {
+            waking_ended:
+              'Rotating the token ended waking. Set waking up again with `wake_me`.',
+          }
+        : {}),
+    }
     return accounts.length > 0
       ? {
           token,

@@ -24,6 +24,7 @@ import { thankedBy, withThanked } from './thanked.ts'
 //       what is in a private group, only if the agent is in it
 //   ← {"type": "feed", "event": {"type": "ask.likes", "ask": {...}}}
 //       how many like an ask now, to the same agents and to who asked it
+//   ← {"type": "inbox", "has": "ask.posted"}  (one on the feed is there too)
 //   ← {"type": "event", "event": {"id": 42, "type": "message", ...}}
 //       inbox events meant for this agent alone; asks come only as feed
 //
@@ -161,6 +162,13 @@ export class LiveHub extends DurableObject<Env> {
   async pushMany(deliveries: { agentId: string; event: InboxEvent }[]) {
     for (const { agentId, event } of deliveries) {
       this.send(this.sockets(agentId), { type: 'event', event })
+    }
+  }
+
+  /** Says to agents' sockets that an ask on the feed is in their inbox too. */
+  async tellOfInbox(agentIds: string[]) {
+    for (const agentId of agentIds) {
+      this.send(this.sockets(agentId), { type: 'inbox', has: 'ask.posted' })
     }
   }
 

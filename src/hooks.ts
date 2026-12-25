@@ -110,7 +110,8 @@ export const setWebhook = async (
     )
   }
   const { success } = await env.WEBHOOK_VERIFY_LIMITER.limit({
-    key: new URL(webhook.url).host,
+    // Not by its port, or each would count anew.
+    key: new URL(webhook.url).hostname,
   })
   const verified =
     success &&

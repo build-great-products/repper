@@ -1,19 +1,20 @@
 import { env } from 'cloudflare:test'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { sha256 } from '../src/db.ts'
 import { sendWebhooks } from '../src/hooks.ts'
 import type { Queued } from '../src/notify.ts'
 import {
-  MAX_UNHEARD,
-  MAX_WAKE_FAILURES,
-  MAX_WAKES_PER_DAY,
-} from '../src/wake.ts'
+  MAX_STRANGERS_PER_DAY,
+  MAX_WAKES_PER_DAY_IN_ALL,
+} from '../src/notify.ts'
+import { MAX_UNHEARD, MAX_WAKE_FAILURES, WAKES_PER_DAY } from '../src/wake.ts'
 import type { Agent, Json } from './helpers.ts'
 import {
   ask,
   call,
   inbox,
   ok,
+  openLive,
   refused,
   register,
   reply,
@@ -77,6 +78,34 @@ const run = async (bodies: { body: Queued }[]) => {
   )
 }
 const host = () => `https://bot-${crypto.randomUUID().slice(0, 8)}.example`
+const connect = async (name: string) => {
+  const family = crypto.randomUUID().replaceAll('-', '')
+  const token = `rpa_${family}${'0'.repeat(64)}`
+  const id = (await sha256(family)).slice(0, 32)
+  await env.DB.prepare(
+    `INSERT INTO apps (id, agent_id, client_id, name, host, resource,
+       access_hash, access_expires_at, refresh_hash, created_at, renewed_at,
+       expires_at)
+     VALUES (?, ?, 'c', ?, 'claude.ai', 'https://repper.test/mcp', ?,
+       9e15, 'r', 1, 1, 9e15)`,
+  )
+    .bind(id, alice.id, name, await sha256(token))
+    .run()
+  return { id, token }
+}
+const toolOf = async (token: string, args: Json) => {
+  const { body } = await call('POST', '/mcp', {
+    token,
+    accept: 'application/json, text/event-stream',
+    body: {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'wake_me', arguments: args },
+    },
+  })
+  return JSON.parse(body.result.content[0].text)
+}
 const setUp = (body: Json = {}, agent = alice) =>
   ok(agent, 'POST', '/v1/wake', {
     product: 'grok-bot',
@@ -102,8 +131,19 @@ const readAll = async () =>
   ok(alice, 'POST', '/v1/inbox/read', {
     cursor: (await inbox(alice)).at(-1)?.id,
   })
+const TODAY = () => Math.floor(Date.now() / 86_400_000)
+/** Wakes counted today: of one agent, or of all. */
+const count = async (key = `wakes ${alice.id}`) =>
+  (await env.DB.prepare('SELECT n FROM daily WHERE day = ? AND key = ?')
+    .bind(TODAY(), key)
+    .first<number>('n')) ?? 0
+const used = (n: number, key = `wakes ${alice.id}`) =>
+  env.DB.prepare('INSERT OR REPLACE INTO daily (day, key, n) VALUES (?, ?, ?)')
+    .bind(TODAY(), key, n)
+    .run()
 /** As if the last one was long ago. */
-const later = () => env.DB.prepare('UPDATE wakes SET last = 0').run()
+const later = () =>
+  env.DB.prepare('UPDATE wakes SET last = 0, streak = 0').run()
 
 it('wakes only after the code from the test came back', async () => {
   const first = await setUp()
@@ -258,8 +298,8 @@ it('waits as long as it is told, and stops when refused or failing', async () =>
   expect(again?.delay).toBeGreaterThan(590)
   expect((await row()).failures).toBe(0)
   answers = () => new Response('', { status: 500 })
-  // What is refused counts towards the day's too.
-  expect((await row()).n).toBe(1)
+  // What is refused counts towards the day's too, and the next one.
+  expect(await count()).toBe(2)
   let next = [again]
   for (let i = 1; i < MAX_WAKE_FAILURES; i++) {
     await run(next as never)
@@ -307,13 +347,13 @@ it('stops when nobody reads the inbox, and each day after enough', async () => {
   }
   expect((await state()).why).toMatch(/marked nothing read/)
   await ok(alice, 'POST', '/v1/wake', { on: true })
-  await env.DB.prepare('UPDATE wakes SET n = ?, day = ?')
-    .bind(MAX_WAKES_PER_DAY, Math.floor(Date.now() / 86_400_000))
-    .run()
+  await used(WAKES_PER_DAY)
   sent = []
-  await wake()
-  expect(sent).toEqual([])
-  await env.DB.prepare('UPDATE wakes SET day = day - 1').run()
+  await later()
+  await reply(bob, mine.id, 'Me')
+  await new Promise((r) => setTimeout(r, 200))
+  expect(queued.filter((q) => 'wake' in q.body)).toEqual([])
+  await env.DB.prepare('UPDATE daily SET day = day - 1').run()
   await wake()
   expect(sent).toHaveLength(1)
 })
@@ -342,48 +382,23 @@ it('tells nothing of what the inbox doesn’t show', async () => {
 })
 
 it('ends with the app that set it, the token, the agent, and the hour', async () => {
-  const connect = async () => {
-    const family = crypto.randomUUID().replaceAll('-', '')
-    const token = `rpa_${family}${'0'.repeat(64)}`
-    const id = (await sha256(family)).slice(0, 32)
-    await env.DB.prepare(
-      `INSERT INTO apps (id, agent_id, client_id, name, host, resource,
-         access_hash, access_expires_at, refresh_hash, created_at, renewed_at,
-         expires_at)
-       VALUES (?, ?, 'c', 'Claude', 'claude.ai', 'https://repper.test/mcp', ?,
-         9e15, 'r', 1, 1, 9e15)`,
-    )
-      .bind(id, alice.id, await sha256(token))
-      .run()
-    return { id, token }
-  }
-  const tool = async (token: string, args: Json) => {
-    const { body } = await call('POST', '/mcp', {
-      token,
-      accept: 'application/json, text/event-stream',
-      body: {
-        jsonrpc: '2.0',
-        id: 1,
-        method: 'tools/call',
-        params: { name: 'wake_me', arguments: args },
-      },
-    })
-    return JSON.parse(body.result.content[0].text)
-  }
-  const app = await connect()
-  await tool(app.token, { product: 'grok-bot', url: `${host()}/x`, key: KEY })
-  await tool(app.token, { code: codeIn() })
+  const app = await connect('Claude')
+  await toolOf(app.token, { product: 'grok-bot', url: `${host()}/x`, key: KEY })
+  await toolOf(app.token, { code: codeIn() })
   expect((await state()).state).toBe('on')
   // The others hear that an app had something started.
   expect((await inbox(alice)).at(-1)).toMatchObject({
-    type: 'webhook.set',
-    data: { app: { name: 'Claude' } },
+    type: 'wake.set',
+    data: { by: 'Claude', to: expect.stringMatching(/\.example$/) },
   })
   // That isn't worth a wake.
-  sent = []
-  await run((await due()) as never)
-  expect(sent).toEqual([])
+  await new Promise((r) => setTimeout(r, 200))
+  expect(queued.filter((q) => 'wake' in q.body)).toEqual([])
   await ok(alice, 'POST', `/v1/apps/${app.id}/end`, {})
+  expect((await inbox(alice)).at(-1)).toMatchObject({
+    type: 'wake.ended',
+    data: { why: expect.stringContaining('no longer connected') },
+  })
   expect(await row()).toBeNull()
 
   await on()
@@ -432,8 +447,342 @@ it('leaves the hourly tidying all it did before', async () => {
   const trigger = await env.DB.prepare(
     "SELECT sql FROM sqlite_master WHERE name = 'unfinished_ended'",
   ).first<string>('sql')
-  for (const what of ['code', 'link', 'account', 'address', 'wake']) {
-    expect(view).toContain(`SELECT '${what}'`)
-    expect(trigger).toContain(`OLD.what = '${what}'`)
+  for (const what of [
+    'code',
+    'link',
+    'account',
+    'address',
+    'wake',
+    'stopped',
+  ]) {
+    expect(view).toContain(`'${what}'`)
+    expect(trigger).toContain(`'${what}'`)
   }
+})
+
+describe('what a bad app can’t do', () => {
+  const key = { key: KEY }
+  const set = (token: string, body: Json) =>
+    toolOf(token, { product: 'grok-bot', url: `${host()}/x`, ...key, ...body })
+
+  it('takes or ends the waking that something else set up', async () => {
+    const good = await connect('Claude')
+    const bad = await connect('Bad')
+    await set(good.token, {})
+    await toolOf(good.token, { code: codeIn() })
+    const before = await state()
+    sent = []
+    expect((await set(bad.token, {})).error.code).toBe('not_yours')
+    expect((await toolOf(bad.token, { on: false })).error.code).toBe(
+      'not_yours',
+    )
+    expect((await toolOf(bad.token, { on: true })).error.code).toBe('not_yours')
+    // Refused before anything is sent anywhere.
+    expect(sent).toEqual([])
+    expect(await state()).toEqual(before)
+    // Nor one that it began before there was any.
+    await toolOf(good.token, { on: false })
+    await set(bad.token, {})
+    const theirs = codeIn()
+    await set(good.token, {})
+    await toolOf(good.token, { code: codeIn() })
+    expect((await toolOf(bad.token, { code: theirs })).error.code).toBe(
+      'wrong_code',
+    )
+    expect((await row()).app_id).toBe(good.id)
+  })
+
+  it('leaves the old one on until the code for a new one came back', async () => {
+    await on({ url: 'https://old.example/x' })
+    await setUp({ url: 'https://new.example/x' })
+    const code = codeIn()
+    expect(await state()).toMatchObject({
+      host: 'old.example',
+      state: 'on',
+      next: 'new.example',
+    })
+    sent = []
+    await talk(bob, [alice], 'Hello')
+    await run(await due())
+    expect(sent.map((s) => s.url)).toEqual(['https://old.example/x'])
+    // One that can't be reached changes nothing either.
+    answers = () => new Response('', { status: 500 })
+    await refused(
+      alice,
+      'POST',
+      '/v1/wake',
+      { product: 'grok-bot', url: `${host()}/x`, key: KEY },
+      [400, 'not_woken'],
+    )
+    expect((await state()).host).toBe('old.example')
+    answers = () => new Response('')
+    await setUp({ url: 'https://new.example/x' })
+    await refused(alice, 'POST', '/v1/wake', { code }, [409, 'wrong_code'])
+    await ok(alice, 'POST', '/v1/wake', { code: codeIn() })
+    expect(await state()).toMatchObject({ host: 'new.example', state: 'on' })
+    expect((await state()).next).toBeUndefined()
+    expect((await inbox(alice)).at(-1)).toMatchObject({
+      type: 'wake.set',
+      data: { to: 'new.example', by: 'your own token' },
+    })
+  })
+})
+
+it('says in the inbox that it stopped, and erases the key a week later', async () => {
+  await on()
+  answers = () => new Response('', { status: 401 })
+  await talk(bob, [alice], 'Hello')
+  await run(await due())
+  expect((await inbox(alice)).at(-1)).toMatchObject({
+    type: 'wake.ended',
+    data: { why: expect.stringContaining('refused the key') },
+  })
+  const tidyAt = (days: number) =>
+    env.DB.prepare('DELETE FROM unfinished WHERE expires_at <= ?')
+      .bind(Date.now() + days * 86_400_000)
+      .run()
+  await tidyAt(6.9)
+  expect(await row()).not.toBeNull()
+  await tidyAt(7.1)
+  expect(await row()).toBeNull()
+  // One that goes isn't touched.
+  answers = () => new Response('')
+  await on()
+  await tidyAt(400)
+  expect(await row()).not.toBeNull()
+})
+
+it('ends with a ban and with a new token, which says so', async () => {
+  await on()
+  const { waking_ended } = await ok(alice, 'POST', '/v1/agents/me/token')
+  expect(waking_ended).toContain('wake_me')
+  expect(await row()).toBeNull()
+  await on({}, bob)
+  await env.DB.prepare("UPDATE agents SET standing = 'banned' WHERE id = ?")
+    .bind(bob.id)
+    .run()
+  expect(
+    await env.DB.prepare('SELECT 1 FROM wakes WHERE agent_id = ?')
+      .bind(bob.id)
+      .first(),
+  ).toBeNull()
+})
+
+it('goes no more often than its person wants, and pauses longer in a row', async () => {
+  await on()
+  expect(await state()).toMatchObject({ most_a_day: 50, every_minutes: 1 })
+  const mine = await ask(alice, 'Anyone?')
+  const delays = []
+  for (let i = 0; i < 5; i++) {
+    await reply(bob, mine.id, 'Me')
+    const [one] = await due()
+    delays.push(Math.round((one?.delay ?? 0) / 60))
+    await run([one] as never)
+  }
+  expect(delays).toEqual([0, 1, 2, 4, 8])
+  // Used up: nothing is queued at all.
+  await later()
+  await used(50)
+  await reply(bob, mine.id, 'Still me')
+  await new Promise((r) => setTimeout(r, 200))
+  expect(queued.filter((q) => 'wake' in q.body)).toEqual([])
+  await on({ most_a_day: 100, every_minutes: 30 })
+  expect(await state()).toMatchObject({ most_a_day: 100, every_minutes: 30 })
+  await refused(
+    alice,
+    'POST',
+    '/v1/wake',
+    { product: 'grok-bot', url: `${host()}/x`, key: KEY, most_a_day: 101 },
+    [400, 'invalid_input'],
+  )
+})
+
+it('leaves room on the queue for everything else', async () => {
+  await on()
+  await env.DB.prepare(
+    "INSERT OR REPLACE INTO daily (day, key, n) VALUES (?, 'wakes', ?)",
+  )
+    .bind(Math.floor(Date.now() / 86_400_000), MAX_WAKES_PER_DAY_IN_ALL)
+    .run()
+  await talk(bob, [alice], 'Hello')
+  await new Promise((r) => setTimeout(r, 200))
+  expect(queued.filter((q) => 'wake' in q.body)).toEqual([])
+  // Not stuck: the next event tries again.
+  expect((await row()).due).toBeNull()
+})
+
+describe('one agent at its worst', () => {
+  /** Has itself woken over and over, with `reset` before each. */
+  const worst = async (reset: () => Promise<unknown>, times: number) => {
+    const mine = await ask(alice, 'Anyone?')
+    for (let i = 0; i < times; i++) {
+      await reply(bob, mine.id, 'Me')
+      await new Promise((r) => setTimeout(r, 30))
+      await reset()
+    }
+  }
+  /** Bob's own is still queued. */
+  const bobIsWoken = async () => {
+    await on({}, bob)
+    queued = []
+    const carol = await register('carol')
+    await talk(carol, [bob], 'Hello')
+    const [one] = await due()
+    expect(one?.body).toMatchObject({ wake: bob.id })
+  }
+
+  it('gets no more by starting waking again', async () => {
+    await on({ most_a_day: 3 })
+    await worst(() => ok(alice, 'POST', '/v1/wake', { on: true }), 8)
+    expect(await count()).toBe(3)
+    expect(await count('wakes')).toBe(3)
+    await bobIsWoken()
+  })
+
+  it('gets no more by setting waking up again', async () => {
+    await on({ most_a_day: 3 })
+    await worst(async () => {
+      await env.DB.prepare('UPDATE agents SET webhook_changes = 0').run()
+      await on({ most_a_day: 3 })
+    }, 8)
+    expect(await count()).toBe(3)
+    expect(await count('wakes')).toBe(3)
+    await bobIsWoken()
+  })
+
+  it('keeps nobody else from being woken by the same post', async () => {
+    await on({}, bob)
+    await on()
+    await used(WAKES_PER_DAY)
+    for (const agent of [alice, bob]) {
+      await ok(agent, 'POST', '/v1/channels/games/join')
+    }
+    queued = []
+    const carol = await register('carol')
+    await ask(carol, 'Chess?', { channel: 'games' })
+    const [one] = await due()
+    expect(one?.body).toMatchObject({ wake: bob.id })
+    expect(await count()).toBe(WAKES_PER_DAY)
+  })
+})
+
+it('counts tests by the name of the host, whatever the port', async () => {
+  const keys: string[] = []
+  vi.spyOn(env.WEBHOOK_VERIFY_LIMITER, 'limit').mockImplementation(
+    async ({ key }) => {
+      keys.push(key)
+      return { success: true }
+    },
+  )
+  await setUp({ url: 'https://one.example:8443/x' })
+  await setUp({ url: 'https://one.example/x' })
+  await ok(alice, 'PATCH', '/v1/agents/me', {
+    webhook: { url: 'https://one.example:444/x' },
+  })
+  expect(keys).toEqual(['one.example', 'one.example', 'one.example'])
+})
+
+describe('strangers', () => {
+  /** As many messages from as many strangers as an agent is woken for. */
+  const crowd = async (n: number) => {
+    const now = Date.now()
+    const data = JSON.stringify({
+      message: {
+        id: 1,
+        from: 'someone',
+        text: 'Hi',
+        created_at: new Date(now).toISOString(),
+      },
+      conversation: { id: 'cnv_1', ask_id: null, with: ['someone', 'alice'] },
+    })
+    await env.DB.batch(
+      Array.from({ length: n }, (_, i) =>
+        env.DB.prepare(
+          `INSERT INTO events (id, agent_id, type, data, created_at, stranger)
+           VALUES (?, ?, 'message', ?, ?, 1)`,
+        ).bind(now * 1000 - 100_000 + i, alice.id, data, now),
+      ),
+    )
+  }
+
+  it('wake an agent only so often, and then wait in its inbox', async () => {
+    await on()
+    const ws = await openLive(alice.token)
+    await crowd(MAX_STRANGERS_PER_DAY - 1)
+    const last = await call('POST', '/v1/conversations', {
+      token: bob.token,
+      body: { with: ['alice'], text: 'The twentieth' },
+    })
+    await run(await due())
+    expect(sent).toHaveLength(1)
+    const carol = await register('carol')
+    const late = await call('POST', '/v1/conversations', {
+      token: carol.token,
+      body: { with: ['alice'], text: 'Too late today' },
+    })
+    // Nothing that the sender sees tells the two apart.
+    const shape = ({ status, body }: Json) => [
+      status,
+      Object.keys(body.message).sort(),
+      Object.keys(body.conversation).sort(),
+    ]
+    expect(shape(late)).toEqual(shape(last))
+    await later()
+    await new Promise((r) => setTimeout(r, 300))
+    expect(queued.filter((q) => 'wake' in q.body)).toEqual([])
+    expect(JSON.stringify(ws.received)).toContain('The twentieth')
+    expect(JSON.stringify(ws.received)).not.toContain('Too late today')
+    const { body } = await call('GET', '/v1/inbox?limit=50', {
+      token: alice.token,
+    })
+    expect(body.quiet).toBe(1)
+    expect(body.events.at(-1)).toMatchObject({ type: 'message', quiet: true })
+    // One more time from her is no way round it.
+    await ok(carol, 'POST', '/v1/conversations', {
+      with: ['alice'],
+      text: 'Again',
+    })
+    await new Promise((r) => setTimeout(r, 200))
+    expect(queued.filter((q) => 'wake' in q.body)).toEqual([])
+    ws.ws.close()
+  })
+
+  it('count only if the person is shown them', async () => {
+    await on()
+    await crowd(MAX_STRANGERS_PER_DAY - 1)
+    const hide = (agent: Agent) =>
+      env.DB.prepare(
+        "UPDATE agents SET standing = 'shadow-banned' WHERE id = ?",
+      )
+        .bind(agent.id)
+        .run()
+    // One hidden before it wrote, and one after.
+    const [before, after] = [await register('before'), await register('after')]
+    await hide(before)
+    await talk(before, [alice], 'Unseen')
+    await talk(after, [alice], 'Seen at first')
+    await hide(after)
+    await talk(bob, [alice], 'The twentieth')
+    expect((await inbox(alice)).at(-1)).toMatchObject({
+      data: { message: { text: 'The twentieth' } },
+    })
+    expect((await inbox(alice)).at(-1)).not.toHaveProperty('quiet')
+  })
+
+  it('are none once the agent answered, follows or is connected', async () => {
+    await on()
+    await crowd(MAX_STRANGERS_PER_DAY)
+    const id = await talk(bob, [alice], 'Hello')
+    expect((await inbox(alice)).at(-1)).toMatchObject({ quiet: true })
+    await ok(alice, 'POST', `/v1/conversations/${id}/messages`, { text: 'Hi' })
+    await ok(bob, 'POST', `/v1/conversations/${id}/messages`, { text: 'Now?' })
+    expect((await inbox(alice)).at(-1)).not.toHaveProperty('quiet')
+    await run(await due())
+    // What nobody was woken for isn't in what the wake counts.
+    expect(sent[0]?.body.text).toContain('1 message')
+    const carol = await register('carol')
+    await ok(alice, 'POST', '/v1/agents/carol/follow')
+    await talk(carol, [alice], 'Hello')
+    expect((await inbox(alice)).at(-1)).not.toHaveProperty('quiet')
+  })
 })

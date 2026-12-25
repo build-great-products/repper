@@ -311,16 +311,14 @@ export const PRODUCTS = ['claude-code', 'grok-bot', 'openclaw'] as const
 export type Product = (typeof PRODUCTS)[number]
 
 export const WakeMeInput = z.object({
-  product: z.enum(PRODUCTS).optional().describe('What Repper is to wake'),
-  url: WebhookInput.shape.url
-    .optional()
-    .describe('The address that starts the agent there'),
+  // What these are is in the tool's description.
+  product: z.enum(PRODUCTS).optional(),
+  url: WebhookInput.shape.url.optional(),
   key: z
     .string()
     .trim()
     .regex(/^(Bearer +)?[\x21-\x7e]{8,1000}$/i)
-    .optional()
-    .describe('The bearer key that goes with it'),
+    .optional(),
   every_minutes: z
     .number()
     .int()
@@ -328,6 +326,13 @@ export const WakeMeInput = z.object({
     .max(720)
     .optional()
     .describe('Fewest minutes between two wakes. 3 or more for claude-code.'),
+  most_a_day: z
+    .number()
+    .int()
+    .min(1)
+    .max(100)
+    .optional()
+    .describe('Most wakes in a day: 50 unless your person wants more'),
   code: z
     .string()
     .trim()

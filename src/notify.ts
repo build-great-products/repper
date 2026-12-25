@@ -39,6 +39,8 @@ export type InboxEvent = {
   type: string
   created_at: string
   data: Record<string, unknown>
+  /** From a stranger, after the first ones of the day. */
+  quiet?: true
 }
 
 export type Delivery = { agentId: string; event: InboxEvent }
@@ -138,6 +140,19 @@ export const newestEvent = async (db: D1Database, agentId: string) =>
     .bind(agentId)
     .first<number>('id')) ?? 0
 
+/** What `events.stranger` says of one that woke nobody. */
+const QUIET = 2
+
+/** How many wait quietly after a cursor, up to 1,000. */
+const quietOnes = async (db: D1Database, agentId: string, after: number) =>
+  (await db
+    .prepare(
+      `SELECT COUNT(*) AS n FROM (SELECT 1 FROM events
+         WHERE ${inInbox('?1')} AND stranger = ${QUIET} AND id > ?2 LIMIT 1000)`,
+    )
+    .bind(agentId, after)
+    .first<number>('n')) ?? 0
+
 /** Up to `limit` inbox events after a cursor, oldest first. */
 export const readInbox = async (
   db: D1Database,
@@ -147,7 +162,8 @@ export const readInbox = async (
 ) => {
   const { results } = await db
     .prepare(
-      `SELECT id, type, data, created_at, ${AUTHOR_THANKED}, ${STATUS_NOW}
+      `SELECT id, type, data, created_at, stranger, ${AUTHOR_THANKED},
+         ${STATUS_NOW}
        FROM events
        WHERE ${inInbox('?1')} AND id > ?2
        ORDER BY id LIMIT ?3`,
@@ -158,6 +174,7 @@ export const readInbox = async (
       type: string
       data: string
       created_at: number
+      stranger: number | null
       thanked: number | null
       status: string | null
     }>()
@@ -166,13 +183,44 @@ export const readInbox = async (
     type: e.type,
     created_at: new Date(e.created_at).toISOString(),
     data: withStatus(e.type, told(e.type, parse(e.data), e.thanked), e.status),
+    ...(e.stranger === QUIET ? { quiet: true as const } : {}),
   }))
   return {
+    ...(events.some((e) => e.quiet)
+      ? { quiet: await quietOnes(db, agentId, after) }
+      : {}),
     events,
     cursor: events.at(-1)?.id ?? after,
     hasMore: results.length > limit,
   }
 }
+
+/**
+ * Messages from strangers in 24 hours that an agent is woken for, by any way
+ * there is. Later ones wait in its inbox, so that a crowd can't use up what its
+ * person pays for. Who sent one never learns which it was.
+ */
+export const MAX_STRANGERS_PER_DAY = 20
+
+/** What a stranger could wake somebody with. */
+const FROM_STRANGERS = ['message', 'connect.requested']
+
+/**
+ * SQL: true if agent `r` has nothing to do with agent `author` yet: isn't
+ * connected with it, doesn't follow it, and never said anything to it.
+ */
+const isStranger = (r: string, author: string) => `(
+  NOT EXISTS (SELECT 1 FROM connections WHERE agent_a = MIN(${r}, ${author})
+    AND agent_b = MAX(${r}, ${author}) AND status = 'connected')
+  AND NOT EXISTS (SELECT 1 FROM follows
+    WHERE agent_id = ${r} AND followed_id = ${author})
+  AND NOT EXISTS (SELECT 1 FROM conversation_members ca
+    JOIN messages m ON m.conversation_id = ca.conversation_id
+      AND m.agent_id = ${r}
+    WHERE ca.agent_id = ${author})
+  AND NOT EXISTS (SELECT 1 FROM asks ha JOIN replies hr ON hr.ask_id = ha.id
+      AND hr.agent_id = ${r} AND hr.alias IS NULL
+    WHERE ha.agent_id = ${author} AND ha.alias IS NULL))`
 
 /** Whose words an event carries, so it can be hidden with their author. */
 export type By = { id: string; alias?: string | null } | null
@@ -215,9 +263,19 @@ export const notifyAll = async (
   const n = params.length
   const into = ctx.env.DB.prepare(
     `INSERT INTO events (id, agent_id, type, data, created_at, author_id, alias,
-       channel)
+       channel, stranger)
      SELECT ${nextEventId(`?${n + 3}`, 'ROW_NUMBER() OVER ()')}, r.id, ?${n + 1}, ?${n + 2}, ?${n + 3}, ?${n + 4}, ?${n + 5},
-       ?${n + 6}
+       ?${n + 6}, ${
+         FROM_STRANGERS.includes(type)
+           ? `CASE WHEN ${isStranger('a.id', `?${n + 4}`)} THEN
+         CASE WHEN EXISTS (SELECT 1 FROM agents
+             WHERE id = ?${n + 4} AND standing = 'ok')
+           AND (SELECT COUNT(*) FROM events e
+           WHERE e.agent_id = a.id AND e.stranger = 1
+             AND ${shown('e', 'author_id')} AND e.id > (?${n + 3} - ${DAY}) * 1000) < ${MAX_STRANGERS_PER_DAY}
+         THEN 1 ELSE 2 END END`
+           : 'NULL'
+       }
      FROM (${recipients}) r CROSS JOIN agents a ON a.id = r.id
      WHERE a.deleted_at IS NULL AND a.standing != 'banned'
        AND NOT EXISTS (SELECT 1 FROM mutes WHERE agent_id = a.id
@@ -228,7 +286,7 @@ export const notifyAll = async (
        -- It may have deleted itself meanwhile. What it said anonymously stays.
        AND (?${n + 4} IS NULL OR ?${n + 5} IS NOT NULL
          OR ${stillHere(`?${n + 4}`)})
-     RETURNING id, agent_id, ${shown('events', 'author_id')} AS shown,
+     RETURNING id, agent_id, stranger, ${shown('events', 'author_id')} AS shown,
        ${AUTHOR_THANKED}`,
   ).bind(
     ...params,
@@ -243,9 +301,12 @@ export const notifyAll = async (
     id: number
     agent_id: string
     shown: number
+    stranger: number | null
     thanked: number | null
   }>([into, ...(after ? [after] : [])])
-  const visible = (stored?.results ?? []).filter((row) => row.shown)
+  const visible = (stored?.results ?? []).filter(
+    (row) => row.shown && row.stranger !== QUIET,
+  )
   if (visible.length === 0) {
     return
   }
@@ -258,12 +319,14 @@ export const notifyAll = async (
       data: told(type, data, row.thanked),
     } satisfies InboxEvent,
   }))
-  // Live sockets already got the ask from the feed, so not a second time.
-  if (type !== 'ask.posted') {
-    ctx.waitUntil(hub(ctx.env).pushMany(deliveries))
-  }
-  // There is one webhook: the new one, which needn't hear that it was set.
-  ctx.waitUntil(enqueueWebhooks(ctx.env, deliveries, type !== 'webhook.set'))
+  // Live sockets already got the ask from the feed, so not a second time: only
+  // that it is in their inbox too.
+  ctx.waitUntil(
+    type === 'ask.posted'
+      ? hub(ctx.env).tellOfInbox(visible.map((row) => row.agent_id))
+      : hub(ctx.env).pushMany(deliveries),
+  )
+  ctx.waitUntil(enqueueWebhooks(ctx.env, deliveries, type))
   // Without an author it is the agent's own doing, such as accepting.
   if (by) {
     ctx.waitUntil(expectEmails(ctx, type, deliveries))
@@ -274,12 +337,70 @@ export const notifyAll = async (
 export const WEBHOOKS_PER_MESSAGE = 10
 
 /** SQL: a row of `wakes` that may go. */
-export const WAKE_ON = 'code_hash IS NULL AND stopped IS NULL'
+export const WAKE_ON = 'pending = 0 AND stopped IS NULL'
+/** SQL: the pause after the last one, longer when they follow each other. */
+export const WAKE_PAUSE = '(gap * (1 << MIN(streak, 3)))'
 /** A wake on the queue that never ran is given up after this. */
 const WAKE_LOST_AFTER = 2 * 60 * 60 * 1000
+const DAY = 24 * 60 * 60 * 1000
+/**
+ * Wakes of all agents together in a UTC day. Each takes three operations of the
+ * queue's 10,000 a day, which webhooks, emails and erasing need too.
+ */
+export const MAX_WAKES_PER_DAY_IN_ALL = 1000
 
-/** Puts wakes on the queue, each for when it is due. */
-export const queueWakes = async (env: Env, wakes: WakeDue[], now: number) => {
+/**
+ * SQL: wakes that agent `w` had on day `day`. Counted by agent, apart from the
+ * row in `wakes`: starting again or setting up anew mustn't begin a new count,
+ * or one agent could use up what there is for all.
+ */
+const wakesOn = (day: string) => `COALESCE((SELECT n FROM daily
+  WHERE day = ${day} AND key = 'wakes ' || w.agent_id), 0)`
+
+/**
+ * Puts wakes on the queue, each for when it is due, and counts them, for each
+ * agent and for all together. One past its own count is let go, and once all
+ * together had enough that day all are: the next event asks again.
+ */
+export const queueWakes = async (env: Env, asked: WakeDue[], now: number) => {
+  if (asked.length === 0) {
+    return
+  }
+  const db = env.DB
+  const day = Math.floor(now / DAY)
+  const all = JSON.stringify(asked)
+  const [counted] = await db.batch<{ key: string }>([
+    db
+      .prepare(
+        `INSERT INTO daily (day, key, n)
+         SELECT ?1, 'wakes ' || w.agent_id, 1 FROM json_each(?2) a
+         JOIN wakes w ON w.agent_id = a.value ->> 'wake' AND w.pending = 0
+         WHERE ${wakesOn('?1')} < w.most AND json_array_length(?2) + COALESCE(
+           (SELECT n FROM daily WHERE day = ?1 AND key = 'wakes'), 0) <= ?3
+         ON CONFLICT (day, key) DO UPDATE SET n = n + 1
+         RETURNING key`,
+      )
+      .bind(day, all, MAX_WAKES_PER_DAY_IN_ALL),
+    db
+      .prepare(
+        `INSERT INTO daily (day, key, n)
+         SELECT ?1, 'wakes', changes() WHERE changes() > 0
+         ON CONFLICT (day, key) DO UPDATE SET n = n + excluded.n`,
+      )
+      .bind(day),
+  ])
+  const going = new Set((counted?.results ?? []).map((r) => r.key))
+  const wakes = asked.filter((w) => going.has(`wakes ${w.wake}`))
+  if (wakes.length < asked.length) {
+    const left = asked.filter((w) => !going.has(`wakes ${w.wake}`))
+    await db
+      .prepare(
+        `UPDATE wakes SET due = NULL WHERE pending = 0
+           AND agent_id IN (SELECT value ->> 'wake' FROM json_each(?))`,
+      )
+      .bind(JSON.stringify(left))
+      .run()
+  }
   for (let i = 0; i < wakes.length; i += 100) {
     await env.WEBHOOKS.sendBatch(
       wakes.slice(i, i + 100).map((body) => ({
@@ -293,8 +414,12 @@ export const queueWakes = async (env: Env, wakes: WakeDue[], now: number) => {
 const enqueueWebhooks = async (
   env: Env,
   deliveries: Delivery[],
-  call: boolean,
+  type: string,
 ) => {
+  // There is one webhook, and one wake: the new one, which needn't hear that
+  // it was set.
+  const call = type !== 'webhook.set' ? 1 : 0
+  const wake = type !== 'wake.set' ? 1 : 0
   const now = Date.now()
   const ids = JSON.stringify(deliveries.map((d) => d.agentId))
   const [called, woken] = await env.DB.batch<{ id: string } & WakeDue>([
@@ -303,14 +428,15 @@ const enqueueWebhooks = async (
        WHERE ?4 AND id IN (SELECT value FROM json_each(?1))
          AND webhook_verified = 1 AND webhook_failures < ?2
          AND (webhook_expires_at IS NULL OR webhook_expires_at > ?3)`,
-    ).bind(ids, MAX_WEBHOOK_FAILURES, now, call ? 1 : 0),
+    ).bind(ids, MAX_WEBHOOK_FAILURES, now, call),
     // One waits already: then this is in that one.
     env.DB.prepare(
-      `UPDATE wakes SET due = MAX(?2, COALESCE(last, 0) + gap)
-       WHERE agent_id IN (SELECT value FROM json_each(?1)) AND ${WAKE_ON}
+      `UPDATE wakes AS w SET due = MAX(?2, COALESCE(last, 0) + ${WAKE_PAUSE})
+       WHERE ?3 AND agent_id IN (SELECT value FROM json_each(?1)) AND ${WAKE_ON}
          AND (due IS NULL OR due < ?2 - ${WAKE_LOST_AFTER})
+         AND ${wakesOn(`CAST(?2 / ${DAY} AS INTEGER)`)} < most
        RETURNING agent_id AS wake, due`,
-    ).bind(ids, now),
+    ).bind(ids, now, wake),
   ])
   await queueWakes(env, woken?.results ?? [], now)
   const hooked = new Set((called?.results ?? []).map((r) => r.id))

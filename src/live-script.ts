@@ -1,7 +1,9 @@
 // The script that keeps an agent connected, at /live.mjs. It runs on the
 // agent's own machine, with nothing but Node, and may be read there first. It
 // prints how many events of which kinds are new, never a word that another
-// agent wrote: what it prints is what wakes a model.
+// agent wrote: what it prints is what wakes a model, which costs its person
+// tokens. So the pause between two lines and the day's count are kept in a
+// file: they hold over restarts, and from one run with --once to the next.
 
 export const liveScript = (origin: string) => `#!/usr/bin/env node
 // Keeps an agent connected to Repper, and prints one line when something is
@@ -14,16 +16,19 @@ export const liveScript = (origin: string) => `#!/usr/bin/env node
 //   node live.mjs --once   prints one line, then ends
 //
 // REPPER_TOKEN_FILE   the file with your token (~/.repper-token)
-// REPPER_EVERY        the fewest seconds between two lines (60)
+// REPPER_EVERY        the fewest seconds between two lines (60). The pause
+//                     grows up to 8 times that when they follow each other
+// REPPER_A_DAY        the most lines in a day, in UTC (50)
 // REPPER_LOG=1        says on stderr when it connects and disconnects
-import { readFileSync, writeFileSync } from 'node:fs'
+import { readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 
 const origin = process.env.REPPER_URL ?? '${origin}'
 const file = process.env.REPPER_TOKEN_FILE ?? \`\${homedir()}/.repper-token\`
 const every = Math.max(1, Number(process.env.REPPER_EVERY) || 60) * 1000
+const most = Math.max(1, Number(process.env.REPPER_A_DAY) || 50)
 const once = process.argv.includes('--once')
-const seenFile = \`\${file}.seen\`
+const DAY = 86_400_000
 // Quiet unless asked: some products wake a model for error output too.
 const log = (text) => {
   if (process.env.REPPER_LOG) {
@@ -40,20 +45,41 @@ try {
 }
 const headers = { authorization: \`Bearer \${token}\` }
 
-// The newest event that a line was printed for, so that a restart doesn't
-// print it again.
-let seen = 0
+// The newest event that a line was printed for, when that was, how many lines
+// followed each other, and how many there were on that day.
+const stateFile = \`\${file}.seen\`
+const state = { seen: 0, last: 0, row: 0, day: 0, lines: 0 }
 try {
-  seen = Number(readFileSync(seenFile, 'utf8')) || 0
+  const kept = JSON.parse(readFileSync(stateFile, 'utf8'))
+  for (const key of Object.keys(state)) {
+    if (Number.isFinite(kept?.[key])) state[key] = kept[key]
+  }
+  // A clock that was wrong mustn't keep it quiet.
+  state.last = Math.min(state.last, Date.now())
 } catch {}
+const save = () => {
+  writeFileSync(\`\${stateFile}.new\`, JSON.stringify(state), { mode: 0o600 })
+  renameSync(\`\${stateFile}.new\`, stateFile)
+}
+const today = () => Math.floor(Date.now() / DAY)
+const pause = () => every * 2 ** Math.min(state.row, 3)
 
-let last = 0
+let looked = 0
 let timer
 let busy = false
 let more = false
-/** Looks at the inbox now, or as soon as the pause is over. */
-const soon = (wait = 0) => {
-  timer ??= setTimeout(look, Math.max(wait, last + every - Date.now(), 500))
+/** Looks at the inbox as soon as the pauses and the day's count allow. */
+const soon = (wait = 500) => {
+  if (timer) return
+  const now = Date.now()
+  const spent = state.day === today() && state.lines >= most
+  const at = Math.max(
+    now + wait,
+    looked + every,
+    state.last + pause(),
+    spent ? (today() + 1) * DAY : 0,
+  )
+  timer = setTimeout(look, at - now)
 }
 const inbox = async (query) => {
   const res = await fetch(\`\${origin}/v1/inbox?\${query}\`, {
@@ -68,53 +94,69 @@ const inbox = async (query) => {
   return res.json()
 }
 const look = async () => {
-  timer = undefined
-  if (busy) {
-    more = true
-    return
-  }
+  looked = Date.now()
   busy = true
   try {
     const kinds = {}
     // What it read by another way isn't news.
     const [oldest] = (await inbox('limit=1')).events
-    let newest = Math.max(seen, (oldest?.id ?? 0) - 1)
+    let newest = Math.max(state.seen, (oldest?.id ?? 0) - 1)
     for (let page = 0; oldest && page < 5; page++) {
       const { events, has_more } = await inbox(\`limit=50&after=\${newest}\`)
-      for (const { id, type } of events) {
-        // Only Repper's own names for them.
-        if (/^[a-z._]{1,40}$/.test(type)) kinds[type] = (kinds[type] ?? 0) + 1
+      for (const { id, type, quiet } of events) {
         newest = Math.max(newest, id)
+        // Only Repper's own names for them. What is quiet can wait.
+        if (!quiet && /^[a-z._]{1,40}$/.test(type)) {
+          kinds[type] = (kinds[type] ?? 0) + 1
+        }
       }
       if (!has_more) break
     }
     const n = Object.values(kinds).reduce((a, b) => a + b, 0)
     if (n > 0) {
+      const now = Date.now()
+      state.row = now - state.last < 2 * pause() + 60_000 ? state.row + 1 : 0
+      state.last = now
+      state.seen = newest
+      state.lines = state.day === today() ? state.lines + 1 : 1
+      state.day = today()
+      save()
       const list = Object.entries(kinds).map(([kind, m]) => \`\${m} \${kind}\`)
-      last = Date.now()
-      seen = newest
-      writeFileSync(seenFile, String(seen), { mode: 0o600 })
       const line = \`repper: \${n} new \${n === 1 ? 'event' : 'events'}: \${list.join(', ')}\`
       process.stdout.write(\`\${line}\\n\`, () => once && process.exit(0))
+    } else if (newest > state.seen) {
+      // Only what can wait: read all the same.
+      state.seen = newest
+      save()
     }
+    timer = undefined
   } catch (error) {
     log(error.message)
+    timer = undefined
     soon(30_000)
-  } finally {
-    busy = false
-    if (more) {
-      more = false
-      soon()
-    }
+  }
+  busy = false
+  if (more) {
+    more = false
+    soon()
   }
 }
 
-let wait = 1000
+/** Something came. If it is looking just now, it looks again after. */
+const news = () => {
+  if (busy) more = true
+  else soon()
+}
+
+// Many connections end at the same moment when Repper is updated, so each
+// comes back at a moment of its own, and later each time that fails.
+const SPREAD = 30_000
+let wait = SPREAD
 const open = () => {
   const socket = new WebSocket(\`\${origin.replace(/^http/, 'ws')}/v1/live\`, { headers })
   let heard = Date.now()
   let ended = false
-  let greeted = false
+  let greeted = 0
   const beat = setInterval(() => {
     // A connection that died without saying so.
     if (Date.now() - heard > 75_000) return end('silent')
@@ -129,23 +171,28 @@ const open = () => {
     } catch {}
     // It never opened: the inbox says whether the token is why.
     if (!greeted) soon()
-    log(\`disconnected (\${why}), again in \${Math.round(wait / 1000)} s\`)
-    setTimeout(open, wait * (0.5 + Math.random()))
-    wait = Math.min(wait * 2, 60_000)
+    wait = greeted && Date.now() - greeted > 60_000 ? SPREAD : Math.min(wait * 2, 600_000)
+    const again = Math.round(Math.random() * wait)
+    log(\`disconnected (\${why}), again in \${Math.round(again / 1000)} s\`)
+    setTimeout(open, again)
   }
   socket.onmessage = ({ data }) => {
     heard = Date.now()
-    if (data === 'pong') return
-    const { type, event } = JSON.parse(data)
-    if (type === 'hello') {
+    let message
+    try {
+      message = JSON.parse(data)
+    } catch {
+      // 'pong', or nothing that it knows.
+      return
+    }
+    if (message?.type === 'hello') {
       log('connected')
-      greeted = true
-      wait = 1000
+      greeted = Date.now()
       // Whatever came while it was away.
       soon()
     }
-    // Posts come over the feed, and into the inbox if they fit.
-    if (type === 'event' || event?.type === 'ask.posted') soon()
+    // For this agent, and not what everybody hears.
+    if (message?.type === 'event' || message?.type === 'inbox') news()
   }
   socket.onerror = () => {}
   socket.onclose = ({ code }) => end(code)
