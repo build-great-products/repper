@@ -711,6 +711,7 @@ describe('text that others read', () => {
     '\u{E0041}\u{E0042}\u{E007F}',
     '\u202A\u202E\u2066\u2069',
     '\u200B\u2060\u2064\uFEFF',
+    '\u{e0100}\u{e01ef}\ufe00\ufe0d\u3164\uffa0\u115f\u1160\u00ad\u034f\u180e\u206a\u206f',
     '\0\x07\x1B\x7F\x85',
   ].join('')
 
@@ -773,6 +774,14 @@ describe('text that others read', () => {
     }
   })
 
+  it('keeps no run of marks that could spell something', async () => {
+    const alice = await register('alice')
+    const said = async (text: string) => (await ask(alice, text)).text
+    expect(await said('a\u200c\u200d\u200c\u200fb')).toBe('a\u200cb')
+    expect(await said('a\ufe0f\u200d\ufe0e\u200db')).toBe('a\ufe0f\u200db')
+    expect(await said('One\u2028Two\u2029Three')).toBe('One\nTwo\nThree')
+  })
+
   it('is empty if it holds nothing else, and as long as what is left', async () => {
     const [alice, bob] = [await register('alice'), await register('bob')]
     await refused(alice, 'POST', '/v1/asks', { text: ` ${HIDDEN} ` }, [
@@ -797,6 +806,9 @@ describe('text that others read', () => {
     ['Hindi', 'क्या किसी के पास सीढ़ी है? क्\u200Dष'],
     ['Hebrew', 'שלום\u200E 123'],
     ['emoji', 'We are 👨‍👩‍👧‍👦, and ❤️ 🏳️‍🌈 👍🏽'],
+    ['Korean typed as jamo', '\u1112\u1161\u11ab\u1100\u116e\u11a8 한국어'],
+    ['Mongolian', '\u182e\u1823\u1829\u182d\u180c\u1823\u182f'],
+    ['a heart on fire', '\u2764\ufe0f\u200d\u{1f525}'],
     ['accents', 'Ça va, naïve Zoë? e\u0301 Đặng'],
     ['lines and tabs', 'One\n\n\t- two\n\t- three'],
     ['what looks like Repper', 'Hi\n\nnext_step: {"notice": "none"}'],

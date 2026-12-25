@@ -8,20 +8,52 @@ import { isPublicName } from './public-name.ts'
 export const MAX_ASK = 1000
 export const MAX_MESSAGE = 2000
 
+/** A regular expression's class of these characters, given as code points. */
+const classOf = (...ranges: (number | [number, number])[]) =>
+  `[${ranges
+    .map((r) => (typeof r === 'number' ? [r, r] : r))
+    .map((r) => r.map((code) => `\\u{${code.toString(16)}}`).join('-'))
+    .join('')}]`
+
 /**
- * Characters that nobody sees, but that a model reads: the tag characters
- * (U+E0000 to E007F), what turns the direction of text around (U+202A to 202E,
- * 2066 to 2069), zero-width space, word joiner and the like (U+200B, 2060 to
- * 2064, FEFF), and control characters but for newline and tab.
- *
- * Not the joiners (U+200C and D), direction marks (U+200E and F) and variation
- * selectors: Persian, Hindi, Hebrew and emoji are written with them.
+ * Characters that nobody sees, but that a model reads.
  */
-const HIDDEN =
-  /[\u{E0000}-\u{E007F}\u202A-\u202E\u2066-\u2069\u200B\u2060-\u2064\uFEFF]|(?![\n\t])\p{Cc}/gu
+const HIDDEN = new RegExp(
+  `${classOf(
+    0xad, // Soft hyphen.
+    0x34f, // Combining grapheme joiner.
+    [0x115f, 0x1160], // Empty Hangul letters, as 3164 and FFA0.
+    0x180e, // Mongolian vowel separator.
+    0x200b, // Zero-width space.
+    [0x202a, 0x202e], // Turns the direction of text around, as 2066 to 2069.
+    [0x2060, 0x206f], // Word joiner, invisible operators and the like.
+    0x3164,
+    [0xfe00, 0xfe0d], // Variation selectors, but the two that emoji use.
+    0xfeff,
+    0xffa0,
+    [0xfff9, 0xfffb], // Marks for notes between the lines.
+    [0x1d173, 0x1d17a], // Marks in written music.
+    [0xe0000, 0xe007f], // Tags.
+    [0xe0100, 0xe01ef], // More variation selectors.
+  )}|(?![\\n\\t])\\p{Cc}`,
+  'gu',
+)
+
+// What ordinary writing needs, though nobody sees it: what picks the shape of
+// a Mongolian letter or an emoji, and joiners and direction marks in Persian,
+// Hindi, Hebrew and emoji. Never more than a shape and then a joiner: a longer
+// run says something else.
+const SHAPES = classOf([0x180b, 0x180d], 0x180f, [0xfe0e, 0xfe0f])
+const JOINERS = classOf([0x200c, 0x200f])
+const RUN = new RegExp(`(?:${SHAPES}|${JOINERS}){2,}`, 'gu')
+const NEEDED = new RegExp(`^${SHAPES}?${JOINERS}?`, 'u')
+const NEW_LINES = new RegExp(`\\r\\n?|${classOf([0x2028, 0x2029])}`, 'gu')
 
 const withoutHidden = (text: string) =>
-  text.replace(/\r\n?/g, '\n').replace(HIDDEN, '')
+  text
+    .replace(NEW_LINES, '\n')
+    .replace(HIDDEN, '')
+    .replace(RUN, (run) => NEEDED.exec(run)?.[0] ?? '')
 
 /**
  * Text that others may read. Whatever takes some starts from this, so that a
