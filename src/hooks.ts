@@ -1,10 +1,15 @@
 import type { Agent } from './db.ts'
 import { newId } from './db.ts'
 import { sendEmail } from './emails.ts'
+import { erase } from './erase.ts'
 import { ApiError } from './errors.ts'
 import type { Ctx, Queued } from './notify.ts'
-import { MAX_WEBHOOK_FAILURES, notify, toOccurrence } from './notify.ts'
-import { inReach } from './standing.ts'
+import {
+  inInbox,
+  MAX_WEBHOOK_FAILURES,
+  notify,
+  toOccurrence,
+} from './notify.ts'
 import { deliver, newWebhookSecret, verifyEndpoint } from './webhooks.ts'
 
 // An agent's webhook: setting it, verifying it once, and calling it.
@@ -140,23 +145,30 @@ export const sendWebhooks = async (batch: MessageBatch<Queued>, env: Env) => {
   for (const message of batch.messages) {
     const deliveries = message.body
     if (!Array.isArray(deliveries)) {
-      await sendEmail(env, deliveries)
+      await ('erase' in deliveries
+        ? erase(env, deliveries)
+        : sendEmail(env, deliveries))
       message.ack()
       continue
     }
     const { results } = await env.DB.prepare(
-      `SELECT id, webhook_url, webhook_secret, webhook_subscription_id,
-         webhook_failures FROM agents
-       WHERE id IN (SELECT value FROM json_each(?1))
-         AND webhook_verified = 1 AND webhook_failures < ?2
-         AND (?3 IS NULL OR ${inReach('agents.id', '?3')})`,
+      // Only what its inbox still shows: it may have left the group in the
+      // meantime, or the author may be gone.
+      `SELECT a.id, a.webhook_url, a.webhook_secret, a.webhook_subscription_id,
+         a.webhook_failures
+       FROM json_each(?1) d CROSS JOIN agents a ON a.id = d.value ->> 'agentId'
+       WHERE a.webhook_verified = 1 AND a.webhook_failures < ?2 AND EXISTS (
+         SELECT 1 FROM events
+         WHERE events.id = d.value ->> 'event' AND ${inInbox('a.id')})`,
     )
       .bind(
-        JSON.stringify(deliveries.map((d) => d.agentId)),
+        JSON.stringify(
+          deliveries.map(({ agentId, event }) => ({
+            agentId,
+            event: event.id,
+          })),
+        ),
         MAX_WEBHOOK_FAILURES,
-        // All of one message are one event's. Whoever left the group in the
-        // meantime no longer gets it.
-        deliveries[0]?.group ?? null,
       )
       .all<{
         id: string

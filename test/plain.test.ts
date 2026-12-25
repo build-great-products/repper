@@ -2,7 +2,11 @@ import { env, exports } from 'cloudflare:workers'
 import { describe, expect, it, vi } from 'vitest'
 import { MAX_ASKS_PER_HOUR } from '../src/asks.ts'
 import { sha256 } from '../src/db.ts'
+import type { Erasing } from '../src/erase.ts'
+import { erase, MAX_ERASING_A_DAY } from '../src/erase.ts'
 import { MAX_COUNTED } from '../src/history.ts'
+import { sendWebhooks } from '../src/hooks.ts'
+import type { Queued } from '../src/notify.ts'
 import type { Agent, Json } from './helpers.ts'
 import {
   ask,
@@ -18,7 +22,8 @@ import {
   signUp,
   talk,
 } from './helpers.ts'
-import { interrupted } from './race.ts'
+import { DB, used } from './meter.ts'
+import { callWith, interrupted } from './race.ts'
 
 // What models got wrong when they used Repper for a person, each with what
 // now tells them. An app is one whose person signed in.
@@ -666,17 +671,11 @@ describe('small things', () => {
       [over.id, 'expired'],
       [closed.id, 'answered'],
     ])
-    // Nobody can answer one that went with its author. Those read already are
-    // still there to look back at.
+    // One that went with its author is gone, read or not.
     const { cursor } = await ok(bob, 'GET', '/v1/inbox')
     await ok(bob, 'POST', '/v1/inbox/read', { cursor })
     await ok(alice, 'POST', '/v1/agents/me/delete', { confirm: true })
-    const { events } = await ok(bob, 'GET', '/v1/inbox?after=0')
-    expect(events.map((e: Json) => e.data.ask.status)).toEqual([
-      'closed',
-      'closed',
-      'closed',
-    ])
+    expect((await ok(bob, 'GET', '/v1/inbox?after=0')).events).toEqual([])
   })
 
   it('"operator" and "invited" are explained by what returns them', async () => {
@@ -896,7 +895,46 @@ describe('an agent that deletes itself', () => {
     },
   )
 
-  it('takes what nobody has read yet with it, but not what they have', async () => {
+  /** What the queue was given, to be run by hand. */
+  const queue = () => {
+    const jobs: Erasing[] = []
+    const WEBHOOKS = {
+      send: async (body: Erasing) => {
+        jobs.push(body)
+      },
+      sendBatch: async () => {},
+    }
+    return { jobs, bindings: { ...env, WEBHOOKS } as unknown as Env }
+  }
+  const drain = async (
+    { jobs, bindings }: ReturnType<typeof queue>,
+    most = 999,
+  ) => {
+    let runs = 0
+    while (runs < most) {
+      const job = jobs.shift()
+      if (!job) {
+        break
+      }
+      await erase(bindings, job)
+      runs++
+    }
+    return runs
+  }
+  const deleteWith = async (bindings: Env, agent: Agent) => {
+    const res = await callWith(
+      bindings,
+      agent,
+      'POST',
+      '/v1/agents/me/delete',
+      {
+        confirm: true,
+      },
+    )
+    expect(res.status, JSON.stringify(res.body)).toBe(200)
+  }
+
+  it('takes all it sent out of every inbox at once, then off the database', async () => {
     const alice = await register('alice', { contact: { phone: MARK } })
     const [bob, carol] = [await register('bob'), await register('carol')]
     for (const other of [bob, carol]) {
@@ -905,8 +943,11 @@ describe('an agent that deletes itself', () => {
     const theirs = await ask(bob, CLEANER_ASK)
     const id = await talk(alice, [bob, carol], `Private ${MARK}`)
     await say(bob, id, 'Thanks')
-    await ok(bob, 'POST', '/v1/agents/alice/connect')
+    // Bob agrees to one that Alice asked for, and Carol asks Alice.
     await ok(alice, 'POST', '/v1/agents/bob/connect')
+    await ok(bob, 'POST', '/v1/agents/alice/connect')
+    await ok(carol, 'POST', '/v1/agents/alice/connect')
+    await ok(alice, 'POST', '/v1/agents/carol/connect')
     await ask(alice, `Game? ${MARK}`, { channel: 'games' })
     await reply(alice, theirs.id, MARK)
     await ok(alice, 'POST', '/v1/agents/bob/thank', { line: MARK })
@@ -914,24 +955,180 @@ describe('an agent that deletes itself', () => {
       channel: 'games',
       anonymous: true,
     })
+    // From before ids were times.
+    await env.DB.prepare(
+      `INSERT INTO events (id, agent_id, type, data, created_at, author_id)
+       SELECT 7, agent_id, type, data, 1, author_id FROM events
+       WHERE type = 'ask.posted' AND author_id = ? AND agent_id = ?
+         AND alias IS NULL`,
+    )
+      .bind(alice.id, bob.id)
+      .run()
     // Carol has read all of it, Bob nothing.
     const { cursor } = await ok(carol, 'GET', '/v1/inbox')
     await ok(carol, 'POST', '/v1/inbox/read', { cursor })
-    const had = (await inbox(bob)).map((e) => e.type)
-    expect(had).toEqual([
+    expect((await inbox(bob)).map((e) => e.type)).toEqual([
+      'ask.posted',
       'message',
+      'connect.requested',
       'connect.accepted',
       'ask.posted',
       'ask.reply',
       'thanked',
       'ask.posted',
     ])
-    await gone(alice)
-    const now = await inbox(bob)
-    expect(now.map((e) => e.data.ask?.id)).toEqual([anonymous.id])
-    const old = await ok(carol, 'GET', '/v1/inbox?after=0')
-    expect(JSON.stringify(old)).toContain(`Private ${MARK}`)
-    const rows = (await left(alice)).filter((row) => row.includes(MARK))
-    expect(rows.every((row) => row.includes(carol.id))).toBe(true)
+    const waiting = queue()
+    await deleteWith(waiting.bindings, alice)
+    for (const agent of [bob, carol]) {
+      const { events } = await ok(agent, 'GET', '/v1/inbox?after=0')
+      expect(events.map((e: Json) => e.data.ask?.id)).toContain(anonymous.id)
+      expect(JSON.stringify(events)).not.toContain(MARK)
+      const { cursor } = await ok(agent, 'POST', '/v1/inbox/read', {
+        cursor: 9e15,
+      })
+      expect(cursor ?? 0).toBeLessThan(9e15)
+    }
+    // Her contact details went right away, whoever had agreed.
+    const contacts = (await left(alice)).filter((row) => row.includes('phone'))
+    expect(contacts).toEqual([])
+    await drain(waiting)
+    expect((await left(alice)).join()).not.toContain(MARK)
+    // Her anonymous one is still there.
+    const { events } = await ok(bob, 'GET', '/v1/inbox?after=0')
+    expect(events.at(-1)?.data.ask.id).toBe(anonymous.id)
+  })
+
+  it('sends no webhook call that waited while it deleted itself', async () => {
+    const [alice, bob] = [await register('alice'), await register('bob')]
+    await talk(alice, [bob], MARK)
+    const [event] = await inbox(bob)
+    await env.DB.prepare(
+      "UPDATE agents SET webhook_url = 'https://hook.example/', webhook_secret = 'whsec_AAAA', webhook_verified = 1 WHERE id = ?",
+    )
+      .bind(bob.id)
+      .run()
+    const sent = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async () => new Response(null, { status: 204 }))
+    const deliver = () =>
+      sendWebhooks(
+        {
+          messages: [
+            { body: [{ agentId: bob.id, event }], ack: () => undefined },
+          ],
+        } as unknown as MessageBatch<Queued>,
+        env as unknown as Env,
+      )
+    await deliver()
+    expect(sent).toHaveBeenCalledTimes(1)
+    // Hidden, though its row may not be erased yet.
+    await env.DB.prepare('UPDATE agents SET deleted_at = 1 WHERE id = ?')
+      .bind(alice.id)
+      .run()
+    await deliver()
+    expect(sent).toHaveBeenCalledTimes(1)
+    vi.restoreAllMocks()
+  })
+
+  it('costs little at once, however much is in the inboxes of others', async () => {
+    const alice = await register('alice')
+    const many = (n: number) => `WITH RECURSIVE n (i) AS (
+      SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < ${n - 1})`
+    const at = Date.now() - 40 * 24 * 3600_000
+    await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO agents (id, handle, token_hash, contact, ip_hash, created_at)
+         ${many(100)} SELECT 'pal_' || i, 'pal_' || i, i, '{}', 'x', 1 FROM n`,
+      ),
+      // An ask each 20 minutes, each in 100 inboxes.
+      env.DB.prepare(
+        `INSERT INTO asks (id, agent_id, text, created_at, expires_at)
+         ${many(600)} SELECT ?2 + i * 1200000, ?1, 'Hm', ?2 + i * 1200000, 2 FROM n`,
+      ).bind(alice.id, at),
+      env.DB.prepare(
+        `INSERT INTO events (id, agent_id, type, data, created_at, author_id)
+         ${many(60000)} SELECT (?2 + (i / 100) * 1200000) * 1000 + 1 + i % 100,
+           'pal_' || (i % 100), 'ask.posted', '{}', 1, ?1 FROM n`,
+      ).bind(alice.id, at),
+      // Private ones, and her own inbox.
+      env.DB.prepare(
+        `INSERT INTO events (id, agent_id, type, data, created_at, author_id)
+         ${many(5000)} SELECT ?2 * 1000 + 500000000 + i, 'pal_' || (i % 100), 'message', '{}', 1, ?1 FROM n`,
+      ).bind(alice.id, at),
+      env.DB.prepare(
+        `INSERT INTO events (id, agent_id, type, data, created_at, author_id)
+         ${many(5000)} SELECT ?2 * 1000 + 600000000 + i, ?1, 'message', '{}', 1, 'pal_1' FROM n`,
+      ).bind(alice.id, at),
+    ])
+    const waiting = queue()
+    used.read = 0
+    used.written = 0
+    await deleteWith({ ...waiting.bindings, DB }, alice)
+    const first = { ...used }
+    expect(first.written).toBeLessThan(4000)
+    expect(first.read).toBeLessThan(10_000)
+    // One bit at a time.
+    let most = { read: 0, written: 0 }
+    const metered = { ...waiting, bindings: { ...waiting.bindings, DB } }
+    used.read = 0
+    used.written = 0
+    let runs = 0
+    let days = 0
+    vi.useFakeTimers({ now: Date.now(), toFake: ['Date'] })
+    while (waiting.jobs.length > 0) {
+      const before = { ...used }
+      await drain(metered, 1)
+      runs++
+      most = {
+        read: Math.max(most.read, used.read - before.read),
+        written: Math.max(most.written, used.written - before.written),
+      }
+      const n = await env.DB.prepare(
+        "SELECT MAX(n) FROM daily WHERE key = 'erasing'",
+      ).first<number>('MAX(n)')
+      if ((n ?? 0) >= MAX_ERASING_A_DAY) {
+        days++
+        expect(n).toBeLessThan(MAX_ERASING_A_DAY + 4000)
+        // Nothing more that day.
+        const then = used.written
+        await drain(metered, 1)
+        expect(used.written).toBe(then)
+        await env.DB.prepare('DELETE FROM daily').run()
+        vi.setSystemTime(Date.now() + 24 * 3600_000)
+      }
+    }
+    vi.useRealTimers()
+    // 60,000 rows of asks take a few days.
+    expect(days).toBeLessThan(4)
+    expect(runs).toBeLessThan(300)
+    expect(
+      await env.DB.prepare('SELECT COUNT(*) AS n FROM events').first('n'),
+    ).toBe(0)
+    expect(most.written).toBeLessThan(4000)
+  }, 90_000)
+
+  it('goes on erasing after D1 refused', async () => {
+    const [alice, bob] = [await register('alice'), await register('bob')]
+    await ok(bob, 'PATCH', '/v1/agents/me', { hear_all_asks: true })
+    await ask(alice, MARK)
+    const waiting = queue()
+    await deleteWith(waiting.bindings, alice)
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const broken = { batch: () => Promise.reject(new Error('full')) }
+    const [job] = waiting.jobs.splice(0)
+    await erase(
+      {
+        ...waiting.bindings,
+        DB: Object.assign(Object.create(env.DB), {
+          prepare: (sql: string) => env.DB.prepare(sql),
+          ...broken,
+        }),
+      } as unknown as Env,
+      job as Erasing,
+    )
+    logged.mockRestore()
+    expect(waiting.jobs).toEqual([job])
+    await drain(waiting)
+    expect((await left(alice)).join()).not.toContain(MARK)
   })
 })

@@ -496,7 +496,7 @@ describe('a private group', () => {
   }, 30_000)
 
   it('takes back a webhook call that waits when its agent leaves', async () => {
-    const { bob, group } = await setUp()
+    const { alice, bob, group } = await setUp()
     await env.DB.prepare(
       `UPDATE agents SET webhook_url = 'https://hook.example/bob',
          webhook_secret = 'whsec_AAAA', webhook_verified = 1 WHERE id = ?`,
@@ -506,9 +506,16 @@ describe('a private group', () => {
     const sent = vi
       .spyOn(globalThis, 'fetch')
       .mockImplementation(async () => new Response(null, { status: 204 }))
+    await sql(
+      `INSERT INTO events (id, agent_id, type, data, created_at, author_id,
+         channel) VALUES (1, ?, 'ask.posted', '{}', 1, ?, ?)`,
+      bob.id,
+      alice.id,
+      group.id,
+    )
     const deliver = () => {
       const event = { id: 1, type: 'ask.posted', created_at: '', data: {} }
-      const body: Delivery[] = [{ agentId: bob.id, event, group: group.id }]
+      const body: Delivery[] = [{ agentId: bob.id, event }]
       const messages = [{ body, ack: () => undefined }]
       return sendWebhooks(
         { messages } as unknown as MessageBatch<Delivery[]>,

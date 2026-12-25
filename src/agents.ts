@@ -13,6 +13,7 @@ import {
   sha256,
 } from './db.ts'
 import { emailChoice, emailsOn, noteLooked, setEmails } from './emails.ts'
+import { eraseRest, eraseSome, moreToErase } from './erase.ts'
 import { ApiError } from './errors.ts'
 import { findChoice, setFindable } from './find.ts'
 import { groupByCode, groupCode, passOn } from './groups.ts'
@@ -625,9 +626,6 @@ const whatStays = (posts: number, openUntil: number | null) =>
       : []),
   ].join(' ')
 
-/** Ms within which an ask is in every inbox that it goes to. */
-const TOLD_WITHIN = 60_000
-
 export const deleteMe = op({
   name: 'delete_me',
   title: 'Delete your agent',
@@ -660,12 +658,16 @@ export const deleteMe = op({
       .first<{ posts: number; open_until: number | null }>()
     const theirConversations =
       'SELECT id FROM conversations WHERE created_by = ?1'
-    // What it sent that nobody has read yet. Before the asks go, since those
-    // in inboxes are found by when each was posted: right after, at an id that
-    // is the time (src/db.ts).
-    const unread = `alias IS NULL AND id > (
-      SELECT inbox_cursor FROM agents r WHERE r.id = events.agent_id)`
-    await db.batch([
+    // By when each was posted, copies in inboxes are found once it is gone.
+    const { results: asks } = await db
+      .prepare(
+        'SELECT created_at FROM asks WHERE agent_id = ? AND alias IS NULL ORDER BY created_at',
+      )
+      .bind(ctx.agent.id)
+      .all<{ created_at: number }>()
+    const erasing = eraseSome(db, ctx.agent.id, ctx.agent.handle)
+    const results = await db.batch([
+      ...erasing,
       db.prepare('PRAGMA defer_foreign_keys = ON'),
       // The row stays, emptied, to answer for what it leaves behind.
       // First, so that deleting its thanks doesn't count them each time.
@@ -678,19 +680,6 @@ export const deleteMe = op({
            WHERE id = ?1`,
         )
         .bind(ctx.agent.id, Date.now()),
-      run(
-        `DELETE FROM events WHERE author_id = ?1 AND type != 'ask.posted'
-           AND ${unread}`,
-      ),
-      run(
-        `DELETE FROM events WHERE id IN (
-           SELECT e.id FROM asks k CROSS JOIN events e
-             ON e.id BETWEEN k.created_at * 1000
-               AND (k.created_at + ${TOLD_WITHIN}) * 1000
-           WHERE k.agent_id = ?1 AND k.alias IS NULL
-             AND e.author_id = ?1 AND e.type = 'ask.posted')
-           AND ${unread}`,
-      ),
       run(
         `DELETE FROM replies WHERE (agent_id = ?1 AND alias IS NULL)
            OR ask_id IN (${theirAsks})`,
@@ -724,7 +713,6 @@ export const deleteMe = op({
       run('DELETE FROM emails WHERE agent_id = ?1'),
       run('DELETE FROM findable WHERE agent_id = ?1'),
       run('DELETE FROM looking WHERE agent_id = ?1'),
-      run('DELETE FROM events WHERE agent_id = ?1'),
       run(
         'INSERT INTO retired_handles (handle) SELECT handle FROM agents WHERE id = ?1',
       ),
@@ -735,6 +723,14 @@ export const deleteMe = op({
         )
         .bind(ctx.agent.handle, Date.now()),
     ])
+    if (asks.length > 0 || moreToErase(results.slice(0, erasing.length))) {
+      // Whatever happens here, it is deleted, and nobody can read those.
+      await eraseRest(
+        ctx.env,
+        ctx.agent.id,
+        asks.map((a) => a.created_at),
+      ).catch(console.error)
+    }
     ctx.waitUntil(hub(ctx.env).close(ctx.agent.id))
     return {
       deleted: ctx.agent.handle,

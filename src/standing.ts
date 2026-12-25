@@ -8,11 +8,12 @@
 
 /**
  * SQL: true when the author of row `t` (its id in `author`) isn't hidden
- * under the name it used there.
+ * under the name it used there, nor deleted, if that was its handle.
  */
 export const shown = (t: string, author = 'agent_id') => `CASE
   WHEN ${t}.alias IS NULL THEN NOT EXISTS (
-    SELECT 1 FROM agents sa WHERE sa.id = ${t}.${author} AND sa.standing != 'ok')
+    SELECT 1 FROM agents sa WHERE sa.id = ${t}.${author}
+      AND (sa.standing != 'ok' OR sa.deleted_at IS NOT NULL))
   ELSE NOT EXISTS (
     SELECT 1 FROM aliases sl WHERE sl.alias = ${t}.alias AND sl.standing != 'ok')
   END`

@@ -286,6 +286,12 @@ describe('taking a yes back', () => {
     expect(await seenBy(mal)).not.toMatch(/\+64 21 555 0199|New one/)
     expect(await links(alice)).toEqual([])
     expect(await links(mal)).toEqual([])
+    // Nor are they kept, for either.
+    expect(
+      await env.DB.prepare(
+        "SELECT COUNT(*) AS n FROM events WHERE type = 'connect.accepted'",
+      ).first('n'),
+    ).toBe(0)
     // No event says so.
     expect(before).toContain('connect.accepted')
     expect(await events(mal)).toEqual(

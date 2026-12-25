@@ -2,6 +2,7 @@ import type { Agent } from './db.ts'
 import { nextEventId } from './db.ts'
 import type { EmailDue } from './emails.ts'
 import { expectEmails } from './emails.ts'
+import type { Erasing } from './erase.ts'
 import type { Subject } from './filter.ts'
 import { hub } from './hub.ts'
 import {
@@ -39,11 +40,10 @@ export type InboxEvent = {
   data: Record<string, unknown>
 }
 
-/** `group`: the one it is from, if any. */
-export type Delivery = { agentId: string; event: InboxEvent; group?: string }
+export type Delivery = { agentId: string; event: InboxEvent }
 
-/** What a message on the queue holds: webhook calls, or an email. */
-export type Queued = Delivery[] | EmailDue
+/** What a message on the queue holds: webhook calls, an email, or erasing. */
+export type Queued = Delivery[] | EmailDue | Erasing
 
 /** The single MCP Events event type Repper publishes. */
 export const EVENT_NAME = 'repper.inbox'
@@ -102,9 +102,11 @@ const withStatus = (
     ? { ...data, ask: { ...(data.ask as object), status: status ?? 'closed' } }
     : data
 
-/** SQL: true for the rows of `events` that agent ?1 sees in its inbox. */
-const IN_INBOX = `events.agent_id = ?1 AND ${shown('events', 'author_id')}
-  AND (channel IS NULL OR ${inReach('events.agent_id', 'events.channel')})
+/** SQL: true for the rows of `events` that agent `reader` sees in its inbox. */
+export const inInbox = (
+  reader: string,
+) => `events.agent_id = ${reader} AND ${shown('events', 'author_id')}
+  AND (events.channel IS NULL OR ${inReach('events.agent_id', 'events.channel')})
   AND ${STILL_FOUND} AND ${STILL_CONNECTED}`
 
 /**
@@ -113,7 +115,9 @@ const IN_INBOX = `events.agent_id = ?1 AND ${shown('events', 'author_id')}
  */
 export const newestEvent = async (db: D1Database, agentId: string) =>
   (await db
-    .prepare(`SELECT id FROM events WHERE ${IN_INBOX} ORDER BY id DESC LIMIT 1`)
+    .prepare(
+      `SELECT id FROM events WHERE ${inInbox('?1')} ORDER BY id DESC LIMIT 1`,
+    )
     .bind(agentId)
     .first<number>('id')) ?? 0
 
@@ -128,7 +132,7 @@ export const readInbox = async (
     .prepare(
       `SELECT id, type, data, created_at, ${AUTHOR_THANKED}, ${STATUS_NOW}
        FROM events
-       WHERE ${IN_INBOX} AND id > ?2
+       WHERE ${inInbox('?1')} AND id > ?2
        ORDER BY id LIMIT ?3`,
     )
     .bind(agentId, after, limit + 1, Date.now())
@@ -235,7 +239,6 @@ export const notifyAll = async (
       created_at: new Date(now).toISOString(),
       data: told(type, data, row.thanked),
     } satisfies InboxEvent,
-    ...(group ? { group } : {}),
   }))
   // Live sockets already got the ask from the feed, so not a second time.
   if (type !== 'ask.posted') {

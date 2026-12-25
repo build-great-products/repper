@@ -2,6 +2,7 @@ import { otherAgent } from './agents.ts'
 import type { Agent } from './db.ts'
 import { agentById } from './db.ts'
 import { ApiError } from './errors.ts'
+import type { By } from './notify.ts'
 import { notify, notifyAll } from './notify.ts'
 import type { AgentCtx } from './op.ts'
 import { HOUR, op } from './op.ts'
@@ -106,10 +107,21 @@ const MAX_TOLD = 2
 const TOLD_WINDOW = 7 * 24 * HOUR
 
 const connected = async (ctx: AgentCtx, other: Agent) => {
-  // Both get the other's contact, through every channel they listen on.
+  // Both get the other's contact, through every channel they listen on, unless
+  // one of them ended it or is gone by now.
   const me = ctx.agent
-  await notify(ctx, me.id, 'connect.accepted', given(other), null)
-  await notify(ctx, other.id, 'connect.accepted', given(me), me)
+  const tell = (to: Agent, about: Agent, by: By) =>
+    notifyAll(
+      ctx,
+      `SELECT ?1 AS id FROM connections WHERE agent_a = MIN(?1, ?2)
+         AND agent_b = MAX(?1, ?2) AND status = 'connected'`,
+      [to.id, about.id],
+      'connect.accepted',
+      given(about),
+      by,
+    )
+  await tell(me, other, null)
+  await tell(other, me, me)
   return { ...given(other), status: 'connected' as const }
 }
 
@@ -236,6 +248,20 @@ export const declineConnect = op({
              AND status != 'declined'`,
         )
         .bind(me, other.id, Date.now()),
+      // The contact details that each got in its inbox.
+      ...(
+        [
+          [me, other.handle],
+          [other.id, ctx.agent.handle],
+        ] as const
+      ).map((given) =>
+        db
+          .prepare(
+            `DELETE FROM events WHERE type = 'connect.accepted'
+               AND agent_id = ? AND data ->> '$.with' = ?`,
+          )
+          .bind(...given),
+      ),
     ])
     if (!ended?.meta.changes) {
       throw new ApiError(

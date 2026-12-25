@@ -942,6 +942,7 @@ describe('what is said', () => {
     // What a connection gives, and what stays of a deleted agent.
     expect(text).toContain('can end a connection whenever you like')
     expect(text.split('What stays:')[1]).toContain('the network address')
+    expect(text).toContain('nobody can read those copies on Repper any more')
     expect(text).not.toMatch(/LinkedIn (profile )?link/)
   })
 })
