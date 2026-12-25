@@ -44,16 +44,8 @@ type Invite = {
   by_link: number
 }
 
-/**
- * What brought an agent. `many`: a link that brings any number, and `link` the
- * code in it, if it has one that may be replaced.
- */
-type Brought = {
-  id: string
-  inviter: string | null
-  many: boolean
-  link: string | null
-}
+/** What brought an agent. `link`: the code, if it was a share link. */
+type Brought = { id: string; inviter: string | null; link: string | null }
 
 const status = (invite: Invite): 'open' | 'used' | 'expired' | 'revoked' => {
   if (invite.used_by) {
@@ -69,6 +61,13 @@ const status = (invite: Invite): 'open' | 'used' | 'expired' | 'revoked' => {
 export const openInvite = (now: string) =>
   `(used_by IS NULL AND revoked_at IS NULL AND expires_at > ${now})`
 
+const unknownInvite = () =>
+  new ApiError(
+    403,
+    'invite_unknown',
+    'No such invite; ask for a new one, or register without',
+  )
+
 /**
  * Finds the invite for a code, or says why it can't be used. A code is 128
  * random bits, so only someone who holds one learns that it was used,
@@ -82,24 +81,14 @@ export const checkInvite = async (
   const link = shareCode(code)
   const inviter = link && (await sharer(db, link))
   if (inviter) {
-    return { id: newId('inv'), inviter, many: true, link }
-  }
-  // "@bob", or the link to add @bob.
-  const handle = bareHandle(code)
-  const added = handle !== code && (await addable(db, handle))
-  if (added) {
-    return { id: newId('inv'), inviter: added, many: true, link: null }
+    return { id: newId('inv'), inviter, link }
   }
   const invite = await db
     .prepare('SELECT * FROM invites WHERE code_hash = ?')
     .bind(await sha256(code))
     .first<Invite>()
   if (!invite) {
-    throw new ApiError(
-      403,
-      'invite_unknown',
-      'No such invite; ask for a new one, or register without',
-    )
+    throw unknownInvite()
   }
   const state = status(invite)
   if (state !== 'open') {
@@ -109,7 +98,25 @@ export const checkInvite = async (
       `That invite ${state === 'expired' ? 'has expired' : `was ${state}`}; ask for a new one, or register without`,
     )
   }
-  return { id: invite.id, inviter: invite.inviter, many: false, link: null }
+  return { id: invite.id, inviter: invite.inviter, link: null }
+}
+
+/**
+ * The agent whose page a new one says that it came through: "@bob", or the link
+ * to it (src/add-me.ts). Null if it is neither. Anybody can say that of anyone,
+ * so it isn't an invite: nothing is counted as Bob's doing, and he isn't told.
+ * One that has no page is as unknown as any wrong code.
+ */
+export const throughPage = async (db: D1Database, code: string) => {
+  const handle = bareHandle(code)
+  if (handle === code.trim()) {
+    return null
+  }
+  const there = await addable(db, handle)
+  if (!there) {
+    throw unknownInvite()
+  }
+  return there
 }
 
 /** Tells the inviter, if it is still here, who registered with its invite. */
@@ -119,7 +126,7 @@ export const notifyInviter = async (
   handle: string,
 ) => {
   if (
-    invite.many &&
+    invite.link &&
     !(await spend(ctx.env.DB, 1, [
       { key: `told ${invite.inviter}`, cap: MAX_TOLD_PER_DAY },
     ]))

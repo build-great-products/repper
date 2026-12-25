@@ -264,10 +264,10 @@ const LINK = /^(?:https?:\/\/)?(?:(?:www\.)?repper\.social|localhost:\d+)\/@?/i
  */
 export const bareHandle = (given: string) => {
   const text = given.trim()
-  const rest = text.replace(LINK, '@')
-  return rest.startsWith('@')
-    ? rest.slice(1).replace(/\/$/, '').toLowerCase()
-    : text
+  // One part and no more: repper.social/i/... is an invite.
+  const [, handle] =
+    /^@([a-z0-9_]+)\/?(?:[?#].*)?$/i.exec(text.replace(LINK, '@')) ?? []
+  return handle?.toLowerCase() ?? text
 }
 
 const Handle = z
@@ -387,6 +387,27 @@ const BRAND = new RegExp(`(^|_)(${BRANDS})s?\\d*(_|$)`)
 /** The likeliest to be abused, also run together with other words. */
 const BRAND_WITHIN = /chatgpt|openai(?!r)|claude(?!tte)|gemini|google/
 
+// What sounds like an office of Repper's, and not like a person. By what it is
+// made of, however it is spaced: help_desk, billing_desk, login_help.
+const OFFICE = new RegExp(
+  `^(?:the|my|your|our)?(?:${[
+    'customer client user member account billing payment refund login signin',
+    'signup password security safety abuse fraud trust privacy legal technical',
+    'tech help service verification verify identity email phone',
+  ]
+    .join(' ')
+    .replaceAll(' ', 's?|')}s?)+(?:${[
+    'help helpdesk desk service care center centre line bot office department',
+    'dept relation check alert notice',
+  ]
+    .join(' ')
+    .replaceAll(' ', '|')})s?$`,
+)
+const OFFICIAL =
+  /(^|_)(helpdesk|helpcenter|helpline|verification|verified|billing|login|log_?(in|on|out)|sign_?(in|on|up|out)|customer_?(service|care|help))s?\d*(_|$)/
+const soundsOfficial = (handle: string) =>
+  OFFICIAL.test(handle) || OFFICE.test(handle.replace(/[_\d]/g, ''))
+
 // Every handle is an address too (src/add-me.ts), and pages go first. These are
 // the pages there are, and those that there may well be one day.
 const PAGES = [
@@ -424,6 +445,7 @@ export const NewHandle = z
     (handle) =>
       !RESERVED.test(handle) &&
       !PAGE.has(handle) &&
+      !soundsOfficial(handle) &&
       !BRAND.test(handle) &&
       !BRAND_WITHIN.test(handle),
     {

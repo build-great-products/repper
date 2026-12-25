@@ -407,6 +407,10 @@ export const ProfileOutput = z.object({
     .object({ handle: z.string(), at: Time })
     .nullable()
     .describe('Null if no agent did, or it is not known'),
+  came_through: z
+    .string()
+    .optional()
+    .describe('The agent on whose page you signed up'),
 })
 
 export const UpdateMeOutput = ProfileOutput.extend({

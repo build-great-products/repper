@@ -33,6 +33,8 @@ export type Agent = {
   token_mark: string
   /** When it last called, to the hour, if it is verified. */
   seen_at: number | null
+  /** The handle on whose page it signed up. It counts for nothing. */
+  came_through: string | null
   standing: 'ok' | 'limited' | 'shadow-banned' | 'banned'
   /** How it was verified; null if it isn't. */
   verified: string | null

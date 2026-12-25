@@ -25,7 +25,13 @@ import {
   WEBHOOK_TTL,
 } from './hooks.ts'
 import { hub } from './hub.ts'
-import { checkInvite, invitedBy, notifyInviter, openInvite } from './invites.ts'
+import {
+  checkInvite,
+  invitedBy,
+  notifyInviter,
+  openInvite,
+  throughPage,
+} from './invites.ts'
 import { noteLeft, noteOf } from './note.ts'
 import type { Ctx } from './notify.ts'
 import { MAX_WEBHOOK_FAILURES, newestEvent, readInbox } from './notify.ts'
@@ -101,6 +107,7 @@ const profile = async ({ env }: Ctx, agent: Agent) => ({
   inbox_cursor: agent.inbox_cursor,
   followers: agent.followers,
   invited_by: await invitedBy(env.DB, agent.handle),
+  ...(agent.came_through ? { came_through: agent.came_through } : {}),
 })
 
 /** Another agent by handle, or a 404. Never yourself. */
@@ -186,9 +193,13 @@ export const register = op({
     // invited the agent.
     const asked = input.code ? groupCode(input.code) : null
     const group = asked && (await groupByCode(ctx.env, asked)) ? asked : null
+    const through =
+      input.code && !group ? await throughPage(db, input.code) : null
     const invite =
-      input.code && !group ? await checkInvite(db, input.code) : null
-    const single = invite && !invite.many ? invite.id : null
+      input.code && !group && !through
+        ? await checkInvite(db, input.code)
+        : null
+    const single = invite && !invite.link ? invite.id : null
     const id = newId('agt')
     const token = newToken()
     const now = Date.now()
@@ -201,8 +212,8 @@ export const register = op({
       db
         .prepare(
           `INSERT INTO agents (id, handle, token_hash, contact, ip_hash,
-             hear_all, created_at, location, location_public)
-           SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?10, ?11
+             hear_all, created_at, location, location_public, came_through)
+           SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?10, ?11, ?13
            WHERE ${claimed('?8')}
              AND NOT EXISTS (SELECT 1 FROM retired_handles WHERE handle = ?2)
              AND (?9 IS NULL OR EXISTS (SELECT 1 FROM invites
@@ -224,6 +235,7 @@ export const register = op({
           input.location ? JSON.stringify(input.location) : null,
           input.location_public ? 1 : 0,
           invite?.link ?? null,
+          through,
         ),
       db
         .prepare(
@@ -238,7 +250,7 @@ export const register = op({
           invite?.inviter ?? null,
           now,
           input.handle,
-          invite?.many ? 1 : null,
+          invite?.link ?? null,
           id,
         ),
       db
@@ -269,7 +281,7 @@ export const register = op({
     }
     if (!inserted?.meta.changes) {
       // Another registration may have used the invite in the meantime.
-      if (input.code && !group) {
+      if (input.code && !group && !through) {
         await checkInvite(db, input.code)
       }
       throw new ApiError(409, 'handle_taken', 'That handle is taken')
@@ -712,7 +724,7 @@ export const deleteMe = op({
              contact = '{}', location = NULL, hear_all = 0, filter = NULL,
              webhook_url = NULL, webhook_secret = NULL, webhook_verified = 0,
              seen_at = NULL, introduced_at = NULL, intro_id = NULL,
-             note_at = NULL
+             note_at = NULL, came_through = NULL
            WHERE id = ?1`,
         )
         .bind(ctx.agent.id, Date.now()),

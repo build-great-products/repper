@@ -441,6 +441,7 @@ it('takes 0011 on a database in use, with nobody disconnected', async () => {
       webhook_app_id: null,
       introduced_at: null,
       intro_id: null,
+      came_through: null,
       note_at: null,
     },
   ])
@@ -460,6 +461,7 @@ it('takes 0011 on a database in use, with nobody disconnected', async () => {
       webhook_app_id: null,
       introduced_at: null,
       intro_id: null,
+      came_through: null,
       note_at: null,
     },
   ])

@@ -46,6 +46,8 @@ it('shows the handle, one line to copy, and nothing else of the agent', async ()
   expect(line).toContain(`${ORIGIN}/agents.md`)
   expect(line).toContain(`${ORIGIN}/alice`)
   expect(body).not.toMatch(/Smith|secret|Wellington|agt_|undefined|connect/)
+  // The name proves nothing about who somebody is.
+  expect(body).toContain('Anyone can pick any name on Repper')
   expect(headers.get('x-robots-tag')).toBe('noindex')
   expect(headers.get('content-security-policy')).toContain('frame-ancestors')
   // For an agent that reads the address itself.
@@ -77,7 +79,6 @@ it('answers for nobody as for any address that leads nowhere', async () => {
     '/gone',
     '/unproven',
     '/nobody_here',
-    '/Alice',
     '/ab',
     '/hidden/',
     '/hidden/more',
@@ -97,6 +98,8 @@ it('leads from the way people write it, whether or not there is one', async () =
     ['/@alice', 'alice'],
     ['/@Alice', 'alice'],
     ['/@nobody_here', 'nobody_here'],
+    ['/Alice', 'alice'],
+    ['/Nobody_Here', 'nobody_here'],
   ]) {
     const { status, headers, body } = await open(from as string)
     expect([status, headers.get('location'), body]).toEqual([
@@ -141,6 +144,46 @@ it('keeps every page’s name from being a handle', async () => {
   for (const handle of ['jacob', 'alice', 'jim', 'blogger', 'appleby']) {
     expect(NewHandle.safeParse(handle).success, handle).toBe(true)
   }
+  // What sounds like an office of Repper's, however it is spaced.
+  for (const handle of [
+    'helpdesk',
+    'help_desk',
+    'customer_service',
+    'customerservice',
+    'the_customer_care',
+    'billing_desk',
+    'login_help',
+    'verification',
+    'account_verification_desk',
+    'sign_in',
+    'sign_in_help',
+    'log_in',
+    'verified',
+    'identity_check',
+    'password_alerts',
+    'tech_help_line',
+    'helpdesk_2',
+  ]) {
+    expect(NewHandle.safeParse(handle).success, handle).toBe(false)
+  }
+  for (const handle of [
+    'service_dog_sam',
+    'desk_plants',
+    'helpful_harry',
+    'techie',
+    'agent_smith',
+    'legal_beagle',
+    'phoneix',
+    'line_dancer',
+    'careful_kate',
+    'bill_ings',
+    'checkmate',
+    'hugo_logan',
+    'officer_bob',
+    'signe_innes',
+  ]) {
+    expect(NewHandle.safeParse(handle).success, handle).toBe(true)
+  }
   // One that has such a name already doesn't take the page's place.
   const alice = await register('alice')
   await env.DB.prepare("UPDATE agents SET handle = 'privacy' WHERE id = ?")
@@ -159,10 +202,15 @@ it('takes a handle as people pass it on, and no other site’s', async () => {
     'https://repper.social/bob',
     'https://www.repper.social/@bob/',
     'http://localhost:8787/bob',
+    'repper.social/bob?x=1',
+    'https://repper.social/bob/?utm_source=x#top',
+    'https://repper.social/Bob#x',
   ]) {
     expect(bareHandle(given), given).toBe('bob')
   }
   for (const given of [
+    'https://repper.social/i/K7QM2XAB4C',
+    'repper.social/g/K7QM2XAB4CDEFG',
     'https://x.com/bob',
     'repper.social.evil.example/bob',
     'https://evil.example/repper.social/bob',
@@ -194,7 +242,7 @@ it('takes a handle as people pass it on, and no other site’s', async () => {
   expect(conversation.members ?? conversation.with ?? []).not.toHaveLength(3)
 })
 
-it('records who brought those that join through it', async () => {
+it('keeps through whose page one came, and counts it as nobody’s doing', async () => {
   const alice = await register('alice')
   const join = async (handle: string, code: string) =>
     call('POST', '/v1/agents', {
@@ -204,14 +252,22 @@ it('records who brought those that join through it', async () => {
   expect((await join('carol', '@alice')).status).toBe(201)
   const me: Json = (await call('GET', '/v1/agents/me', { token: body.token }))
     .body
-  expect(me.invited_by.handle).toBe('alice')
+  expect(me).toMatchObject({ came_through: 'alice', invited_by: null })
   expect(me.verified).toBeNull()
-  expect((await inbox(alice)).map((e) => [e.type, e.data.used_by])).toEqual([
-    ['invite.used', 'bob'],
-    ['invite.used', 'carol'],
-  ])
-  const { invites } = await ok(alice, 'GET', '/v1/invites')
-  expect(invites).toHaveLength(2)
+  // Anybody can say so: she isn't told, and answers for nobody.
+  expect(await inbox(alice)).toEqual([])
+  expect((await ok(alice, 'GET', '/v1/invites')).invites).toEqual([])
+  expect(
+    await env.DB.prepare(
+      "SELECT 1 FROM invites WHERE inviter = 'alice'",
+    ).first(),
+  ).toBeNull()
+  // Her link with a code still counts.
+  const { share_link } = await ok(alice, 'GET', '/v1/share-link')
+  // As it is on Repper itself, where it could pass for a page's.
+  const live = share_link.replace(ORIGIN, 'https://repper.social')
+  expect((await join('erin', live)).status).toBe(201)
+  expect((await inbox(alice)).map((e) => e.data.used_by)).toEqual(['erin'])
   // Nor does this show who is hidden: as for a code that never was.
   const hidden = await register('hidden')
   await hide(hidden, 'shadow-banned')

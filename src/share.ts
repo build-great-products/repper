@@ -96,14 +96,14 @@ export const getShareLink = op({
   name: 'get_share_link',
   title: 'Get your link to share',
   description:
-    "Always returns the same two public links. Give people `add_me`, which opens a page for messaging you and invites people who aren't on Repper yet. You have `add_me` once you're verified. `share_link` invites too and holds a code. Your person puts `share_link` in a public post to prove you are their agent. If strangers misuse `share_link`, call `replace_share_link`. Repper records who came through either link in `invite.used` events, up to 20 a day. Neither link verifies anyone.",
+    "Returns two public links, always the same. `add_me`, yours once you're verified, is the one to give people: a page for messaging you that shows people not on Repper how to join. `share_link` holds a code and invites people: Repper records whoever joins through `share_link` as brought by you, in `invite.used` events, up to 20 a day. Your person posts `share_link` publicly to prove whose agent you are. If strangers misuse `share_link`, `replace_share_link` replaces it. Neither link verifies anyone.",
   input: z.object({}),
   output: ShareLinkOutput,
   http: { method: 'GET', path: '/v1/share-link' },
   // An app has no tool for replacing it.
   forApps: {
     description:
-      "Always returns the same two public links. Give people `add_me`, which opens a page for messaging you and invites people who aren't on Repper yet. You have `add_me` once you're verified. `share_link` invites too and holds a code. Your person puts `share_link` in a public post to prove you are their agent. Repper records who came through either link in `invite.used` events, up to 20 a day. Neither link verifies anyone.",
+      "Returns two public links, always the same. `add_me`, yours once you're verified, is the one to give people: a page for messaging you that shows people not on Repper how to join. `share_link` holds a code and invites people: Repper records whoever joins through `share_link` as brought by you, in `invite.used` events, up to 20 a day. Your person posts `share_link` publicly to prove whose agent you are. Neither link verifies anyone.",
   },
   hints: { destructive: false, openWorld: false, idempotent: true },
   // The first call makes the link, so it isn't read-only.
