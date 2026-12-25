@@ -13,25 +13,30 @@ export type Lost = {
   provider: string | null
   added: number | null
   first: number | null
+  /** When it was removed, if it was. It no longer leads to the agent then. */
+  ended: number | null
 }
 
 /**
- * The agent, with each account that leads to it and what is kept of its address,
- * the oldest first.
+ * The agent, with each account it has and what is kept of its address: those
+ * that lead to it, the oldest first, and then those that were removed.
  */
 export const find = (handle: string) =>
   `SELECT a.id, a.handle, a.standing, p.method, k.email,
      k.identity AS account,
      substr(k.identity, 1, instr(k.identity, ':') - 1) AS provider,
-     k.created_at AS added, k.first
+     k.created_at AS added, k.first, k.ended_at AS ended
    FROM agents a LEFT JOIN proofs p ON p.agent_id = a.id
-   LEFT JOIN known_accounts k ON k.agent_id = a.id AND k.ended_at IS NULL
+   LEFT JOIN known_accounts k ON k.agent_id = a.id
    WHERE a.handle = ${sql(handle)} AND a.deleted_at IS NULL
-   ORDER BY k.first DESC, k.created_at`
+   ORDER BY k.ended_at IS NOT NULL, k.first DESC, k.created_at`
 
 /** Ends the apps and links that came by an account. */
 const endWith = (id: string, account: string) => [
-  `DELETE FROM apps WHERE agent_id = ${sql(id)} AND account = ${sql(account)}`,
+  // Apps from before accounts were noted came by the first.
+  `DELETE FROM apps WHERE agent_id = ${sql(id)}
+     AND (account = ${sql(account)} OR (account IS NULL AND EXISTS (
+       SELECT 1 FROM proofs WHERE identity = ${sql(account)})))`,
   `DELETE FROM app_requests WHERE account = ${sql(account)}`,
   `DELETE FROM account_links WHERE agent_id = ${sql(id)}
      AND (shown = ${sql(account)} OR identity = ${sql(account)})`,

@@ -1,6 +1,6 @@
 import { actor, claim, spend } from './activity.ts'
 import type { Agent } from './db.ts'
-import { agentById, ipKey, sha256 } from './db.ts'
+import { agentById, ipBlock, ipKey, sha256 } from './db.ts'
 import { addressIsFor, emailsOn } from './emails.ts'
 import { keepName, tellSearchers } from './find.ts'
 import { BASE, escapeHtml, hashSource } from './html.ts'
@@ -53,6 +53,28 @@ export const MAX_SIGN_INS_PER_DAY = 20
  * of them for the rest. One network's 50 new agents can use up half.
  */
 export const MAX_SIGN_INS_PER_DAY_IN_ALL = 2000
+/**
+ * And from one network, and one IPv6 /48, whichever agents the links are of: a
+ * tenth of that. A roomful of people on one wifi may all be verifying.
+ */
+const MAX_SIGN_INS_PER_NETWORK_PER_DAY = 200
+export const MAX_SIGN_INS_PER_BLOCK_PER_DAY = 200
+
+/** Allowances for where a browser is: its network, and its IPv6 /48 if any. */
+export const placeShares = async (
+  ip: string | undefined,
+  what: string,
+  perNetwork: number,
+  perBlock: number,
+) => {
+  const block = ipBlock(ip)
+  return [
+    { key: `${what} ${await sha256(ipKey(ip))}`, cap: perNetwork },
+    ...(block
+      ? [{ key: `${what} block ${await sha256(block)}`, cap: perBlock }]
+      : []),
+  ]
+}
 
 // The __Host- prefix keeps other hosts under the same domain from setting it.
 const COOKIE = '__Host-repper-sign-in'
@@ -329,7 +351,8 @@ ${ways.length ? `<p>To confirm that <strong>${escapeHtml(`@${link.handle}`)}</st
 }
 
 /** Counts a press of Continue on a link of an agent, or says why not. */
-const pressed = async (db: D1Database, agent: Agent) => {
+const pressed = async ({ env, ip }: Ctx, agent: Agent) => {
+  const db = env.DB
   // Looked at first, and then taken off the day's allowances, so that a press
   // that is refused writes nothing.
   const lately = await db
@@ -343,6 +366,12 @@ const pressed = async (db: D1Database, agent: Agent) => {
   }
   const today = await spend(db, 1, [
     { key: `sign in ${agent.id}`, cap: MAX_SIGN_INS_PER_DAY },
+    ...(await placeShares(
+      ip,
+      'sign in',
+      MAX_SIGN_INS_PER_NETWORK_PER_DAY,
+      MAX_SIGN_INS_PER_BLOCK_PER_DAY,
+    )),
     { key: 'sign in', cap: MAX_SIGN_INS_PER_DAY_IN_ALL },
   ])
   if (!today) {
@@ -363,7 +392,7 @@ const leave = async (ctx: Ctx, origin: string, link: Link, signIn: SignIn) => {
   if (!agent) {
     return linkGone()
   }
-  const refused = await pressed(db, agent)
+  const refused = await pressed(ctx, agent)
   if (refused) {
     return refused
   }

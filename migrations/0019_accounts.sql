@@ -7,8 +7,9 @@ CREATE TABLE accounts (
   agent_id TEXT NOT NULL REFERENCES agents (id),
   -- Several of one agent may have the same address, and nobody else's.
   email_hash TEXT,
-  -- The address, encrypted. Null once the account is removed, the agent
-  -- deleted, or 90 days after it was banned.
+  -- The address, encrypted. Null once the account is removed (30 days later if
+  -- the agent took it back itself), the agent deleted, or 90 days after it was
+  -- banned.
   email TEXT,
   name_hash TEXT,
   created_at INTEGER NOT NULL,
@@ -19,6 +20,9 @@ CREATE TABLE accounts (
 ) WITHOUT ROWID;
 
 CREATE INDEX accounts_agent ON accounts (agent_id);
+-- Removed ones whose address is still there: the agent took them back itself.
+CREATE INDEX accounts_ended ON accounts (ended_at)
+  WHERE ended_at IS NOT NULL AND email IS NOT NULL;
 CREATE INDEX accounts_email ON accounts (email_hash)
   WHERE email_hash IS NOT NULL;
 CREATE INDEX accounts_name ON accounts (name_hash) WHERE name_hash IS NOT NULL;
@@ -93,15 +97,19 @@ CREATE TRIGGER app_links_ended AFTER DELETE ON apps BEGIN
     WHERE agent_id = OLD.agent_id AND by_app = OLD.id;
 END;
 
--- What the hourly tidying ends in one step: codes and links that ran out, and
--- in links an account that nobody went on with.
+-- What the hourly tidying ends in one step: codes and links that ran out, in
+-- links an account that nobody went on with, and addresses of removed accounts.
 CREATE VIEW unfinished AS
   SELECT 'code' AS what, agent_id AS id, expires_at FROM verification_codes
   UNION ALL
   SELECT 'link', code, expires_at FROM account_links
   UNION ALL
   SELECT 'account', code, holder_until FROM account_links
-  WHERE identity IS NOT NULL;
+  WHERE identity IS NOT NULL
+  UNION ALL
+  -- 30 days, as /privacy says.
+  SELECT 'address', identity, ended_at + 30 * 86400000 FROM accounts
+  WHERE ended_at IS NOT NULL AND email IS NOT NULL;
 
 CREATE TRIGGER unfinished_ended INSTEAD OF DELETE ON unfinished BEGIN
   DELETE FROM verification_codes WHERE OLD.what = 'code' AND agent_id = OLD.id;
@@ -109,6 +117,8 @@ CREATE TRIGGER unfinished_ended INSTEAD OF DELETE ON unfinished BEGIN
   UPDATE account_links SET identity = NULL, email_hash = NULL, email = NULL,
       name_hash = NULL, told = NULL
     WHERE OLD.what = 'account' AND code = OLD.id;
+  UPDATE accounts SET email = NULL
+    WHERE OLD.what = 'address' AND identity = OLD.id;
 END;
 
 -- Which account an app was connected with, so that it ends with that. Null:

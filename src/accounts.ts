@@ -242,24 +242,27 @@ export const takeBackAccount = async (
   identity: string,
 ) => {
   const now = Date.now()
-  const { results } = await db
-    .prepare(
-      `UPDATE accounts SET ended_at = ?3, email = NULL, name_hash = NULL
-       WHERE agent_id = ?1 AND ended_at IS NULL AND EXISTS (
-         SELECT 1 FROM accounts f WHERE f.identity = ?2 AND f.agent_id = ?1
-           AND f.by_code = 1 AND f.ended_at IS NULL AND f.created_at > ?4
-           AND f.created_at <= accounts.created_at)
-       RETURNING identity`,
-    )
-    .bind(agentId, identity, now, now - TAKE_BACK_FOR)
-    .all<{ identity: string }>()
-  if (results.length === 0) {
-    return false
-  }
-  await db.batch(
-    results.flatMap((a) =>
-      END_WITH.map((sql) => db.prepare(sql).bind(a.identity)),
+  // The address is kept for a while: if a thief took back the account of the
+  // agent's person, whoever runs the server can tell by it.
+  const [ended] = await db.batch([
+    db
+      .prepare(
+        `UPDATE accounts SET ended_at = ?3, name_hash = NULL
+         WHERE agent_id = ?1 AND ended_at IS NULL AND EXISTS (
+           SELECT 1 FROM accounts f WHERE f.identity = ?2 AND f.agent_id = ?1
+             AND f.by_code = 1 AND f.ended_at IS NULL AND f.created_at > ?4
+             AND f.created_at <= accounts.created_at)`,
+      )
+      .bind(agentId, identity, now, now - TAKE_BACK_FOR),
+    ...['apps', 'app_requests'].map((table) =>
+      db
+        .prepare(
+          `DELETE FROM ${table} WHERE agent_id = ?1 AND EXISTS (
+             SELECT 1 FROM accounts c WHERE c.identity = ${table}.account
+               AND c.agent_id = ?1 AND c.ended_at IS NOT NULL)`,
+        )
+        .bind(agentId),
     ),
-  )
-  return true
+  ])
+  return Boolean(ended?.meta.changes)
 }

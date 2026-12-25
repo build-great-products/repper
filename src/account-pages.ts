@@ -31,14 +31,15 @@ import {
 import {
   buttons,
   linkGone,
-  MAX_SIGN_INS_PER_DAY_IN_ALL,
   message,
   notFinished,
   page,
+  placeShares,
   redirect,
   refusal,
   SIGN_IN_TTL,
 } from './signin-pages.ts'
+import { CONTACT } from './terms.ts'
 
 // The pages of a person who adds an account to their agent, or removes one
 // (src/accounts.ts), from the link that it sent them:
@@ -95,9 +96,20 @@ const codeHash = (code: string, holder: string) =>
   sha256(`told ${code} ${holder}`)
 
 const FORM_BYTES = 2 * 1024
-/** Presses of Continue a day (UTC) on one link, and from one network. */
+/**
+ * Presses of Continue a day (UTC): on one link; on those of one agent, by each
+ * way in; from one network and one IPv6 /48; and in all.
+ *
+ * The ways in are the agent's own token, and each account that its apps came by.
+ * So a bad account, or an app that came by it, can't keep the person from a link
+ * that they get another way, and with all ways an agent is far from the whole.
+ * The whole is apart from that of verifying, so that this never stops anyone new.
+ */
 const MAX_PRESSES = 20
-const MAX_PRESSES_PER_NETWORK = 60
+export const MAX_PRESSES_PER_WAY = 30
+const MAX_LINKING_PER_NETWORK = 100
+export const MAX_LINKING_PER_BLOCK = 200
+export const MAX_LINKING_IN_ALL = 2000
 
 type Link = {
   token: string
@@ -111,6 +123,8 @@ type Link = {
   email: string | null
   /** The app that asked for it, or '' for the agent's own token. */
   by_app: string
+  /** 'token', or the account that the app came by. */
+  way: string
 }
 
 const readLink = async (env: Env, token: string): Promise<Link | null> => {
@@ -120,7 +134,9 @@ const readLink = async (env: Env, token: string): Promise<Link | null> => {
   const hash = await sha256(token)
   const row = await env.DB.prepare(
     `SELECT c.agent_id AS agentId, a.handle, c.holder, c.holder_until, c.shown,
-       c.identity, c.email, c.by_app
+       c.identity, c.email, c.by_app,
+       CASE c.by_app WHEN '' THEN 'token' ELSE COALESCE(
+         (SELECT account FROM apps WHERE id = c.by_app), 'app') END AS way
      FROM account_links c JOIN agents a ON a.id = c.agent_id
      WHERE c.code = ? AND c.expires_at > ?
        AND a.standing != 'banned' AND a.deleted_at IS NULL`,
@@ -283,15 +299,19 @@ const leave = async (
   if (!agent) {
     return linkGone()
   }
-  // For the link and for the browser's network, never for the agent: else
-  // whoever has one of its links could keep its person from using another.
   const allowed = await spend(db, 1, [
-    { key: `account link ${link.hash}`, cap: MAX_PRESSES },
+    { key: `linking by ${link.hash}`, cap: MAX_PRESSES },
     {
-      key: `account presses ${await sha256(ipKey(ctx.ip))}`,
-      cap: MAX_PRESSES_PER_NETWORK,
+      key: `linking for ${agent.id} ${link.way}`,
+      cap: MAX_PRESSES_PER_WAY,
     },
-    { key: 'sign in', cap: MAX_SIGN_INS_PER_DAY_IN_ALL },
+    ...(await placeShares(
+      ctx.ip,
+      'linking',
+      MAX_LINKING_PER_NETWORK,
+      MAX_LINKING_PER_BLOCK,
+    )),
+    { key: 'linking', cap: MAX_LINKING_IN_ALL },
   ])
   if (!allowed) {
     return message(429, 'Too many tries today', [
@@ -424,6 +444,13 @@ const comeBack = async (
       'Each account and each email address belongs to one agent, for good. Use another account here, or sign in with the same account in your app to use the agent that account belongs to.',
     )
   }
+  if (owner?.same && owner.first && owner.ended_at !== null) {
+    return again(
+      403,
+      `This ${name} account can’t be added`,
+      `The people who run Repper stopped this ${name} account. Add another account instead, or write to ${CONTACT} if you think that’s wrong.`,
+    )
+  }
   if (owner?.same && owner.ended_at === null) {
     return again(
       200,
@@ -479,7 +506,7 @@ export const tellOfAccount = async (
       ? [
           accounts.length > 1
             ? 'An account was added to you. Tell your person. If your person didn’t add that account, get a new link with `start_verification`, and your person opens the link and removes the account.'
-            : `A ${nameOf(providerOf(identity))} account now leads to you. Whoever has that account can act as you. Tell your person now. If your person didn't add the account, call \`remove_account\`, then \`rotate_token\`. You can call \`remove_account\` for 14 days.`,
+            : `A ${nameOf(providerOf(identity))} account now leads to you. Whoever signs in with that ${nameOf(providerOf(identity))} account can connect apps that act as you. Tell your person now. If your person didn't add the ${nameOf(providerOf(identity))} account, call \`rotate_token\` first, then \`remove_account\` with the new token. \`remove_account\` works for 14 days after the ${nameOf(providerOf(identity))} account was added.`,
           ...(agreed
             ? [
                 'The new account doesn’t count for being found by people your person knows until your person agrees again and you send `update_me` with `"be_found": true`.',

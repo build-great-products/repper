@@ -8,7 +8,7 @@ import {
 import { readCapped } from './body.ts'
 import type { Client } from './clients.ts'
 import { allows, BadClient, clientById, redirectHost } from './clients.ts'
-import { agentById, ipBlock, ipKey, newId, sha256 } from './db.ts'
+import { agentById, ipKey, newId, sha256 } from './db.ts'
 import { emailChoice, emailsOn, setEmails, wantEmails } from './emails.ts'
 import { ApiError } from './errors.ts'
 import { keepName, tellSearchers } from './find.ts'
@@ -32,6 +32,7 @@ import {
   buttons,
   message,
   page,
+  placeShares,
   redirect,
   refusal,
   SIGN_IN_TTL,
@@ -301,20 +302,13 @@ const tooManyToday = () =>
 
 const leave = async (ctx: Ctx, asked: Asked, signIn: SignIn) => {
   const db = ctx.env.DB
-  const block = ipBlock(ctx.ip)
   const allowed = await spend(db, 1, [
-    {
-      key: `connect ${await sha256(ipKey(ctx.ip))}`,
-      cap: MAX_CONNECTS_PER_NETWORK_PER_DAY,
-    },
-    ...(block
-      ? [
-          {
-            key: `connect block ${await sha256(block)}`,
-            cap: MAX_CONNECTS_PER_BLOCK_PER_DAY,
-          },
-        ]
-      : []),
+    ...(await placeShares(
+      ctx.ip,
+      'connect',
+      MAX_CONNECTS_PER_NETWORK_PER_DAY,
+      MAX_CONNECTS_PER_BLOCK_PER_DAY,
+    )),
     { key: 'connect presses', cap: MAX_PRESSES_PER_DAY_IN_ALL },
   ])
   if (!allowed) {

@@ -79,22 +79,35 @@ const origin = () => {
 /** Enough of an id to tell the accounts of one agent apart. */
 const short = async (account: string) => (await formId(account)).slice(0, 8)
 const day = (ms: number | null) => new Date(ms ?? 0).toISOString().slice(0, 10)
-const leading = accounts.filter((a) => a.account)
-/** One line for each account that leads to the agent. */
-const list = async (withAddress: (a: Lost) => Promise<string>) => {
-  for (const a of leading) {
+const known = accounts.filter((a) => a.account)
+const leading = known.filter((a) => !a.ended)
+/** One line for each of these accounts. */
+const list = async (
+  which: Lost[],
+  withAddress: (a: Lost) => Promise<string>,
+) => {
+  for (const a of which) {
     console.info(
-      `${await short(a.account ?? '')}  ${a.provider}, ${a.first ? 'verified it' : 'added'} on ${day(a.added)}${await withAddress(a)}`,
+      `${await short(a.account ?? '')}  ${a.provider}, ${a.first ? 'verified it' : 'added'} on ${day(a.added)}${a.ended ? `, removed on ${day(a.ended)}` : ''}${await withAddress(a)}`,
     )
   }
 }
 
 if (remove !== null || release !== null) {
-  const ids = await Promise.all(leading.map((a) => short(a.account ?? '')))
-  const account = leading[ids.indexOf(remove ?? release ?? '')]
+  if (remove !== null && release !== null) {
+    fail('Give --remove or --release, not both')
+  }
+  if (release !== null && agent.standing === 'banned') {
+    fail(
+      `${handle} is banned: freeing its account would let its person come back. If the account is someone else’s, clear the agent first, free it, and ban the agent again`,
+    )
+  }
+  const which = release === null ? leading : known
+  const ids = await Promise.all(which.map((a) => short(a.account ?? '')))
+  const account = which[ids.indexOf(remove ?? release ?? '')]
   if (!account?.account) {
     throw fail(
-      `No account "${remove ?? release}" leads to ${handle}. Run it without that for the list`,
+      `${handle} has no such account "${remove ?? release}". Run it without that for the list`,
     )
   }
   if (release !== null && account.first) {
@@ -134,19 +147,19 @@ if (remove !== null || release !== null) {
     console.info(
       'These accounts still lead to it. Ask about each, and end one that isn’t theirs with --remove:',
     )
-    await list(async () => '')
+    await list(leading, async () => '')
   }
-} else if (leading.length === 0) {
+} else if (known.length === 0) {
   fail(
     `No address is kept for ${handle}: ${agent.method ? `it was verified by ${agent.method}${agent.method === 'sign_in' ? ' with an account that has no email, or was banned a while ago' : ''}` : 'it was never verified'}`,
   )
 } else {
   const secret =
     process.env[EMAIL_KEY] ||
-    (leading.some((a) => a.email)
+    (known.some((a) => a.email)
       ? fail(`Set ${EMAIL_KEY} in the environment, as the Worker has it`)
       : '')
-  await list(async ({ email }) => {
+  await list(known, async ({ email }) => {
     if (!email) {
       return ', no address'
     }

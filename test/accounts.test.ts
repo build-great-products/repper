@@ -1,10 +1,20 @@
 import { createExecutionContext, env } from 'cloudflare:test'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { find, releaseAccount, removeAccount } from '../scripts/recovery.ts'
+import {
+  MAX_LINKING_IN_ALL,
+  MAX_LINKING_PER_BLOCK,
+  MAX_PRESSES_PER_WAY,
+} from '../src/account-pages.ts'
 import { formId, MAX_ACCOUNTS, masked, PROOF_TTL } from '../src/accounts.ts'
 import { BANNED_EMAIL_DAYS, tidy } from '../src/activity.ts'
+import { ipBlock, sha256 } from '../src/db.ts'
 import { openEmail } from '../src/identity.ts'
 import worker from '../src/index.ts'
+import {
+  MAX_SIGN_INS_PER_BLOCK_PER_DAY,
+  MAX_SIGN_INS_PER_DAY_IN_ALL,
+} from '../src/signin-pages.ts'
 import type { Agent, Json } from './helpers.ts'
 import { inbox, ok, register, signUp } from './helpers.ts'
 
@@ -945,4 +955,160 @@ it('asks someone who may be a stranger whether the agent is theirs', async () =>
   expect(start.text).toMatch(/<h1>Is @jacob your own agent\?<\/h1>/)
   const page = await her.as(HOME, link)
   expect(page.text).toContain('This isn’t my agent')
+})
+
+describe('the day’s presses', () => {
+  const pool = (key: string) =>
+    env.DB.prepare('SELECT COALESCE(SUM(n), 0) AS n FROM daily WHERE key = ?')
+      .bind(key)
+      .first<number>('n')
+  /** Presses on a link from as many networks as it takes. */
+  const press = async (
+    link: string,
+    times: number,
+    ip: (i: number) => string,
+  ) => {
+    let through = 0
+    for (let i = 0; i < times; i++) {
+      const res = await send(`${link}/github`, {
+        method: 'POST',
+        headers: { origin: ORIGIN, 'cf-connecting-ip': ip(i) },
+      })
+      through += res.status === 303 ? 1 : 0
+    }
+    return through
+  }
+  const anywhere = (i: number) => `10.${50 + (i >> 8)}.${i & 255}.1`
+
+  it('of linking never take from those of verifying', async () => {
+    const alice = await confirmed('alice', HOME)
+    const before = await pool('sign in')
+    expect(await press(await linkFor(alice.token), 3, anywhere)).toBe(3)
+    expect(await pool('sign in')).toBe(before)
+    expect(await pool('linking')).toBe(3)
+  })
+
+  it('are few for one agent, whatever apps it has', async () => {
+    const alice = await confirmed('alice', HOME)
+    await added(alice, HOME, WORK)
+    const good = await (await fromApp(HOME)).connect()
+    let through = 0
+    for (let i = 0; i < 4; i++) {
+      const bad = await (await fromApp(WORK)).connect()
+      const { url } = await tool(bad, 'start_verification')
+      through += await press(new URL(url).pathname, 25, (n) =>
+        anywhere(i * 25 + n),
+      )
+    }
+    expect(through).toBeLessThanOrEqual(MAX_PRESSES_PER_WAY)
+    // What came by the other account used up its own share, and no other.
+    const { url } = await tool(good, 'start_verification')
+    expect(await press(new URL(url).pathname, 1, anywhere)).toBe(1)
+    expect(await press(await linkFor(alice.token), 1, anywhere)).toBe(1)
+    // All its ways together are far from all there are.
+    expect((MAX_ACCOUNTS + 1) * MAX_PRESSES_PER_WAY).toBeLessThan(
+      MAX_LINKING_IN_ALL / 5,
+    )
+  }, 30_000)
+
+  it('are few for one IPv6 /48, to link and to verify', async () => {
+    const block = (i: number) => `2001:db8:77:${i.toString(16)}::1`
+    const jacob = await register('jacob')
+    await env.DB.prepare('INSERT INTO daily VALUES (?, ?, ?)')
+      .bind(
+        Math.floor(Date.now() / DAY),
+        `linking block ${await sha256(ipBlock(block(1)) ?? '')}`,
+        MAX_LINKING_PER_BLOCK,
+      )
+      .run()
+    const link = await linkFor(jacob.token)
+    expect(await press(link, 2, block)).toBe(0)
+    expect(await press(link, 1, anywhere)).toBe(1)
+    const newbie = await signUp('newbie')
+    const verify = await linkFor(newbie.token)
+    await env.DB.prepare('INSERT INTO daily VALUES (?, ?, ?)')
+      .bind(
+        Math.floor(Date.now() / DAY),
+        `sign in block ${await sha256(ipBlock(block(1)) ?? '')}`,
+        MAX_SIGN_INS_PER_BLOCK_PER_DAY,
+      )
+      .run()
+    expect(await press(verify, 2, block)).toBe(0)
+    expect(await press(verify, 1, anywhere)).toBe(1)
+    expect(MAX_SIGN_INS_PER_BLOCK_PER_DAY).toBeLessThanOrEqual(
+      MAX_SIGN_INS_PER_DAY_IN_ALL / 10,
+    )
+  })
+})
+
+describe('whoever runs Repper, with accounts that were removed', () => {
+  const run = (statements: string[]) =>
+    env.DB.batch(statements.map((s) => env.DB.prepare(s)))
+  const all = async (handle: string) =>
+    (await env.DB.prepare(find(handle)).all<Json>()).results
+
+  it('can free one that the wrong agent removed itself', async () => {
+    const mallory = await register('mallory')
+    await byCode(mallory, HOME)
+    const [{ id }] = (await ok(mallory, 'GET', '/v1/agents/me')).accounts
+    await ok(mallory, 'POST', '/v1/accounts/remove', { account: id })
+    const [wrong] = await all('mallory')
+    expect(wrong).toMatchObject({ provider: 'github' })
+    expect(wrong?.ended).not.toBeNull()
+    // Its address is kept a while, to tell whose it was.
+    expect(await openEmail('locksmith', mallory.id, wrong?.email)).toBe(
+      HOME.email,
+    )
+    await run(releaseAccount(mallory.id, wrong?.account))
+    expect((await fromApp(HOME)).text).toContain('Name your agent')
+  })
+
+  it('has the address of one taken back for 30 days', async () => {
+    const jacob = await register('jacob')
+    await byCode(jacob, HOME)
+    const [{ id }] = (await ok(jacob, 'GET', '/v1/agents/me')).accounts
+    await ok(jacob, 'POST', '/v1/accounts/remove', { account: id })
+    const left = async (days: number) => {
+      await env.DB.prepare('UPDATE accounts SET ended_at = ?')
+        .bind(Date.now() - days * DAY)
+        .run()
+      await tidy(env.DB)
+      return (await rows())[0]?.email
+    }
+    expect(await left(29)).toBe(1)
+    expect(await left(31)).toBe(0)
+    // It is no address to write to, nor one to find anyone by.
+    expect((await ok(jacob, 'GET', '/v1/agents/me')).found_by).toEqual([])
+  })
+
+  it('ends the apps from before accounts were noted, with the first', async () => {
+    const alice = await confirmed('alice', HOME)
+    await added(alice, HOME, WORK)
+    const old = await (await fromApp(HOME)).connect()
+    const work = await (await fromApp(WORK)).connect()
+    await env.DB.prepare(
+      'UPDATE apps SET account = NULL WHERE account = (SELECT identity FROM proofs WHERE agent_id = ?)',
+    )
+      .bind(alice.id)
+      .run()
+    const [first, second] = await all('alice')
+    await run(removeAccount(alice.id, second?.account))
+    expect((await tool(work, 'get_me')).status).toBe(401)
+    expect((await tool(old, 'get_me')).handle).toBe('alice')
+    await run(removeAccount(alice.id, first?.account))
+    expect((await tool(old, 'get_me')).status).toBe(401)
+  })
+
+  it('says so to a person who adds one that was stopped', async () => {
+    const alice = await confirmed('alice', HOME)
+    await added(alice, HOME, WORK)
+    const [first] = await all('alice')
+    await run(removeAccount(alice.id, first?.account))
+    const link = await linkFor(alice.token)
+    const her = browser()
+    await her.as(WORK, link)
+    const page = await her.as(HOME, link)
+    expect(page.status).toBe(403)
+    expect(page.text).toContain('people who run Repper')
+  })
 })
