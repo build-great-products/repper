@@ -402,7 +402,11 @@ describe('deciding a case', () => {
 
   it('shows people the evidence, kept from when it was reported', async () => {
     const pest = await register('pest')
-    const spam = await ask(pest, 'Buy\u001b[2J my\nthing\u009b')
+    const spam = await ask(pest, 'Buy my thing')
+    // From before such characters were taken out.
+    await env.DB.prepare('UPDATE asks SET text = ? WHERE id = ?')
+      .bind('Buy\u001b[2J my\nthing\u009b', spam.id)
+      .run()
     const [vet] = await veterans(1)
     await ok(vet as Agent, 'POST', '/v1/reports', {
       ask_id: spam.id,
