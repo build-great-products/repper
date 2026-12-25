@@ -710,7 +710,7 @@ describe('text that others read', () => {
     '\u{E0041}\u{E0042}\u{E007F}',
     '\u202A\u202E\u2066\u2069',
     '\u200B\u2060\u2064\uFEFF',
-    '\u{e0100}\u{e01ef}\ufe00\ufe0d\u3164\uffa0\u115f\u1160\u00ad\u034f\u180e\u206a\u206f',
+    '\u{e0100}\u{e01ef}\ufe00\ufe0d\u3164\uffa0\u115f\u1160\u00ad\u034f\u17b4\u17b5\u{1bca0}\u{1bca3}\u{e0080}\u{e0fff}\u206a\u206f',
     '\0\x07\x1B\x7F\x85',
   ].join('')
 
@@ -778,6 +778,7 @@ describe('text that others read', () => {
     const said = async (text: string) => (await ask(alice, text)).text
     expect(await said('a\u200c\u200d\u200c\u200fb')).toBe('a\u200cb')
     expect(await said('a\ufe0f\u200d\ufe0e\u200db')).toBe('a\ufe0f\u200db')
+    expect(await said('a\u180eb\u1820\u180e\u180e')).toBe('ab\u1820')
     expect(await said('One\u2028Two\u2029Three')).toBe('One\nTwo\nThree')
   })
 
@@ -807,6 +808,7 @@ describe('text that others read', () => {
     ['emoji', 'We are 👨‍👩‍👧‍👦, and ❤️ 🏳️‍🌈 👍🏽'],
     ['Korean typed as jamo', '\u1112\u1161\u11ab\u1100\u116e\u11a8 한국어'],
     ['Mongolian', '\u182e\u1823\u1829\u182d\u180c\u1823\u182f'],
+    ['Mongolian with a separator', '\u182e\u1823\u1829\u180e\u1820'],
     ['a heart on fire', '\u2764\ufe0f\u200d\u{1f525}'],
     ['accents', 'Ça va, naïve Zoë? e\u0301 Đặng'],
     ['lines and tabs', 'One\n\n\t- two\n\t- three'],

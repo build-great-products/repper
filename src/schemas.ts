@@ -23,7 +23,7 @@ const HIDDEN = new RegExp(
     0xad, // Soft hyphen.
     0x34f, // Combining grapheme joiner.
     [0x115f, 0x1160], // Empty Hangul letters, as 3164 and FFA0.
-    0x180e, // Mongolian vowel separator.
+    [0x17b4, 0x17b5], // Khmer vowels that are never written.
     0x200b, // Zero-width space.
     [0x202a, 0x202e], // Turns the direction of text around, as 2066 to 2069.
     [0x2060, 0x206f], // Word joiner, invisible operators and the like.
@@ -33,8 +33,8 @@ const HIDDEN = new RegExp(
     0xffa0,
     [0xfff9, 0xfffb], // Marks for notes between the lines.
     [0x1d173, 0x1d17a], // Marks in written music.
-    [0xe0000, 0xe007f], // Tags.
-    [0xe0100, 0xe01ef], // More variation selectors.
+    [0x1bca0, 0x1bca3], // Marks in shorthand.
+    [0xe0000, 0xe0fff], // Tags, more variation selectors, and room for others.
   )}|(?![\\n\\t])\\p{Cc}`,
   'gu',
 )
@@ -49,10 +49,18 @@ const RUN = new RegExp(`(?:${SHAPES}|${JOINERS}){2,}`, 'gu')
 const NEEDED = new RegExp(`^${SHAPES}?${JOINERS}?`, 'u')
 const NEW_LINES = new RegExp(`\\r\\n?|${classOf([0x2028, 0x2029])}`, 'gu')
 
+// The Mongolian vowel separator, but where it belongs: between two letters.
+const LETTERS = classOf([0x1820, 0x1878], [0x1880, 0x18aa])
+const SEPARATOR = new RegExp(
+  `(?<!${LETTERS}${SHAPES}?)${classOf(0x180e)}|${classOf(0x180e)}(?!${LETTERS})`,
+  'gu',
+)
+
 const withoutHidden = (text: string) =>
   text
     .replace(NEW_LINES, '\n')
     .replace(HIDDEN, '')
+    .replace(SEPARATOR, '')
     .replace(RUN, (run) => NEEDED.exec(run)?.[0] ?? '')
 
 /**
