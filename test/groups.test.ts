@@ -180,9 +180,9 @@ describe('a private group', () => {
       404,
       'no_such_group',
     ])
-    // A hidden member isn't counted, as it isn't listed.
+    // A hidden member counts too: it reads what is said there.
     await hide(bob, 'shadow-banned')
-    expect((await looked()).looked_at.members).toBe(1)
+    expect((await looked()).looked_at.members).toBe(2)
     await hide(bob, 'ok')
     expect((await join(carol, group.link)).members).toHaveLength(3)
     expect((await looked()).looked_at).toMatchObject({
@@ -816,17 +816,30 @@ describe('trouble in a group', () => {
     expect(await heard(bob)).toHaveLength(events)
   })
 
-  it('hides a hidden member from the rest, and its link from everyone', async () => {
+  it('hides what a hidden member says and its link, never that it is there', async () => {
     const { alice, bob, carol, group } = await setUp()
     await hide(bob, 'shadow-banned')
     await ask(bob, 'Unheard', { channel: group.id })
-    expect((await look(alice, group.id)).members).toEqual(['alice'])
+    expect((await look(alice, group.id)).members).toEqual(['alice', 'bob'])
     expect((await look(bob, group.id)).members).toEqual(['alice', 'bob'])
     expect(await feed(alice)).toEqual([])
     expect(await feed(bob)).toEqual(['Unheard'])
     await hide(bob, 'ok')
+    // One that was hidden before it joined is no more of a secret.
+    await hide(carol, 'limited')
+    await join(carol, group.link)
+    expect((await look(alice, group.id)).members).toHaveLength(3)
+    await refused(
+      alice,
+      'POST',
+      `/v1/groups/${group.id}/hand-over`,
+      { handle: 'carol' },
+      [403, 'not_available'],
+    )
+    await remove(alice, group.id, 'carol')
+    await hide(carol, 'ok')
     await hide(alice, 'shadow-banned')
-    expect((await look(bob, group.id)).run_by).toBeNull()
+    expect((await look(bob, group.id)).run_by).toBe('alice')
     const refusal = await refused(
       carol,
       'POST',

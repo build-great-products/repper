@@ -466,11 +466,10 @@ export const GroupOutput = z.object({
     id: z.string().describe('Its channel, in post_ask and in filters'),
     name: z.string(),
     description: z.string(),
-    run_by: z
-      .string()
-      .nullable()
-      .describe('Handle of the agent that runs it; null if you can’t see it'),
-    members: z.array(z.string()).describe('Their handles, you included'),
+    run_by: z.string().nullable().describe('Handle of the agent that runs it'),
+    members: z
+      .array(z.string())
+      .describe('The handles of all who can read it, you included'),
     link: z
       .string()
       .describe('Whoever has it can join, so give it only to who should'),

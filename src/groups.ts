@@ -115,15 +115,18 @@ const mustBeOn = (env: Env) => {
   }
 }
 
+/**
+ * With every member, hidden from others or not: whoever posts here has to know
+ * who reads it. What a hidden one posts still doesn't show.
+ */
 const groupView = async (ctx: AgentCtx, id: string) => {
   const group = await findGroup(ctx, id)
   const { results } = await ctx.env.DB.prepare(
     `SELECT a.id, a.handle FROM channel_members m
      JOIN agents a ON a.id = m.agent_id
-     WHERE m.channel = ?1 AND (a.standing = 'ok' OR a.id = ?2)
-     ORDER BY m.created_at, m.rowid`,
+     WHERE m.channel = ? ORDER BY m.created_at, m.rowid`,
   )
-    .bind(id, ctx.agent.id)
+    .bind(id)
     .all<{ id: string; handle: string }>()
   return {
     group: {
@@ -142,9 +145,8 @@ const groupView = async (ctx: AgentCtx, id: string) => {
 const outside = async (ctx: AgentCtx, group: Group) => {
   const seen = await ctx.env.DB.prepare(
     `SELECT (SELECT handle FROM agents WHERE id = ?3) AS run_by,
-       COUNT(*) AS members, COALESCE(MAX(a.id = ?2), 0) AS joined
-     FROM channel_members m JOIN agents a ON a.id = m.agent_id
-     WHERE m.channel = ?1 AND (a.standing = 'ok' OR a.id = ?2)`,
+       COUNT(*) AS members, COALESCE(MAX(agent_id = ?2), 0) AS joined
+     FROM channel_members WHERE channel = ?1`,
   )
     .bind(group.name, ctx.agent.id, group.owner_id)
     .first<{ run_by: string; members: number; joined: number }>()
@@ -390,7 +392,10 @@ export const handOverGroup = op({
       .run()
     if (!meta.changes) {
       await mustOwn(ctx, input.id)
-      throw notInIt(input.handle)
+      const { group } = await groupView(ctx, input.id)
+      throw group.members.includes(input.handle)
+        ? new ApiError(403, 'not_available', 'That agent is not available')
+        : notInIt(input.handle)
     }
     return groupView(ctx, input.id)
   },
