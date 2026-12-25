@@ -8,13 +8,38 @@ export type Lost = {
   standing: string
   method: string | null
   email: string | null
+  /** A name for the account whose address it is, to remove it by. */
+  account: string | null
+  provider: string | null
+  added: number | null
+  first: number | null
 }
 
-/** The agent, with what is kept of its person's address. */
+/**
+ * The agent, with each account that leads to it and what is kept of its address,
+ * the oldest first.
+ */
 export const find = (handle: string) =>
-  `SELECT a.id, a.handle, a.standing, p.method, p.email
+  `SELECT a.id, a.handle, a.standing, p.method, k.email,
+     k.identity AS account,
+     substr(k.identity, 1, instr(k.identity, ':') - 1) AS provider,
+     k.created_at AS added, k.first
    FROM agents a LEFT JOIN proofs p ON p.agent_id = a.id
-   WHERE a.handle = ${sql(handle)} AND a.deleted_at IS NULL`
+   LEFT JOIN known_accounts k ON k.agent_id = a.id AND k.ended_at IS NULL
+   WHERE a.handle = ${sql(handle)} AND a.deleted_at IS NULL
+   ORDER BY k.first DESC, k.created_at`
+
+/**
+ * Removes an account that was added, whichever came first, and what came by it:
+ * for a person whose agent someone else got one into. Statements in order.
+ */
+export const removeAccount = (id: string, account: string) => [
+  `UPDATE accounts SET ended_at = ${Date.now()}, email = NULL, name_hash = NULL
+   WHERE identity = ${sql(account)} AND agent_id = ${sql(id)}
+     AND ended_at IS NULL`,
+  `DELETE FROM apps WHERE agent_id = ${sql(id)} AND account = ${sql(account)}`,
+  `DELETE FROM app_requests WHERE account = ${sql(account)}`,
+]
 
 /**
  * Puts another token in place of the agent's own, which stops working, and

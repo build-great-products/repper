@@ -279,9 +279,9 @@ const tradeCode = async (
       .prepare(
         `INSERT INTO apps (id, agent_id, client_id, name, host, resource,
            access_hash, access_expires_at, refresh_hash, created_at,
-           renewed_at, expires_at)
+           renewed_at, expires_at, account)
          SELECT ?2, a.id, r.client_id, r.name, r.host, r.resource,
-           ?3, ?4, ?5, ?6, ?6, ?7
+           ?3, ?4, ?5, ?6, ?6, ?7, r.account
          FROM app_requests r JOIN agents a ON a.id = r.agent_id
          WHERE r.code_hash = ?1 AND r.app_id = ?2
            AND a.deleted_at IS NULL AND a.standing != 'banned'`,

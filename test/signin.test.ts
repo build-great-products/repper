@@ -759,8 +759,13 @@ describe('signing in with an account', () => {
     const path = await link(alice)
     expect((await signIn(path)).status).toBe(303)
     expect(await verifiedAs(alice)).toBe('sign_in')
+    // From then on a link adds an account (test/accounts.test.ts).
     const again = await api(alice, '/v1/verification', {})
-    expect(again.body.error.code).toBe('already_verified')
+    expect(again.body.url).toContain('/accounts/')
+    const social = await api(alice, '/v1/verification', {
+      method: 'social_post',
+    })
+    expect(social.body.error.code).toBe('already_verified')
   })
 
   it.each(NAMES)(

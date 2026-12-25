@@ -1,3 +1,4 @@
+import { handleAdding, isAdding } from './account-pages.ts'
 import { tidy } from './activity.ts'
 import { agentByToken, bearer, sha256 } from './db.ts'
 import { stopPage } from './email-pages.ts'
@@ -177,6 +178,9 @@ const answer = async (
     const oauth = await handleOAuth(visitor, request, url)
     if (oauth) {
       return oauth
+    }
+    if (isAdding(url)) {
+      return await handleAdding(visitor, request, url)
     }
     if (isConnecting(url)) {
       return await handleConnect(visitor, request, url)

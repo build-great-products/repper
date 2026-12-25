@@ -1,4 +1,5 @@
 import { actor, claim, spend } from './activity.ts'
+import type { Agent } from './db.ts'
 import { agentById, ipKey, sha256 } from './db.ts'
 import { addressIsFor, emailsOn } from './emails.ts'
 import { keepName, tellSearchers } from './find.ts'
@@ -198,13 +199,13 @@ export const message = (
     body: `<h1>${escapeHtml(title)}</h1>\n${sentences.map((s) => `<p class="lead">${escapeHtml(s)}</p>`).join('\n')}`,
   })
 
-const linkGone = () =>
+export const linkGone = () =>
   message(404, 'This link doesn’t work', [
     'The link is too old, was replaced by a newer one, or was used already.',
     'If your agent still needs you to sign in, ask your agent for a new link.',
   ])
 
-const notFinished = (setCookie?: string) =>
+export const notFinished = (setCookie?: string) =>
   message(
     400,
     'Signing in didn’t finish',
@@ -240,6 +241,34 @@ const readLink = async (env: Env, token: string): Promise<Link | null> => {
     .first<{ agent_id: string; handle: string }>()
   return row && { token, hash, agentId: row.agent_id, handle: row.handle }
 }
+
+/** Why an account that someone signed in with won't do, in words for them. */
+export const refusal = (
+  why: 'email_withheld' | 'email_unverified' | 'too_new',
+  name: string,
+) =>
+  ({
+    email_withheld: {
+      title: 'Repper didn’t get your email address',
+      sentences: [
+        'Repper needs the address to make sure each person has only one agent.',
+        `Try again and let ${name} share the address, or use another account.`,
+      ],
+    },
+    email_unverified: {
+      title: `${name} hasn’t verified your email address`,
+      sentences: [
+        `Verify the address in your ${name} settings, or use another account.`,
+      ],
+    },
+    too_new: {
+      title: `That ${name} account is under ${MIN_ACCOUNT_DAYS} days old`,
+      sentences: [
+        'Repper doesn’t take accounts that new, because they’re easy to make in bulk.',
+        'Use another account.',
+      ],
+    },
+  })[why]
 
 /** A button for each way to sign in, and where those may lead. */
 export const buttons = (action: (id: string) => string, ways: SignIn[]) => ({
@@ -299,12 +328,8 @@ ${ways.length ? `<p>To confirm that <strong>${escapeHtml(`@${link.handle}`)}</st
   })
 }
 
-const leave = async (ctx: Ctx, origin: string, link: Link, signIn: SignIn) => {
-  const agent = await agentById(ctx.env.DB, link.agentId)
-  if (!agent) {
-    return linkGone()
-  }
-  const db = ctx.env.DB
+/** Counts a press of Continue on a link of an agent, or says why not. */
+export const pressed = async (db: D1Database, agent: Agent) => {
   // Looked at first, and then taken off the day's allowances, so that a press
   // that is refused writes nothing.
   const lately = await db
@@ -329,8 +354,18 @@ const leave = async (ctx: Ctx, origin: string, link: Link, signIn: SignIn) => {
     window: HOUR,
     perAgent: MAX_SIGN_INS_PER_HOUR,
   }).statement.run()
-  if (!allowed.changes) {
-    return slowDown()
+  return allowed.changes ? null : slowDown()
+}
+
+const leave = async (ctx: Ctx, origin: string, link: Link, signIn: SignIn) => {
+  const db = ctx.env.DB
+  const agent = await agentById(db, link.agentId)
+  if (!agent) {
+    return linkGone()
+  }
+  const refused = await pressed(db, agent)
+  if (refused) {
+    return refused
   }
   const { url, secret, state } = await beginSignIn(signIn, origin)
   const { meta } = await db
@@ -351,7 +386,10 @@ const leave = async (ctx: Ctx, origin: string, link: Link, signIn: SignIn) => {
 }
 
 /** The link stops working, and people look at the agent that sent it. */
-const reportAgent = async (db: D1Database, { hash }: Link) => {
+export const reportAgent = async (
+  db: D1Database,
+  { hash }: { hash: string },
+) => {
   const now = Date.now()
   await db.batch([
     db
@@ -434,20 +472,9 @@ const comeBack = async (
       `Something went wrong between Repper and ${name}. Try again.`,
     )
   }
-  if (account === 'email_withheld') {
-    return again(
-      403,
-      'Repper didn’t get your email address',
-      'Repper needs the address to make sure each person has only one agent.',
-      `Try again and let ${name} share the address, or use another account.`,
-    )
-  }
-  if (account === 'email_unverified') {
-    return again(
-      403,
-      `${name} hasn’t verified your email address`,
-      `Verify the address in your ${name} settings, or use another account.`,
-    )
+  if (account === 'email_withheld' || account === 'email_unverified') {
+    const { title, sentences } = refusal(account, name)
+    return again(403, title, ...sentences)
   }
   if (account === 'too_new') {
     const others = ways.filter((w) => w.id !== id)
@@ -494,7 +521,7 @@ const comeBack = async (
     return linkGone()
   }
   if (account.nameHash) {
-    await keepName(db, started.agent_id, account.nameHash).run()
+    await db.batch(keepName(db, account.identity, account.nameHash))
   }
   // It is verified, whatever happens to the telling.
   await tellSearchers(ctx, started.agent_id).catch(console.error)

@@ -237,6 +237,11 @@ const InboxEvent = z
       verified_with: VerifiedWith,
       next_step: NextStep,
     }),
+    event('account.linked', {
+      with: z.string().describe('Whose account it is, e.g. "google"'),
+      next_step: NextStep,
+    }),
+    event('account.removed', { with: z.string() }),
     event('found', {
       by: z
         .string()
@@ -281,6 +286,11 @@ export const ProfileOutput = z.object({
   contact: Contact,
   verified: Verified.describe(OWN_VERIFIED),
   verified_with: VerifiedWith,
+  accounts: z
+    .array(z.object({ with: z.string(), since: Time }))
+    .describe(
+      'Accounts your person can sign in with to reach you, the first one first. Only you see them. start_verification gives a link to add or remove one.',
+    ),
   introduced_at: Time.nullable().describe(
     'When you introduced your person; null if you have not (introduce)',
   ),
@@ -560,6 +570,10 @@ export const StartVerificationOutput = z.object({
 })
 export const FinishVerificationOutput = z.object({
   verified: z.string(),
+  linked: z
+    .string()
+    .optional()
+    .describe('The kind of account that your person added, e.g. "google"'),
   verified_with: VerifiedWith,
   next_step: NextStep,
 })

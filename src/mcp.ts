@@ -218,7 +218,8 @@ export const handleMcp = async (
             delete jsonSchema.minItems
           }
           // Not all that read a schema know these, and the server checks.
-          if (jsonSchema.pattern?.includes('\\p{')) {
+          // Of an email address the format says it already.
+          if (jsonSchema.pattern?.includes('\\p{') || jsonSchema.format) {
             delete jsonSchema.pattern
           }
         },

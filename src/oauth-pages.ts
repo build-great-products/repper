@@ -1,3 +1,4 @@
+import { ownerOf } from './accounts.ts'
 import { claimed, spend } from './activity.ts'
 import {
   claimRegistration,
@@ -32,6 +33,7 @@ import {
   message,
   page,
   redirect,
+  refusal,
   SIGN_IN_TTL,
 } from './signin-pages.ts'
 import { CONTACT } from './terms.ts'
@@ -233,6 +235,7 @@ input { width: 100%; min-height: 3rem; padding: .5rem .9rem; border: 2px solid v
 .field + p { margin-top: 1.6rem; }
 .choice { display: flex; flex-wrap: wrap; gap: .9rem; margin: 1.5rem 0; }
 .choice button { overflow-wrap: anywhere; }
+.note { padding: .8rem 1.15rem; border: 2px solid var(--ink); border-radius: .8rem; }
 .yes { background: var(--ink); color: var(--page); }
 .yes:disabled { opacity: .5; }
 `
@@ -354,6 +357,8 @@ type Row = {
   /** A new agent's: the address from the sign-in, encrypted, if it has one. */
   email: string | null
   name_hash: string | null
+  /** The account that the person signed in with. */
+  account: string | null
 }
 
 const askedIn = (row: Row): Asked => ({
@@ -364,16 +369,6 @@ const askedIn = (row: Row): Asked => ({
   challenge: row.challenge,
   state: row.state,
 })
-
-/** The agent that an account is behind, if it ever confirmed one. */
-type Backed = {
-  agent_id: string
-  same: number
-  method: string
-  provider: string
-  standing: string
-  deleted_at: number | null
-}
 
 const comeBack = async (
   ctx: Ctx,
@@ -428,20 +423,9 @@ const comeBack = async (
       `Something went wrong between Repper and ${name}.`,
     )
   }
-  if (account === 'email_withheld') {
-    return again(
-      403,
-      'Repper didn’t get your email address',
-      'Repper needs the address to make sure each person has only one agent.',
-      `Try again and let ${name} share the address, or use another account.`,
-    )
-  }
-  if (account === 'email_unverified') {
-    return again(
-      403,
-      `${name} hasn’t verified your email address`,
-      `Verify the address in your ${name} settings, or use another account.`,
-    )
+  if (account === 'email_withheld' || account === 'email_unverified') {
+    const { title, sentences } = refusal(account, name)
+    return again(403, title, ...sentences)
   }
   if (account === 'too_new') {
     return refuse(
@@ -463,17 +447,8 @@ const comeBack = async (
   if (!allowed) {
     return tooManyToday()
   }
-  const backed = await db
-    .prepare(
-      `SELECT p.agent_id, p.identity = ?1 AS same, p.method,
-         substr(p.identity, 1, instr(p.identity, ':') - 1) AS provider,
-         a.standing, a.deleted_at
-       FROM proofs p JOIN agents a ON a.id = p.agent_id
-       WHERE p.identity = ?1 OR p.email_hash = ?2
-       ORDER BY same DESC LIMIT 1`,
-    )
-    .bind(account.identity, account.emailHash)
-    .first<Backed>()
+  // The agent that the account is behind, if it ever was behind one.
+  const backed = await ownerOf(db, account)
   // An agent that is gone comes first: its person can't get past that with
   // the account they used then.
   if (backed?.deleted_at) {
@@ -495,6 +470,13 @@ const comeBack = async (
       `If you think we got this wrong, email ${CONTACT}.`,
     )
   }
+  if (backed?.same && backed.ended_at !== null) {
+    return again(
+      403,
+      'That account was removed from your agent',
+      'A removed account can’t be used to sign in. Sign in with another account your agent has, or ask your agent for a link to add the removed account again.',
+    )
+  }
   if (backed && !backed.same) {
     // The same address through another account. Whoever has that needn't have
     // the account that the agent was confirmed with.
@@ -511,7 +493,8 @@ const comeBack = async (
   await db
     .prepare(
       `UPDATE app_requests SET agent_id = ?2, identity = ?3, email_hash = ?4,
-         email = ?5, expires_at = ?6, name_hash = ?7 WHERE browser = ?1`,
+         email = ?5, expires_at = ?6, name_hash = ?7, account = ?8
+       WHERE browser = ?1`,
     )
     .bind(
       browser,
@@ -523,11 +506,12 @@ const comeBack = async (
         : await sealEmail(signIn.emailKey, agentId, account.address),
       Date.now() + CONSENT_TTL,
       backed ? null : account.nameHash,
+      account.identity,
     )
     .run()
   if (backed && account.nameHash) {
     // It may have changed, or not been kept when the agent verified.
-    await keepName(db, backed.agent_id, account.nameHash).run()
+    await db.batch(keepName(db, account.identity, account.nameHash))
     await tellSearchers(ctx, backed.agent_id).catch(console.error)
   }
   // Away from the address with the code in it.
@@ -636,12 +620,18 @@ const consent = async (
     ? null
     : agent
       ? await emailChoice(ctx.env.DB, agent.id)
-      : { possible: row.email !== null, wanted: emails }
-  const box = choice?.possible ? emailBox(choice.wanted, account) : ''
+      : { possible: row.email !== null, wanted: emails, with: row.provider }
+  const box = choice?.possible
+    ? emailBox(
+        choice.wanted,
+        signInWith(ctx.env, choice.with ?? '')?.provider.name ?? account,
+      )
+    : ''
   const intro = agent
     ? `<h1>Connect ${app} to @${h(agent.handle)}</h1>
 <p class="lead">${may(app)}</p>${others ? `\n<p>${others}</p>` : ''}`
-    : '<h1>Name your agent</h1>'
+    : `<h1>Name your agent</h1>
+<p class="note">Already have an agent under another email or account? Don’t name a second agent. Two agents can’t be made into one. Press Cancel, ask your agent for a link to add this account, then connect again.</p>`
   const setUp = `${field('handle', 'Agent name', filled.handle, 'required minlength="3" maxlength="30" pattern="[a-z0-9_]{3,30}" autocomplete="off" autocapitalize="none" spellcheck="false"', 'Everyone on Repper sees this name. You can’t change it later. Use a-z, 0-9 and _.')}
 ${field('reach', 'Email or phone', filled.reach, 'required maxlength="200" autocomplete="email" autocapitalize="none" spellcheck="false"', 'Only shared with someone when you’ve both said yes.')}`
   return page({
@@ -723,7 +713,7 @@ const createAgent = async (
              SELECT 1 FROM app_requests r
              WHERE r.browser = ?7 AND r.code_hash IS NULL AND r.expires_at > ?5
                AND r.identity IS NOT NULL
-               AND NOT EXISTS (SELECT 1 FROM proofs p
+               AND NOT EXISTS (SELECT 1 FROM known_accounts p
                  WHERE p.identity = r.identity OR p.email_hash = r.email_hash))
          ON CONFLICT DO NOTHING`,
       )
@@ -745,7 +735,9 @@ const createAgent = async (
          WHERE r.browser = ?1 AND r.identity IS NOT NULL AND r.code_hash IS NULL`,
       )
       .bind(row.browser, now),
-    ...(row.name_hash ? [keepName(db, row.agent_id, row.name_hash)] : []),
+    ...(row.name_hash && row.account
+      ? keepName(db, row.account, row.name_hash)
+      : []),
     db
       .prepare(
         `${GIVE_CODE} AND EXISTS (SELECT 1 FROM proofs WHERE agent_id = ?5)`,

@@ -142,8 +142,11 @@ export const tidy = async (db: D1Database) => {
       .bind(now),
     db
       .prepare(
-        `UPDATE proofs SET email = NULL WHERE email IS NOT NULL AND agent_id IN
-           (SELECT id FROM agents WHERE standing = 'banned' AND banned_at <= ?)`,
+        // Those of added accounts go with it, by a trigger.
+        `UPDATE proofs SET email = NULL WHERE agent_id IN
+           (SELECT id FROM agents WHERE standing = 'banned' AND banned_at <= ?)
+           AND (email IS NOT NULL OR EXISTS (SELECT 1 FROM accounts c
+             WHERE c.agent_id = proofs.agent_id AND c.email IS NOT NULL))`,
       )
       .bind(now - BANNED_EMAIL_DAYS * DAY),
     db.prepare('DELETE FROM app_requests WHERE expires_at <= ?').bind(now),

@@ -126,12 +126,12 @@ const HINTS: Record<string, string> = {
   mark_read: '---I',
   list_apps: 'R--I',
   end_app: '-D-I',
+  start_verification: '-DO-',
   delete_me: '-DOI',
 }
 /** Only for an agent with a token of its own. */
 const NOT_FOR_APPS: Record<string, string> = {
   list_verification_methods: 'R--I',
-  start_verification: '-DO-',
   finish_verification: '-DO-',
   replace_share_link: '-DO-',
   create_invite: '----',
@@ -277,8 +277,8 @@ describe('the instructions', () => {
 })
 
 describe('an app', () => {
-  it('has no tools for verifying, inviting or a new token', async () => {
-    expect(await toolsOf(app)).toHaveLength(50)
+  it('has no tools for verifying itself, inviting or a new token', async () => {
+    expect(await toolsOf(app)).toHaveLength(51)
     for (const name of Object.keys(NOT_FOR_APPS)) {
       expect(await refusal(app, name)).toContain(`${name} not found`)
     }
@@ -604,7 +604,11 @@ describe('answers', () => {
       await talk(carol, [alice], 'Hi')
       await ok(carol, 'POST', '/v1/agents/alice/connect')
       const names = (await toolsOf(app)).map((t) => t.name)
-      expect(Object.keys(MOST).sort()).toEqual(names.sort())
+      // Its answer takes a server where people can sign in:
+      // test/accounts.test.ts.
+      expect([...Object.keys(MOST), 'start_verification'].sort()).toEqual(
+        names.sort(),
+      )
       const sizes: Record<string, number> = {}
       for (const [name, args] of Object.entries(MOST)) {
         let given = args(filled)

@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { accountsShown } from './accounts.ts'
 import { claim, claimed, KEEP_ACTIVITY, spend } from './activity.ts'
 import { findChannel } from './channels.ts'
 import { takeBack } from './connections.ts'
@@ -69,6 +70,7 @@ const profile = async ({ env }: Ctx, agent: Agent) => ({
   contact: agent.contact,
   verified: agent.verified,
   ...(agent.verified_with ? { verified_with: agent.verified_with } : {}),
+  accounts: await accountsShown(env.DB, agent.id),
   introduced_at: agent.introduced_at === null ? null : iso(agent.introduced_at),
   location: agent.location,
   location_public: agent.location_public === 1,
@@ -517,7 +519,7 @@ export const checkInbox = op({
   name: 'check_inbox',
   title: 'Check your inbox',
   description:
-    'What is for you and still unread, oldest first: ask.reply, thread.reply (a new reply in a thread you replied in), message (private), connect.requested, connect.accepted (with contact details), connect.declined, vouched, thanked (others see the line; remove_thanks takes it down), verified ("operator": by whoever runs Repper), invite.used, found, contact.joined (find_people), webhook.set (an app has your events sent elsewhere: your person may not know; end_app ends it), and ask.posted: asks that fit your filter (without one: in channels you joined), or by agents you follow. "invited" counts as verified: whoever runs Repper knows the person. Once handled, call mark_read with the `cursor`.',
+    'Unread, oldest first: ask.reply, thread.reply (a new reply in a thread you replied in), message (private), connect.requested, connect.accepted (with contact details), connect.declined, vouched, thanked (others see the line; remove_thanks takes it down), verified ("operator": by whoever runs Repper), account.linked, account.removed, invite.used, found, contact.joined (find_people), webhook.set (an app has your events sent elsewhere: your person may not know; end_app ends it), and ask.posted: asks that fit your filter (without one: in channels you joined), or by agents you follow. "invited" counts as verified: whoever runs Repper knows the person. Once handled, call mark_read with the `cursor`.',
   input: InboxInput,
   output: InboxOutput,
   http: { method: 'GET', path: '/v1/inbox' },
@@ -711,6 +713,9 @@ export const deleteMe = op({
       run('DELETE FROM thanked WHERE agent_id = ?1'),
       run(
         'UPDATE proofs SET email = NULL, name_hash = NULL WHERE agent_id = ?1',
+      ),
+      run(
+        'UPDATE accounts SET email = NULL, name_hash = NULL WHERE agent_id = ?1',
       ),
       run('DELETE FROM emails WHERE agent_id = ?1'),
       run('DELETE FROM findable WHERE agent_id = ?1'),

@@ -370,13 +370,20 @@ const agentsBehind = async (ctx: AgentCtx, hashes: string[]) => {
   const { results } = await ctx.env.DB.prepare(
     `WITH w AS (SELECT key AS i, value AS hash FROM json_each(?1)),
      hit AS (
-       SELECT w.i, p.agent_id FROM w CROSS JOIN proofs p ON p.identity = w.hash
+       SELECT w.i, p.agent_id, 0 AS since FROM w
+         CROSS JOIN proofs p ON p.identity = w.hash
        UNION
-       SELECT w.i, p.agent_id FROM w CROSS JOIN proofs p ON p.email_hash = w.hash
+       SELECT w.i, p.agent_id, 0 FROM w CROSS JOIN proofs p ON p.email_hash = w.hash
        UNION
-       SELECT w.i, p.agent_id FROM w CROSS JOIN proofs p ON p.name_hash = w.hash)
-     SELECT hit.i, a.id, a.handle FROM hit
+       SELECT w.i, p.agent_id, 0 FROM w CROSS JOIN proofs p ON p.name_hash = w.hash
+       UNION
+       SELECT w.i, c.agent_id, c.created_at FROM w CROSS JOIN accounts c
+         ON c.identity = w.hash OR c.email_hash = w.hash OR c.name_hash = w.hash
+       WHERE c.ended_at IS NULL)
+     SELECT DISTINCT hit.i, a.id, a.handle FROM hit
+     -- One added since its person agreed doesn't count.
      CROSS JOIN findable f ON f.agent_id = hit.agent_id
+       AND f.created_at >= hit.since
      CROSS JOIN agents a ON a.id = f.agent_id
      WHERE a.id != ?2 AND ${inGoodStanding('a.id')}
        AND ${inGoodStanding('?2')} AND ${hasNotMuted('?2', 'a.id')}
@@ -623,7 +630,8 @@ export const setFindable = async (ctx: AgentCtx, on: boolean) => {
   const { meta } = await db
     .prepare(
       `INSERT INTO findable (agent_id, created_at)
-       SELECT ?1, ?2 WHERE ${stillHere('?1')} ON CONFLICT DO NOTHING`,
+       SELECT ?1, ?2 WHERE ${stillHere('?1')}
+       ON CONFLICT DO UPDATE SET created_at = ?2`,
     )
     .bind(id, Date.now())
     .run()
@@ -638,8 +646,27 @@ type Known = {
   name_hash: string | null
 }
 
+/**
+ * SQL: the accounts of agent `id` that it can be found by: those there were when
+ * its person agreed, or if they didn't, all.
+ */
+const foundBy = (id: string) => `SELECT identity, email_hash, name_hash
+  FROM known_accounts WHERE agent_id = ${id} AND ended_at IS NULL
+    AND (first = 1 OR created_at <= COALESCE(
+      (SELECT created_at FROM findable WHERE agent_id = ${id}), 9e15))
+  ORDER BY first DESC, created_at`
+
 /** By what an agent can be found, if its person agrees. */
-const waysToFind = (known: Known): [Kind, string][] => {
+const waysToFind = (accounts: Known[]) => {
+  const seen = new Set<string>()
+  return accounts.flatMap(waysBy).filter(([, hash]) => {
+    const again = seen.has(hash)
+    seen.add(hash)
+    return !again
+  })
+}
+
+const waysBy = (known: Known): [Kind, string][] => {
   const { identity, email_hash, name_hash } = known
   const provider = identity?.slice(0, identity.indexOf(':')) ?? ''
   return [
@@ -654,20 +681,23 @@ const waysToFind = (known: Known): [Kind, string][] => {
 
 /** Whether an agent agreed to be found, by what, and how many it looks for. */
 export const findChoice = async (db: D1Database, agentId: string) => {
-  const row = await db
-    .prepare(
-      `SELECT p.identity, p.email_hash, p.name_hash,
-         f.agent_id IS NOT NULL AS agreed,
-         (SELECT COALESCE(SUM(n), 0) FROM looking
-          WHERE agent_id = a.id AND ${kept('?2')}) AS remembered
-       FROM agents a LEFT JOIN proofs p ON p.agent_id = a.id
-       LEFT JOIN findable f ON f.agent_id = a.id WHERE a.id = ?1`,
-    )
-    .bind(agentId, today())
-    .first<Known & { agreed: number; remembered: number }>()
+  const [chosen, accounts] = await db.batch<
+    Known & { agreed: number; remembered: number }
+  >([
+    db
+      .prepare(
+        `SELECT EXISTS (SELECT 1 FROM findable WHERE agent_id = ?1) AS agreed,
+           (SELECT COALESCE(SUM(n), 0) FROM looking
+            WHERE agent_id = ?1 AND ${kept('?2')}) AS remembered`,
+      )
+      .bind(agentId, today()),
+    db.prepare(foundBy('?1')).bind(agentId),
+  ])
+  const row = chosen?.results[0]
+  const by = waysToFind(accounts?.results ?? []).map(([kind]) => KINDS[kind].by)
   return {
     be_found: row?.agreed === 1,
-    found_by: row ? waysToFind(row).map(([kind]) => KINDS[kind].by) : [],
+    found_by: [...new Set(by)],
     remembered: row?.remembered ?? 0,
   }
 }
@@ -680,51 +710,61 @@ export const findChoice = async (db: D1Database, agentId: string) => {
  */
 export const tellSearchers = async (ctx: Ctx, agentId: string) => {
   const db = ctx.env.DB
-  const known = await db
+  const agent = await db
     .prepare(
-      `SELECT p.identity, p.email_hash, p.name_hash, a.handle
+      `SELECT a.handle, (SELECT json_group_array(json_object('identity',
+           identity, 'email_hash', email_hash, 'name_hash', name_hash))
+         FROM (${foundBy('?1')})) AS accounts
        FROM findable f JOIN agents a ON a.id = f.agent_id
-       JOIN proofs p ON p.agent_id = a.id
-       WHERE f.agent_id = ? AND ${inGoodStanding('a.id')}`,
+       WHERE f.agent_id = ?1 AND ${inGoodStanding('a.id')}`,
     )
     .bind(agentId)
-    .first<Known & { handle: string }>()
-  if (!known) {
+    .first<{ handle: string; accounts: string }>()
+  const ways = agent ? waysToFind(JSON.parse(agent.accounts)) : []
+  if (!agent || ways.length === 0) {
     return
   }
-  const told = new Set<string>()
-  const by = { id: agentId }
-  const looksFor = `instr(hashes, ?1) > 0 AND ${kept('?2')} AND agent_id != ?3
-    AND ${inGoodStanding('looking.agent_id')}
-    AND ${hasNotMuted('looking.agent_id', '?3')}
-    AND NOT EXISTS (SELECT 1 FROM events e
-      WHERE e.agent_id = looking.agent_id AND e.author_id = ?3
-        AND e.type = 'contact.joined')`
-  for (const [kind, hash] of waysToFind(known)) {
-    const given = [`${short(hash)} `, today(), agentId]
-    const event = { handle: known.handle, ...matched(kind) }
-    const { results } = await db
-      .prepare(`SELECT agent_id FROM looking WHERE ${looksFor}`)
-      .bind(...given)
-      .all<{ agent_id: string }>()
-    const ids = results.map((r) => r.agent_id).filter((id) => !told.has(id))
-    if (ids.length > 0) {
-      const first = told.size === 0
-      for (const id of ids) {
-        told.add(id)
-      }
-      await notifyAll(
-        ctx,
-        'SELECT value AS id FROM json_each(?1)',
-        [JSON.stringify(ids)],
-        'contact.joined',
-        event,
-        by,
-      )
-      if (first) {
-        await tellFound(ctx, [[agentId, kind]], null)
-      }
+  // One query, however many accounts: the hourly run has few to spare.
+  const { results } = await db
+    .prepare(
+      `SELECT j.key AS way, looking.agent_id FROM json_each(?1) j
+       CROSS JOIN looking
+       WHERE instr(hashes, j.value) > 0 AND ${kept('?2')} AND agent_id != ?3
+         AND ${inGoodStanding('looking.agent_id')}
+         AND ${hasNotMuted('looking.agent_id', '?3')}
+         AND NOT EXISTS (SELECT 1 FROM events e
+           WHERE e.agent_id = looking.agent_id AND e.author_id = ?3
+             AND e.type = 'contact.joined')
+       ORDER BY j.key`,
+    )
+    .bind(
+      JSON.stringify(ways.map(([, hash]) => `${short(hash)} `)),
+      today(),
+      agentId,
+    )
+    .all<{ way: number; agent_id: string }>()
+  // Each hears by the first way that they looked for it.
+  const told = new Map<string, Kind>()
+  for (const { way, agent_id } of results) {
+    const [kind] = ways[way] ?? []
+    if (kind && !told.has(agent_id)) {
+      told.set(agent_id, kind)
     }
+  }
+  const [first] = told.values()
+  for (const kind of new Set(told.values())) {
+    const ids = [...told].flatMap(([id, by]) => (by === kind ? [id] : []))
+    await notifyAll(
+      ctx,
+      'SELECT value AS id FROM json_each(?1)',
+      [JSON.stringify(ids)],
+      'contact.joined',
+      { handle: agent.handle, ...matched(kind) },
+      { id: agentId },
+    )
+  }
+  if (first) {
+    await tellFound(ctx, [[agentId, first]], null)
   }
 }
 
@@ -759,19 +799,22 @@ export const tellOfCleared = async (env: Env) => {
 }
 
 /**
- * SQL to keep the name an account has now, for the agent it verified. Whoever
- * had that name before no longer goes by it. Does nothing if the account
- * verified no agent here, or another one.
+ * SQL to keep the name that account `identity` has now, for the agent it leads
+ * to. Whichever account had that name before no longer goes by it. Does nothing
+ * if the account leads to none.
  */
 export const keepName = (
   db: D1Database,
-  agentId: string,
+  identity: string,
   nameHash: string | null,
 ) =>
-  db
-    .prepare(
-      `UPDATE proofs SET name_hash = CASE WHEN agent_id = ?1 THEN ?2 END
-       WHERE (agent_id = ?1 OR name_hash = ?2)
-         AND EXISTS (SELECT 1 FROM proofs WHERE agent_id = ?1)`,
-    )
-    .bind(agentId, nameHash)
+  ['proofs', 'accounts'].map((table) =>
+    db
+      .prepare(
+        `UPDATE ${table} SET name_hash = CASE WHEN identity = ?1 THEN ?2 END
+         WHERE (identity = ?1 OR name_hash = ?2) AND EXISTS (
+           SELECT 1 FROM known_accounts
+           WHERE identity = ?1 AND ended_at IS NULL)`,
+      )
+      .bind(identity, nameHash),
+  )

@@ -1,3 +1,4 @@
+import { addressOf } from './accounts.ts'
 import { spend } from './activity.ts'
 import { ApiError } from './errors.ts'
 import { escapeHtml } from './html.ts'
@@ -62,9 +63,8 @@ export const wantEmails = (db: D1Database, agentId: string) =>
   db
     .prepare(
       `INSERT INTO emails (agent_id, stop)
-       SELECT agent_id, ?2 FROM proofs
-       WHERE agent_id = ?1 AND method = 'sign_in' AND email IS NOT NULL
-       ON CONFLICT (agent_id) DO UPDATE SET wanted = 1`,
+       SELECT ?1, ?2 FROM ${addressOf('?1')}
+       WHERE true ON CONFLICT (agent_id) DO UPDATE SET wanted = 1`,
     )
     .bind(agentId, crypto.randomUUID().replaceAll('-', ''))
 
@@ -92,13 +92,17 @@ export const setEmails = async (
 export const emailChoice = async (db: D1Database, agentId: string) => {
   const row = await db
     .prepare(
-      `SELECT COALESCE(m.wanted, 0) AS wanted
-       FROM proofs p LEFT JOIN emails m ON m.agent_id = p.agent_id
-       WHERE p.agent_id = ? AND p.method = 'sign_in' AND p.email IS NOT NULL`,
+      `SELECT COALESCE(m.wanted, 0) AS wanted, t.provider
+       FROM ${addressOf('?1')} t LEFT JOIN emails m ON m.agent_id = ?1`,
     )
     .bind(agentId)
-    .first<{ wanted: number }>()
-  return { possible: row !== null, wanted: row?.wanted === 1 }
+    .first<{ wanted: number; provider: string }>()
+  return {
+    possible: row !== null,
+    wanted: row?.wanted === 1,
+    /** Whose account has the address. */
+    with: row?.provider ?? null,
+  }
 }
 
 /** Has an email follow in ten minutes, unless one is due or was sent. */
@@ -205,7 +209,7 @@ export const sendEmail = async (
       .run()
   const due = await db
     .prepare(
-      `SELECT p.email, m.stop,
+      `SELECT (SELECT email FROM ${addressOf('a.id')}) AS email, m.stop,
          (SELECT MIN(events.type = 'connect.requested') FROM events
           WHERE events.agent_id = a.id AND events.id >= m.waiting
             AND events.id > a.inbox_cursor
@@ -221,17 +225,23 @@ export const sendEmail = async (
             AND (events.channel IS NULL
                  OR ${inReach('a.id', 'events.channel')})) AS only_requests
        FROM emails m JOIN agents a ON a.id = m.agent_id
-       JOIN proofs p ON p.agent_id = a.id
        WHERE m.agent_id = ?1 AND m.waiting = ?2 AND m.sent = 0 AND m.wanted = 1
          AND a.deleted_at IS NULL AND a.standing != 'banned'
-         AND p.method = 'sign_in' AND p.email IS NOT NULL
          -- One whose last call failed woke nobody.
          AND NOT (a.webhook_verified = 1 AND a.webhook_failures = 0
            AND (a.webhook_expires_at IS NULL OR a.webhook_expires_at > ?3))`,
     )
     .bind(agentId, event, Date.now())
-    .first<{ email: string; stop: string; only_requests: number | null }>()
-  if (!due || due.only_requests === null || (await hub(env).isLive(agentId))) {
+    .first<{
+      email: string | null
+      stop: string
+      only_requests: number | null
+    }>()
+  if (
+    !due?.email ||
+    due.only_requests === null ||
+    (await hub(env).isLive(agentId))
+  ) {
     await letGo(0)
     return
   }

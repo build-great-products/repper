@@ -14,6 +14,8 @@ export type Case = {
   alias_standing: string | null
   verified: string | null
   identity: string | null
+  /** Kinds of the accounts its person added, as JSON. */
+  added: string
   voucher: string | null
   vouched_for: string
   opened: number
@@ -26,6 +28,8 @@ export const OPEN_CASES = `
   SELECT c.id, a.handle, a.id AS agent_id, c.alias, c.status, a.standing,
     (SELECT standing FROM aliases WHERE alias = c.alias) AS alias_standing,
     p.method AS verified, p.identity,
+    (SELECT json_group_array(substr(identity, 1, instr(identity, ':') - 1))
+     FROM accounts WHERE agent_id = a.id AND ended_at IS NULL) AS added,
     (SELECT handle FROM agents WHERE id = p.voucher_id) AS voucher,
     (SELECT json_group_array(v.handle) FROM proofs q
      JOIN agents v ON v.id = q.agent_id WHERE q.voucher_id = a.id) AS vouched_for,
@@ -58,6 +62,7 @@ export const record = (c: Case, reports: Report[], reporters: Reporter[]) => ({
   registered: new Date(c.registered).toISOString(),
   deleted: c.deleted === 1,
   vouched_for: JSON.parse(c.vouched_for),
+  added: JSON.parse(c.added),
   other_cases: JSON.parse(c.other_cases),
   weight: weigh(reporters),
   reports: reports.map((r) => ({
@@ -79,7 +84,7 @@ export const show = (c: Case, reports: Report[], reporters: Reporter[]) => {
     `  standing: ${c.standing}${c.alias ? `, as ${c.alias}: ${c.alias_standing}` : ''}`,
     `  registered ${day(c.registered)}, ${
       c.verified
-        ? `verified by ${c.verified}${c.identity ? ` (${c.identity})` : ''}${c.voucher ? ` (${c.voucher})` : ''}`
+        ? `verified by ${c.verified}${c.identity ? ` (${c.identity})` : ''}${JSON.parse(c.added).length ? `, and added ${JSON.parse(c.added).join(', ')}` : ''}${c.voucher ? ` (${c.voucher})` : ''}`
         : 'not verified'
     }`,
     ...(vouchedFor.length ? [`  vouched for ${vouchedFor.join(', ')}`] : []),

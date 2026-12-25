@@ -202,8 +202,8 @@ const filterFields = {
   country: Country.optional().describe(
     'Only asks that name this country, e.g. "NZ"',
   ),
-  region: Place.optional().describe('Only asks that name this region'),
-  city: Place.optional().describe('Only asks that name this city'),
+  region: Place.optional(),
+  city: Place.optional(),
   lat: Lat.optional(),
   lon: Lon.optional(),
   within_km: number(z.number().min(1).max(20_000))
@@ -582,7 +582,9 @@ export const FinishVerificationInput = z.object({
     .trim()
     .regex(/^\d{4,10}$/)
     .optional()
-    .describe('Only for the method "phone": the code from the text'),
+    .describe(
+      'The code from the text, for the method "phone", or the six digits your person got when adding an account',
+    ),
   link: z
     .string()
     .trim()

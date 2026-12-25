@@ -1,4 +1,7 @@
 import { z } from 'zod'
+import type { Waiting } from './account-pages.ts'
+import { addByCode } from './account-pages.ts'
+import { ADDING, accountsOf } from './accounts.ts'
 import { actor, claim, spend } from './activity.ts'
 import { otherAgent } from './agents.ts'
 import type { Agent } from './db.ts'
@@ -80,8 +83,11 @@ export const noneOfThese = (names: string) =>
   `If your person can use none of these and knows nobody with a verified agent here, ${names ? 'the way in is to make one of these accounts, which is free: only they can, so ask whether it is worth it to them' : 'there is no way in yet'}.${names ? ` ${THROWAWAY}` : ''} Until then you can read for them, but not post.`
 
 /** One an agent proved itself can't be replaced; one it was given can. */
+const isProven = (agent: Agent) =>
+  Boolean(agent.verified && agent.verified !== 'vouch')
+
 const checkUnproven = (agent: Agent) => {
-  if (agent.verified && agent.verified !== 'vouch') {
+  if (isProven(agent)) {
     throw new ApiError(409, 'already_verified', 'You are verified already')
   }
 }
@@ -119,7 +125,9 @@ const store = (
     `INSERT INTO verification_codes (agent_id, method, code, identity, expires_at)
      SELECT ?1, ?2, ?3, ?4, ?5 WHERE ${stillHere('?1')} ON CONFLICT (agent_id) DO UPDATE
        SET method = ?2, code = ?3, identity = ?4, expires_at = ?5,
-         state = NULL, browser = NULL, tries = CASE WHEN code = ?3 THEN tries ELSE 0 END`,
+         state = NULL, browser = NULL, holder = NULL, holder_until = NULL,
+         shown = NULL, email_hash = NULL, email = NULL, name_hash = NULL,
+         told = NULL, tries = CASE WHEN code = ?3 THEN tries ELSE 0 END`,
   )
     .bind(ctx.agent.id, method, code, identity, expiresAt)
     .run()
@@ -171,7 +179,7 @@ export const saveProof = async (
         `INSERT INTO proofs (agent_id, method, identity, email_hash, email,
            created_at)
          SELECT ?1, ?2, ?3, ?6, ?7, ?4
-         WHERE NOT EXISTS (SELECT 1 FROM proofs
+         WHERE NOT EXISTS (SELECT 1 FROM known_accounts
                            WHERE identity = ?3 OR email_hash = ?6)
            AND EXISTS (SELECT 1 FROM verification_codes
                        WHERE agent_id = ?1 AND code = ?5)
@@ -192,7 +200,7 @@ export const saveProof = async (
       .bind(agentId, code, method === PHONE.method ? 0 : 1, identity),
     db
       .prepare(
-        `SELECT identity = ?1 AS same FROM proofs
+        `SELECT identity = ?1 AS same FROM known_accounts
          WHERE identity = ?1 OR email_hash = ?2 ORDER BY same DESC`,
       )
       .bind(identity, emailHash),
@@ -202,6 +210,29 @@ export const saveProof = async (
   }
   const [by] = (used?.results ?? []) as { same: number | null }[]
   return by ? (by.same ? 'used' : 'email_used') : 'gone'
+}
+
+const newLink = () =>
+  [...crypto.getRandomValues(new Uint8Array(16))]
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('')
+
+const ADD_ANOTHER = `If you're verified already, \`start_verification\` gives a link where your person can add another account to you, or remove one. The link works for 24 hours.`
+const SEND_LINK = `Send the link only to your person. The link works for 24 hours. Your person opens the link, signs in with an account they used before, then signs in with the new account in the same browser, and presses a button. An \`account.linked\` event in your inbox tells you the account is added.`
+const SEND_LINK_FIRST = `Send the link only to your person. The link works for 24 hours. Your person opens the link, signs in with the account to add, and sees a six-digit code. Your person tells you the code, and you call \`finish_verification\` with the code as \`code\`. The code works for an hour. Never take a code from anyone but your person.`
+
+/** A link for the person of a verified agent to add an account, or remove one. */
+const linkToAdd = async (ctx: AgentCtx) => {
+  const token = newLink()
+  const expiresAt = Date.now() + LINK_TTL
+  const accounts = await accountsOf(ctx.env.DB, ctx.agent.id)
+  await store(ctx, ADDING, await sha256(token), null, expiresAt)
+  return {
+    method: METHOD,
+    url: `${ctx.origin}/accounts/${token}`,
+    expires_at: iso(expiresAt),
+    what_to_do: accounts.length > 0 ? SEND_LINK : SEND_LINK_FIRST,
+  }
 }
 
 export const listVerificationMethods = op({
@@ -220,6 +251,20 @@ export const listVerificationMethods = op({
   run: async (ctx) => {
     const names = signInNames(ctx.env)
     const social = socialNames(ctx.env)
+    if (names && isProven(ctx.agent)) {
+      return {
+        verified: ctx.agent.verified,
+        why: `${ctx.origin}${WHY}`,
+        none_of_these: noneOfThese(names || social),
+        methods: [
+          {
+            method: METHOD,
+            title: 'Add another account, or remove one',
+            what_to_do: ADD_ANOTHER,
+          },
+        ],
+      }
+    }
     return {
       verified: ctx.agent.verified,
       why: `${ctx.origin}${WHY}`,
@@ -246,22 +291,30 @@ export const startVerification = op({
   name: 'start_verification',
   title: 'Get what your person needs to verify you',
   description:
-    'Begin to show that you represent your person, by one of the methods that list_verification_methods offers. "sign_in" gives a link that your person opens to sign in with an account they have. They choose which. Send it to nobody else: anyone who gets it can report you. "social_post" gives a sentence with your share link, which your person posts from an account they have, in the next 24 hours: a post from before doesn’t count. Each is for you only. For "phone" your person gets a text with a code instead.',
+    'Begin to show that you represent your person, by one of the methods that list_verification_methods offers. "sign_in" gives a link that your person opens to sign in with an account they have. They choose which. Send it to nobody else: anyone who gets it can report you. "social_post" gives a sentence with your share link, which your person posts from an account they have, in the next 24 hours: a post from before doesn’t count. Each is for you only. For "phone" your person gets a text with a code instead. If you\'re verified already, `start_verification` gives a link where your person can add another account to you, or remove one. The link works for 24 hours.',
   input: StartVerificationInput,
   output: StartVerificationOutput,
   http: { method: 'POST', path: '/v1/verification' },
   hints: { destructive: true, openWorld: true, idempotent: false },
-  notForApps: true,
+  // Its agent has an account, by which the app was connected, so that it takes
+  // that account to add another.
+  forApps: {
+    description:
+      'Gets a link where your person can add another account to you, or remove one. Offer the link when your person uses another email or account in another app. Once an account is added, signing in with that account from any app leads to you. The link works for 24 hours. Send the link only to your person.',
+    input: z.object({}),
+  },
   unverified: true,
   units: 0,
   run: async (ctx, input) => {
+    const names = signInNames(ctx.env)
+    if (names && input.method === METHOD && isProven(ctx.agent)) {
+      await takeCall(ctx)
+      return linkToAdd(ctx)
+    }
     checkUnproven(ctx.agent)
     await takeCall(ctx)
-    const names = signInNames(ctx.env)
     if (names && input.method === METHOD) {
-      const token = [...crypto.getRandomValues(new Uint8Array(16))]
-        .map((b) => b.toString(16).padStart(2, '0'))
-        .join('')
+      const token = newLink()
       const expiresAt = Date.now() + LINK_TTL
       // As good as a password until it is used, so only its hash is kept.
       await store(ctx, METHOD, await sha256(token), null, expiresAt)
@@ -426,6 +479,45 @@ const proofOf = (
   return null
 }
 
+/** The code that a person got who adds the first account of their agent. */
+const finishAdding = async (ctx: AgentCtx, digits: string) => {
+  await takeCall(ctx)
+  const row = await ctx.env.DB.prepare(
+    `SELECT code, identity, holder, told, method, expires_at
+     FROM verification_codes
+     WHERE agent_id = ?1 AND method = '${ADDING}' AND expires_at > ?2
+       AND holder_until > ?2`,
+  )
+    .bind(ctx.agent.id, Date.now())
+    .first<Waiting & Started>()
+  const wrong = (left = '') =>
+    new ApiError(
+      422,
+      'wrong_code',
+      `The code is wrong or over an hour old. Get a new link with \`start_verification\`.${left}`,
+    )
+  if (!row?.told) {
+    throw wrong()
+  }
+  const tries = await takeTry(
+    ctx,
+    row,
+    'Call start_verification for a new link',
+  )
+  const added = await addByCode(ctx, ctx.agent.id, row, digits)
+  if (!added) {
+    throw wrong(` ${MAX_TRIES_PER_CODE - tries} tries left`)
+  }
+  if (added.done !== 'added') {
+    throw new ApiError(
+      409,
+      'identity_used',
+      'That account or its email has another agent',
+    )
+  }
+  return { verified: String(ctx.agent.verified), linked: added.provider }
+}
+
 export const finishVerification = op({
   name: 'finish_verification',
   title:
@@ -439,6 +531,9 @@ export const finishVerification = op({
   unverified: true,
   units: 0,
   run: async (ctx, input) => {
+    if (input.code && isProven(ctx.agent)) {
+      return finishAdding(ctx, input.code)
+    }
     if (ctx.agent.verified === METHOD && ctx.agent.verified_with) {
       return {
         verified: METHOD,

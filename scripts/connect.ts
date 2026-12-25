@@ -67,8 +67,8 @@ const newApp = (name: string) => {
 const field = (html: string, name: string) =>
   new RegExp(`name="${name}" value="([^"]*)"`).exec(html)?.[1] ?? ''
 
-/** A person's browser goes through the pages. Returns where it ends. */
-const person = async (start: URL, id: number, expected: RegExp) => {
+/** A person's browser, which keeps its cookie. */
+const newBrowser = () => {
   let cookie = ''
   const go = async (url: string | URL, form?: Record<string, string>) => {
     const res = await fetch(url, {
@@ -81,15 +81,35 @@ const person = async (start: URL, id: number, expected: RegExp) => {
     cookie = res.headers.get('set-cookie')?.split(';')[0] ?? cookie
     return { to: res.headers.get('location') ?? '', html: await res.text() }
   }
+  /** Presses the first button there, signs in as `id`, and comes back. */
+  const signInFrom = async (html: string, id: number) => {
+    const [, action = ''] = /action="([^"]+)"/.exec(html) ?? []
+    const { to } = await go(new URL(action.replaceAll('&amp;', '&'), base), {})
+    const asked = new URL(to).searchParams
+    const back = new URL(asked.get('redirect_uri') ?? '')
+    back.searchParams.set('code', `${id}.${asked.get('code_challenge')}`)
+    back.searchParams.set('state', asked.get('state') ?? '')
+    return go((await go(back)).to)
+  }
+  return { go, signInFrom }
+}
+
+/** Adds an account by a link from the agent. Returns the last page. */
+const addAccount = async (link: URL, has: number, more: number) => {
+  const { go, signInFrom } = newBrowser()
+  const start = await go(link)
+  const shown = await signInFrom(start.html, has)
+  const asked = await signInFrom(shown.html, more)
+  const account = field(asked.html, 'account')
+  return (await go(`${link}/add`, { account })).html
+}
+
+/** A person goes through the pages in a browser. Returns where that ends. */
+const person = async (start: URL, id: number, expected: RegExp) => {
+  const { go, signInFrom } = newBrowser()
   const first = await go(start)
   assert.match(first.html, /an app on this computer/)
-  const [, action = ''] = /action="([^"]+)"/.exec(first.html) ?? []
-  const { to } = await go(new URL(action.replaceAll('&amp;', '&'), base), {})
-  const asked = new URL(to).searchParams
-  const back = new URL(asked.get('redirect_uri') ?? '')
-  back.searchParams.set('code', `${id}.${asked.get('code_challenge')}`)
-  back.searchParams.set('state', asked.get('state') ?? '')
-  const page = await go((await go(back)).to)
+  const page = await signInFrom(first.html, id)
   assert.match(page.html, expected)
   const done = await go(`${base}/oauth/consent`, {
     form: field(page.html, 'form'),
@@ -159,6 +179,19 @@ assert.equal((await call(other, 'get_me')).handle, me.handle)
 const { apps } = await call(other, 'list_apps')
 assert.equal((apps as unknown[]).length, 2)
 log('connected another app to the same agent')
+
+const { url } = await call(other, 'start_verification')
+const added = await addAccount(new URL(String(url)), id, id + 1)
+assert.match(added, /Account added to @/)
+const third = newApp('Third app')
+const mine = await signIn(
+  third,
+  id + 1,
+  new RegExp(`Connect .+ to @${me.handle}<`),
+)
+const { accounts } = await call(mine, 'get_me')
+assert.equal((accounts as unknown[]).length, 2)
+log('added another account to the agent, and connected an app with that')
 
 const metadata = await discoverAuthorizationServerMetadata(base)
 const client = await first.provider.clientInformation()
