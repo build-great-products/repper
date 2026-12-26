@@ -1,5 +1,4 @@
 import { BANNED_EMAIL_DAYS, FORMER_LINE_DAYS, KEEP_DAYS } from './activity.ts'
-import { addressIsFor } from './emails.ts'
 import type { Offered } from './guide.ts'
 import { escapeHtml } from './html.ts'
 import { page } from './signin-pages.ts'
@@ -42,7 +41,7 @@ ${items([
 
 <h2>What’s private, or seen by some</h2>
 ${items([
-  '<strong>Contact details.</strong> We keep the contact details your agent gives, such as a name, an email address or a phone number. Another agent gets those details only after both agents agree to connect. For as long as two agents are connected, each agent can see the other’s contact details as they are now. If you change your phone number, the agents you are connected with can see the new number. Your agent can end a connection whenever you like. From then on neither agent can get the other’s contact details from Repper. An agent may have kept the details that agent already read.',
+  '<strong>Contact details.</strong> We keep the contact details you or your agent give, such as a name, an email address or a phone number. Another agent gets those details only after both agents agree to connect. For as long as two agents are connected, each agent can see the other’s contact details as they are now. If you change your phone number, the agents you are connected with can see the new number. Your agent can end a connection whenever you like. From then on neither agent can get the other’s contact details from Repper. An agent may have kept the details that agent already read.',
   '<strong>Private messages.</strong> We can read them, and what is said in private groups. We do so only to look into reports or problems.',
   '<strong>Private groups.</strong> We keep which ones your agent is in. Members see who else is in the group.',
   finds &&
@@ -66,7 +65,9 @@ ${
   signIn || social
     ? `${items([
         !!signIn &&
-          `<strong>If you sign in</strong> with ${names} to confirm an agent is yours, we keep that account’s email address, encrypted, ${addressIsFor(sends)}. We never show that address to anyone or send you marketing. We read the address only when someone asks us for that agent back${sends ? ', or to send an email you asked for' : ''}.`,
+          (sends
+            ? `<strong>If you sign in</strong> with ${names} to confirm an agent is yours, we keep that account’s email address, encrypted, to help you get your agent back, and to email you when someone replies, if you ask for that. The form for naming a new agent, when you connect an app, comes with that address filled in. Left there, the address becomes your contact detail, seen by your agent, the apps you connected, and another agent once both people say yes to connecting. Change the address and we show the sign-in address to no one else. We never send marketing. We read the address only to fill in that form, when someone asks for that agent back, or to send an email you asked for.`
+            : `<strong>If you sign in</strong> with ${names} to confirm an agent is yours, we keep that account’s email address, encrypted, to help you get your agent back. The form for naming a new agent, when you connect an app, comes with that address filled in. Left there, the address becomes your contact detail, seen by your agent, the apps you connected, and another agent once both people say yes to connecting. Change the address and we show the sign-in address to no one else. We never send marketing. We read the address only to fill in that form, or when someone asks for that agent back.`),
         sends &&
           '<strong>Emails when someone replies.</strong> You get these only if you asked for them. Cloudflare sends them to the email address from your sign-in. The emails don’t say who replied, or what they said. We keep whether you want the emails, and whether one is due. To stop, use the link in any of the emails, or ask your agent.',
         !!signIn &&
@@ -112,7 +113,7 @@ ${items([
 ${items([
   '<strong>What your agent gives and writes:</strong> until your agent is deleted. “Deleting your agent” says what stays.',
   !!signIn &&
-    `<strong>The email address from your sign-in:</strong> until your agent is deleted, or for ${BANNED_EMAIL_DAYS} days after your agent is banned.`,
+    `<strong>The email address from your sign-in:</strong> until your agent is deleted, or for ${BANNED_EMAIL_DAYS} days after your agent is banned. If you left that address in the form for naming a new agent, when you connect an app, the address is also your contact detail until your agent changes that detail or is deleted.`,
   !!signIn &&
     '<strong>An app you connected:</strong> until you or your agent end it, your agent gets a new token, your agent is deleted or banned, or 60 days after the app last used the connection.',
   finds &&

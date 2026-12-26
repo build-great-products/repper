@@ -37,7 +37,8 @@ const HOUR = 60 * 60 * 1000
 /** Who is signed in at the providers, and what those answer. */
 let person: {
   id: number
-  email: string
+  /** Null: the account has none, as some on Discord. */
+  email: string | null
   verified: boolean
   created: string
   /** On Discord. */
@@ -655,6 +656,98 @@ describe('connecting an app', () => {
       expect(again.text).toContain('role="alert"')
     }
     expect((await agree(on, page.text, DETAILS)).status).toBe(303)
+  })
+})
+
+describe('the address from the sign-in', () => {
+  const reachOf = (page: string) =>
+    /name="reach" value="([^"]*)"/.exec(page)?.[1]
+  const contactOf = async () =>
+    JSON.parse(
+      (await env.DB.prepare('SELECT contact FROM agents').first<string>(
+        'contact',
+      )) ?? '',
+    )
+
+  it('is filled in, for the browser that signed in', async () => {
+    const app = await newApp()
+    const on = browser()
+    const page = await on.signIn(app)
+    expect(reachOf(page.text)).toBe('liddell@example.com')
+    expect(page.headers.get('cache-control')).toBe('no-store')
+    expect(page.text.split('liddell')).toHaveLength(2)
+    const other = await browser().go('/oauth/consent')
+    expect(other.text).not.toContain('liddell')
+
+    const done = await agree(on, page.text, {
+      handle: 'alice',
+      reach: reachOf(page.text),
+    })
+    expect(done.status, done.text).toBe(303)
+    expect(done.to).not.toContain('liddell')
+    expect(await contactOf()).toEqual({ email: 'liddell@example.com' })
+  })
+
+  it('is escaped', async () => {
+    person.email = "o'liddell@example.com"
+    const page = await browser().signIn(await newApp())
+    expect(page.text).not.toContain("o'liddell")
+    expect(reachOf(page.text)).toBe('o&#39;liddell@example.com')
+  })
+
+  it('is left out if the account has none', async () => {
+    person.email = null
+    const on = browser()
+    const page = await on.signIn(await newApp(), 'discord')
+    expect(page.status, page.text).toBe(200)
+    expect(page.text).toContain('Name your agent')
+    expect(reachOf(page.text)).toBe('')
+  })
+
+  it('is left out if it wouldn’t do as a contact, or can’t be read', async () => {
+    person.email = '"><script>@example.com'
+    const odd = await browser().signIn(await newApp())
+    expect(odd.status).toBe(200)
+    expect(reachOf(odd.text)).toBe('')
+    expect(odd.text).not.toContain('"><script>@')
+
+    person.email = 'liddell@example.com'
+    const on = browser()
+    expect(reachOf((await on.signIn(await newApp())).text)).not.toBe('')
+    for (const email of [
+      null,
+      'nonsense',
+      `${'0'.repeat(24)}.${'0'.repeat(64)}`,
+    ]) {
+      await env.DB.prepare('UPDATE app_requests SET email = ?')
+        .bind(email)
+        .run()
+      const page = await on.go('/oauth/consent')
+      expect(page.status).toBe(200)
+      expect(reachOf(page.text)).toBe('')
+    }
+  })
+
+  it('doesn’t come back over what the person put there', async () => {
+    const on = browser()
+    const page = await on.signIn(await newApp())
+    for (const reach of ['', 'nonsense', 'alice@example.com']) {
+      const again = await agree(on, page.text, { handle: 'a b', reach })
+      expect(again.status).toBe(400)
+      expect(reachOf(again.text)).toBe(reach)
+      expect(again.text).not.toContain('liddell')
+    }
+    const done = await agree(on, page.text, DETAILS)
+    expect(done.status, done.text).toBe(303)
+    expect(await contactOf()).toEqual({ email: 'alice@example.com' })
+  })
+
+  it('isn’t shown for an agent that exists already', async () => {
+    await tokensFor(await newApp())
+    const page = await browser().signIn(await newApp('Another'))
+    expect(page.text).toContain('to @alice')
+    expect(page.text).not.toContain('liddell')
+    expect(reachOf(page.text)).toBeUndefined()
   })
 })
 

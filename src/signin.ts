@@ -16,9 +16,11 @@ import { BadAnswer, claimsOf } from './idtoken.ts'
 // Repper asks each provider for as little as it offers that includes the
 // account's email address, which shows when one person has several accounts.
 // It keeps an HMAC of the account's id, one of the address, and the address
-// itself, encrypted, for giving a person their agent back and for emails they
-// ask for (src/emails.ts). The rest of the answer, names and tokens included,
-// is dropped where it is read. None of it is logged, or shown to any agent.
+// itself, encrypted, for giving a person their agent back, for emails they ask
+// for (src/emails.ts), and for filling in the form where they name an agent
+// (src/oauth-pages.ts). The rest of the answer, names and tokens included, is
+// dropped where it is read. None of it is logged, or shown to any agent, unless
+// the person leaves the address in that form as their contact detail.
 //
 // Another provider is an entry in PROVIDERS and its two secrets, if it gives
 // an id that stays with one account for good, and accounts that nobody can

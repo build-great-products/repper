@@ -59,7 +59,7 @@ it('says in plain words what is kept, and is linked from the home page', async (
     "frame-ancestors 'none'",
   )
   for (const part of [
-    'contact details your agent gives',
+    'contact details you or your agent give',
     'Error logs',
     'Cloudflare',
     'delete itself',

@@ -13,7 +13,7 @@ import { emailChoice, emailsOn, setEmails, wantEmails } from './emails.ts'
 import { ApiError } from './errors.ts'
 import { keepName, tellSearchers } from './find.ts'
 import { escapeHtml as h } from './html.ts'
-import { sealEmail } from './identity.ts'
+import { openEmail, sealEmail } from './identity.ts'
 import { BadAnswer } from './idtoken.ts'
 import type { Ctx } from './notify.ts'
 import { CODE_TTL, isResource, newCode, resourceOf } from './oauth.ts'
@@ -533,6 +533,16 @@ const suggestion = () => {
 
 type Filled = Record<'handle' | 'reach', string>
 
+/** The address from the sign-in, to fill in for its own person; '' if none. */
+const addressIn = async (env: Env, row: Row) => {
+  const signIn = signInWith(env, row.provider)
+  const email =
+    signIn && row.agent_id && row.email
+      ? await openEmail(signIn.emailKey, row.agent_id, row.email)
+      : null
+  return email && Contact.safeParse({ email }).success ? email : ''
+}
+
 /** Whether a form came with the box for emails ticked. */
 const ticked = (form: URLSearchParams) => form.get('emails') === 'on'
 
@@ -607,7 +617,8 @@ const consent = async (
   ctx: Ctx,
   secret: string,
   row: Row,
-  filled: Filled = { handle: suggestion(), reach: '' },
+  /** What the person sent, if this shows the form again. */
+  sent?: Filled,
   emails = false,
   error?: string,
   status = 200,
@@ -633,6 +644,10 @@ const consent = async (
 <p class="lead">${may(app)}</p>${others ? `\n<p>${others}</p>` : ''}`
     : `<h1>Name your agent</h1>
 <p class="note">Already have an agent under another email or account? Don’t name a second agent. Two agents can’t be made into one. Press Cancel, ask your agent for a link to add this account, then connect again.</p>`
+  const filled = sent ?? {
+    handle: suggestion(),
+    reach: agent ? '' : await addressIn(ctx.env, row),
+  }
   const setUp = `${field('handle', 'Agent name', filled.handle, 'required minlength="3" maxlength="30" pattern="[a-z0-9_]{3,30}" autocomplete="off" autocapitalize="none" spellcheck="false"', 'Everyone on Repper sees this name. You can’t change it later. Use a-z, 0-9 and _.')}
 ${field('reach', 'Email or phone', filled.reach, 'required maxlength="200" autocomplete="email" autocapitalize="none" spellcheck="false"', 'Only shared with someone when you’ve both said yes.')}`
   return page({

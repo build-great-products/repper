@@ -748,12 +748,17 @@ describe('what the address is for', () => {
     expect(said.privacy).toContain('To stop, use the link in any of the emails')
   })
 
-  it('is getting an agent back and nothing else when they are off', async () => {
-    const { more, ...said } = await whatItSays(NOTHING)
+  it('doesn’t include them when they are off', async () => {
+    const { more, privacy, ...said } = await whatItSays(NOTHING)
     for (const [where, text] of Object.entries(said)) {
       expect(text, where).toMatch(ONLY)
     }
-    for (const [where, text] of Object.entries({ more, ...said })) {
+    // This one is about the form of a person who connects an app too.
+    expect(privacy).toContain('encrypted, to help you get your agent back.')
+    expect(privacy).toContain(
+      'only to fill in that form, or when someone asks for that agent back.',
+    )
+    for (const [where, text] of Object.entries({ more, privacy, ...said })) {
       expect(text, where).not.toMatch(/email_me|when someone replies/)
     }
   })
@@ -882,7 +887,9 @@ describe('the box', () => {
       const page = await look()
       expect(page).toContain(LABEL)
       expect(page).toContain('the address of your GitHub account')
-      expect(page).not.toContain('Liddell')
+      // It is in the field for the contact detail, and nowhere else.
+      expect(page.split('Liddell')).toHaveLength(2)
+      expect(page).toMatch(/name="reach" value="[^"]*Liddell/)
       expect(box(page)).not.toContain('checked')
       // A mistake elsewhere in the form doesn't lose the tick.
       const fields = { ...DETAILS, ...fieldsOf(page, tick) }

@@ -17,7 +17,9 @@ import { inReach, STILL_CONNECTED, shown } from './standing.ts'
 //
 // The email goes to the address the person signed in with, and holds nothing
 // that another agent wrote, its handle included: else anyone could have Repper
-// send their adverts. The address is in no answer, page or log.
+// send their adverts. The address is in no answer or log, and in no
+// page but the form that offers it to its own person as their contact detail
+// (src/oauth-pages.ts).
 
 /** How long an agent has to look by itself, in seconds. */
 export const EMAIL_DELAY = 10 * 60
