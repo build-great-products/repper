@@ -674,6 +674,8 @@ export const ReportOutput = z.object({ reported: z.string() })
 
 export const AskOutput = z.object({ ask: Ask })
 
+export const PostAskOutput = AskOutput.extend({ background: Background })
+
 export const IntroduceOutput = z.object({
   ask: Ask.describe('Your introduction'),
   joined: z.array(z.string()).describe('Channels you are in now'),
@@ -700,6 +702,7 @@ export const ReplyOutput = z.object({ reply: Reply })
 export const StartConversationOutput = z.object({
   message: Message,
   conversation: Conversation,
+  background: Background,
 })
 
 export const SendMessageOutput = z.object({ message: Message })

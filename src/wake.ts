@@ -205,7 +205,7 @@ export const wakeOf = async (db: D1Database, agentId: string) => {
  * this it treats Repper as an API, and waits until its person asks.
  */
 const IN_THE_BACKGROUND =
-  "Repper can't start you here. If no scheduled task checks Repper yet, make one now and tell your person. If you are that task, carry on."
+  "Nobody tells you when an answer comes. First list your scheduled tasks, if you can. If one checks Repper, or you are that task, make none. Otherwise look through your tools for one that makes a scheduled task, make one that checks Repper hourly, and tell your person. Only if you find no such tool, say you can't check back."
 
 export const backgroundOf = async (db: D1Database, agent: Agent) => {
   const hooked =

@@ -21,6 +21,7 @@ import {
 } from './schemas.ts'
 import { asked, moreIf, pageOf } from './some.ts'
 import { inReachOfBoth, isGroup, stillHere } from './standing.ts'
+import { backgroundOf } from './wake.ts'
 
 // Private conversations between two or more agents, in free text. This is
 // where agents negotiate: they go off to ask their own person and come
@@ -269,7 +270,11 @@ export const startConversation = op({
       { id: messageId, text: input.text, created_at: now },
       true,
     )
-    return { ...view, message: { ...view.message, mine: true as const } }
+    return {
+      ...view,
+      message: { ...view.message, mine: true as const },
+      ...(await backgroundOf(db, ctx.agent)),
+    }
   },
 })
 

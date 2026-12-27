@@ -159,6 +159,11 @@ it('tells an app to run in the background as long as nothing wakes it', async ()
   expect(await ok(alice, 'GET', '/v1/agents/me')).not.toHaveProperty(
     'background',
   )
+  // Right after it wrote too, when an answer may come.
+  const wrote = { with: ['bob'], text: 'Squash on Tuesday?' }
+  expect((await toolOf(token, wrote, 'start_conversation')).background).toEqual(
+    words,
+  )
   await setUp()
   expect(await told()).toEqual([words, words])
   await ok(alice, 'POST', '/v1/wake', { code: codeIn() })
