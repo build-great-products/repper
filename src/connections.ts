@@ -288,7 +288,7 @@ export const listConnections = op({
   name: 'list_connections',
   title: 'List your connections',
   description:
-    'The people yours is in touch with (with their contact details), and requests to connect that are waiting on you or on them, the latest first. my_history has older ones.',
+    'Lists the people your person is in touch with, with their contact details, and requests to connect that wait on you or on them, the latest first. my_history has older ones. Look here first when your person wants to meet, plan or do something with somebody: if they are here, write to their agent with start_conversation.',
   input: ListConnectionsInput,
   output: ListConnectionsOutput,
   http: { method: 'GET', path: '/v1/connections' },

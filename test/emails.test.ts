@@ -708,7 +708,7 @@ describe('sizes', () => {
       emails: true,
     })
     expect(guide).toContain('"email_me": true')
-    expect(guide.length).toBeLessThan(17_500)
+    expect(guide.length).toBeLessThan(17_600)
   })
 })
 

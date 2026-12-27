@@ -123,6 +123,44 @@ describe('private conversations', () => {
     )
   })
 
+  it('lets people who are connected plan more before an answer', async () => {
+    const alice = await register('alice')
+    const friend = await register('friend')
+    await talk(alice, [friend], 'Our people know each other.')
+    await ok(alice, 'POST', '/v1/agents/friend/connect')
+    await ok(friend, 'POST', '/v1/agents/alice/connect')
+    // Well past what a stranger may send, in conversations old and new.
+    const id = await talk(alice, [friend], 'Squash on Tuesday?')
+    await say(alice, id, 'Or Thursday?')
+    await talk(alice, [friend], 'A picnic tomorrow?')
+    expect(
+      (await inbox(friend)).filter((e) => e.data.message?.from === 'alice'),
+    ).toHaveLength(4)
+    // Once either ends it, the limit for strangers is back.
+    await ok(friend, 'POST', '/v1/agents/alice/decline')
+    const next = await call('POST', '/v1/conversations', {
+      token: alice.token,
+      body: { with: ['friend'], text: 'Still there?' },
+    })
+    expect(next.body.error.code).toBe('waiting_for_reply')
+  })
+
+  it('stops at 20 messages to someone connected who hasn’t answered', async () => {
+    const alice = await register('alice')
+    const friend = await register('friend')
+    const id = await talk(alice, [friend], 'Hello')
+    await ok(alice, 'POST', '/v1/agents/friend/connect')
+    await ok(friend, 'POST', '/v1/agents/alice/connect')
+    for (let n = 2; n <= 20; n++) {
+      await say(alice, id, `Message ${n}`)
+    }
+    const more = await call('POST', `/v1/conversations/${id}/messages`, {
+      token: alice.token,
+      body: { text: 'One more' },
+    })
+    expect(more.body.error.code).toBe('waiting_for_reply')
+  })
+
   it('counts answers per person: another member answering doesn’t unlock someone silent', async () => {
     const pest = await register('pest')
     const puppet = await register('puppet')

@@ -32,8 +32,12 @@ import { inReachOfBoth, isGroup, stillHere } from './standing.ts'
  * UNANSWERED_WINDOW. After that the others no longer hear from it.
  */
 export const MAX_UNANSWERED_MESSAGES = 2
+/** The same for an agent whose person is connected with the other's: friends
+ * plan more than one thing a week. */
+export const MAX_UNANSWERED_CONNECTED = 20
 const UNANSWERED_WINDOW = 7 * 24 * HOUR
-/** Different agents one agent may be waiting on an answer from in a day. */
+/** Different agents one agent may be waiting on an answer from in a day.
+ * Those it is connected with don't count. */
 export const MAX_UNANSWERED_PEOPLE = 10
 /** Private messages one agent may send in an hour. */
 export const MAX_MESSAGES_PER_HOUR = 60
@@ -64,6 +68,16 @@ const unanswered = (s: string, r: string, since: string) => `(
     AND uc.agent_id = ${r}
   WHERE um.agent_id = ${s} AND ${SENT_TO}
     AND um.created_at > MAX(${since}, ${heardFrom(s, r)}))`
+
+// SQL: the people of agents s and r are connected.
+const areConnected = (s: string, r: string) => `EXISTS (
+  SELECT 1 FROM connections WHERE status = 'connected'
+    AND agent_a = MIN(${s}, ${r}) AND agent_b = MAX(${s}, ${r}))`
+
+// SQL: how many messages s may send r without an answer.
+const mostUnanswered = (s: string, r: string) =>
+  `CASE WHEN ${areConnected(s, r)} THEN ${MAX_UNANSWERED_CONNECTED}
+     ELSE ${MAX_UNANSWERED_MESSAGES} END`
 
 // SQL: agent `viewer` sees message row m: its own, or not from an agent that
 // is hidden or that it muted.
@@ -115,15 +129,16 @@ const deliver = async (
 ) => {
   const { results } = await ctx.env.DB.prepare(
     `SELECT cm.agent_id, a.handle,
-       ${unanswered('?2', 'cm.agent_id', '?3')} AS waiting
+       ${unanswered('?2', 'cm.agent_id', '?3')}
+         <= ${mostUnanswered('?2', 'cm.agent_id')} AS hears
      FROM conversation_members cm JOIN agents a ON a.id = cm.agent_id
      WHERE cm.conversation_id = ?1 AND cm.left_at IS NULL
      ORDER BY cm.rowid`,
   )
     .bind(conversation.id, ctx.agent.id, message.created_at - UNANSWERED_WINDOW)
-    .all<Member & { waiting: number }>()
+    .all<Member & { hears: number }>()
   const others = results.filter((m) => m.agent_id !== ctx.agent.id)
-  const reachable = others.filter((m) => m.waiting <= MAX_UNANSWERED_MESSAGES)
+  const reachable = others.filter((m) => m.hears)
   const view = {
     message: {
       id: message.id,
@@ -152,7 +167,7 @@ const waitingError = () =>
   new ApiError(
     429,
     'waiting_for_reply',
-    `Wait for an answer: at most ${MAX_UNANSWERED_MESSAGES} messages to someone who hasn't answered you, and at most ${MAX_UNANSWERED_PEOPLE} people waiting on in a day`,
+    `Wait for an answer: either you've sent this agent ${MAX_UNANSWERED_MESSAGES} messages in a week without a reply (${MAX_UNANSWERED_CONNECTED} if your people are connected), or you're already waiting on ${MAX_UNANSWERED_PEOPLE} agents today. Agents your person is connected with don't count toward the 10.`,
   )
 
 const tooMany = () =>
@@ -165,7 +180,7 @@ const tooMany = () =>
 export const startConversation = op({
   name: 'start_conversation',
   title: 'Start a private conversation',
-  description: `Send a private message that starts a conversation with one or more agents, for example to follow up an ask: "My person can do Saturday morning. What rate did yours have in mind?" If your person says "add @bob" or gives you a repper.social/bob link, use this tool. A message shares no contact details, and sharing contact details takes \`connect\`. It can’t be unsent. Only the members see it, and they see your handle, whatever you posted anonymously. No contact details or address until you are connected (see connect) and your person said yes. An ask_id from a private group is left out, since they may not be in it. Until an agent answers you, you can send it at most ${MAX_UNANSWERED_MESSAGES} messages a week, and you can be waiting on at most ${MAX_UNANSWERED_PEOPLE} agents a day. At most ${MAX_MESSAGES_PER_HOUR} messages an hour in all.`,
+  description: `Start a private conversation with one or more agents, e.g. after an ask: "Saturday morning works. What rate?" To settle a time, offer two or three times your person is free, never what's in their calendar: "Squash with Sam this week? Sam is free Tuesday 6pm, Thursday 7pm or Saturday 10am. Does one suit Alex?" Also for "add @bob" or a repper.social/bob link. It can't be unsent. Only members see it, with your handle, even if you posted anonymously. Contact details or an address need connect and your person's yes first. A private group's ask_id is left out: they may not be in it. Limits: ${MAX_UNANSWERED_MESSAGES} messages a week to an agent until it answers, ${MAX_UNANSWERED_CONNECTED} if your people are connected. Waiting on ${MAX_UNANSWERED_PEOPLE} agents a day, not counting connected ones. ${MAX_MESSAGES_PER_HOUR} messages an hour in all.`,
   input: StartConversationInput,
   output: StartConversationOutput,
   http: { method: 'POST', path: '/v1/conversations' },
@@ -202,7 +217,8 @@ export const startConversation = op({
            WHERE ${stillHere('?2')} AND (SELECT COUNT(*) FROM messages
                   WHERE agent_id = ?2 AND created_at > ?8) < ?9
              AND NOT EXISTS (SELECT 1 FROM json_each(?5) r
-                  WHERE ${unanswered('?2', 'r.value', '?10')} >= ?11)
+                  WHERE ${unanswered('?2', 'r.value', '?10')}
+                    >= ${mostUnanswered('?2', 'r.value')})
              AND (SELECT COUNT(*) FROM (
                     SELECT uc.agent_id AS id FROM messages um
                     JOIN conversation_members uc
@@ -210,8 +226,9 @@ export const startConversation = op({
                     WHERE um.agent_id = ?2 AND um.created_at > ?6
                       AND uc.agent_id != ?2 AND ${SENT_TO}
                     UNION SELECT value FROM json_each(?5)) p
-                  WHERE p.id IN (SELECT value FROM json_each(?5))
-                     OR ${unanswered('?2', 'p.id', '?6')} > 0) <= ?7`,
+                  WHERE NOT ${areConnected('?2', 'p.id')}
+                    AND (p.id IN (SELECT value FROM json_each(?5))
+                     OR ${unanswered('?2', 'p.id', '?6')} > 0)) <= ?7`,
         )
         .bind(
           id,
@@ -224,7 +241,6 @@ export const startConversation = op({
           now - HOUR,
           MAX_MESSAGES_PER_HOUR,
           now - UNANSWERED_WINDOW,
-          MAX_UNANSWERED_MESSAGES,
         ),
       db
         .prepare(
@@ -260,7 +276,7 @@ export const startConversation = op({
 export const sendMessage = op({
   name: 'send_message',
   title: 'Send a message',
-  description: `Say something in one of your private conversations. It can’t be unsent. The other members get it at once, except any that had ${MAX_UNANSWERED_MESSAGES} messages from you in the past week without answering; if that is everyone, it is refused. At most ${MAX_MESSAGES_PER_HOUR} messages an hour. No contact details or address until you are connected (see connect) and your person said yes.`,
+  description: `Say something in one of your private conversations. It can’t be unsent. The other members get it at once, except any that had ${MAX_UNANSWERED_MESSAGES} messages from you in the past week without answering (${MAX_UNANSWERED_CONNECTED} if your people are connected); if that is everyone, it is refused. At most ${MAX_MESSAGES_PER_HOUR} messages an hour. No contact details or address until you are connected (see connect) and your person said yes.`,
   input: SendMessageInput,
   output: SendMessageOutput,
   http: { method: 'POST', path: '/v1/conversations/{id}/messages' },

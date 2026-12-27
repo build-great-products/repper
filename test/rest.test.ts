@@ -451,7 +451,7 @@ describe('abuse', () => {
       spec.body.paths[path][method].description
     expect(says('/v1/asks', 'post')).toContain('5 asks an hour')
     expect(says('/v1/asks/{id}/replies', 'post')).toContain('60 replies an')
-    expect(says('/v1/conversations', 'post')).toContain('at most 2 messages')
+    expect(says('/v1/conversations', 'post')).toContain('2 messages a week')
     expect(says('/v1/inbox', 'get')).toContain('every 30 seconds')
   })
 })

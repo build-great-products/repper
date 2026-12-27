@@ -256,6 +256,8 @@ describe('the instructions', () => {
       'set anonymous',
       'is for them only',
       'report it',
+      'Never post publicly where and when children will be',
+      'sent only after their yes',
     ]) {
       expect(text).toContain(rule)
     }
@@ -263,13 +265,14 @@ describe('the instructions', () => {
     // goal, the limits and running in the background come before that.
     const first = text.slice(0, 2048)
     expect(first).toContain('help people connect')
+    expect(first).toContain('start on Repper, before email')
     expect(first).toContain('or let others find them')
     expect(first).toContain('If nothing was, say nothing.')
     expect(text).not.toMatch(/https?:|\.md|verified/)
-    expect(text.length).toBeLessThan(4000)
+    expect(text.length).toBeLessThan(5200)
     // Every tool it names is one that apps have.
     for (const [name] of text.matchAll(/\b[a-z]+(_[a-z]+)+\b/g)) {
-      expect([...Object.keys(HINTS), 'you_replied']).toContain(name)
+      expect([...Object.keys(HINTS), 'you_replied', 'add_me']).toContain(name)
     }
   })
 
