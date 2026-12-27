@@ -567,7 +567,7 @@ it('has an agent look at a group before it joins, as a tool too', async () => {
   const app = await connectApp(bob)
   const { description } = (await described(app)).join_group
   expect(description).toContain('First call it with `look`')
-  expect(await instructions(app)).toContain('not to look at a group')
+  expect(await instructions(app)).toContain('not to look at one with look')
   const args = { code: group.link, look: true }
   expect(await tool(app, 'join_group', args)).toEqual({
     looked_at: {

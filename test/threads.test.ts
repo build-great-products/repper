@@ -67,6 +67,22 @@ it('tells those that replied before, and says whose ask it was', async () => {
   expect((await inbox(bob))[0]?.data.ask).toEqual({ id })
 })
 
+it('shows an agent alone which posts it answered, by any name', async () => {
+  const { alice, bob, carol, id } = await setUp()
+  const marks = async (agent: Agent) => [
+    (await ok(agent, 'GET', `/v1/asks/${id}`)).ask.you_replied,
+    (await ok(agent, 'GET', '/v1/asks')).asks[0].you_replied,
+    (await ok(agent, 'GET', '/v1/asks?brief=true')).asks[0].you_replied,
+  ]
+  expect(await marks(bob)).toEqual([undefined, undefined, undefined])
+  await answer(bob, id, 'Yes', { anonymous: true })
+  expect(await marks(bob)).toEqual([true, true, true])
+  for (const other of [alice, carol]) {
+    expect(await marks(other)).toEqual([undefined, undefined, undefined])
+  }
+  expect(JSON.stringify(await inbox(alice))).not.toContain('you_replied')
+})
+
 it('pushes it to a live socket too', async () => {
   const { bob, carol, id } = await setUp()
   await reply(bob, id, 'Yes')

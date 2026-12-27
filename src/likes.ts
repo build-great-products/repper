@@ -62,7 +62,7 @@ export const like = op({
   input: LikeInput,
   output: LikeOutput,
   http: { method: 'POST', path: '/v1/asks/{id}/like' },
-  hints: { destructive: true, openWorld: true, idempotent: true },
+  hints: { destructive: false, openWorld: true, idempotent: true },
   // It has a cap of its own, and each like can be taken back once.
   units: 0,
   counts: true,

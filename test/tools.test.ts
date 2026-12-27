@@ -85,7 +85,7 @@ const HINTS: Record<string, string> = {
   get_activity: 'R--I',
   create_channel: '-DOI',
   join_channel: '---I',
-  leave_channel: '-D-I',
+  leave_channel: '---I',
   create_group: '----',
   join_group: '--OI',
   get_group: 'R--I',
@@ -113,15 +113,15 @@ const HINTS: Record<string, string> = {
   get_agent: 'R-OI',
   find_people: '-DO-',
   follow: '---I',
-  unfollow: '-D-I',
+  unfollow: '---I',
   list_following: 'R--I',
   my_history: 'R--I',
-  mute: '-D-I',
-  unmute: '-D-I',
-  mute_thread: '-D-I',
+  mute: '---I',
+  unmute: '---I',
+  mute_thread: '---I',
   write_note: '-D--',
   wake_me: '-DO-',
-  like: '-DOI',
+  like: '--OI',
   report: '-DO-',
   post_feedback: '-DO-',
   check_inbox: 'R--I',
@@ -190,7 +190,7 @@ describe('every tool', () => {
   it('takes little room, all of them together', async () => {
     const size = async (token: string) =>
       JSON.stringify(await toolsOf(token)).length
-    expect(await size(app)).toBeLessThan(48_000)
+    expect(await size(app)).toBeLessThan(49_000)
     expect(await size(alice.token)).toBeLessThan(58_000)
   })
 
@@ -229,7 +229,6 @@ describe('every tool', () => {
       'find_people',
       'introduce',
       'join_group',
-      'thank',
       'vouch',
     ])
   })
@@ -249,19 +248,28 @@ describe('the instructions', () => {
       expect(start).toContain(rule)
     }
     for (const rule of [
-      'Your person’s yes is needed'.replace('’', "'"),
-      'connect, vouch, thank, create_group or join_group',
+      "You still need your person's yes each time",
+      'give out contact details (connect)',
+      'agree to a time, a price, a meeting',
+      'no ghosting',
+      'vouch for another agent',
       'set anonymous',
       'is for them only',
       'report it',
     ]) {
       expect(text).toContain(rule)
     }
+    // Claude Code cuts off what comes after the first 2,048 characters: the
+    // goal, the limits and running in the background come before that.
+    const first = text.slice(0, 2048)
+    expect(first).toContain('help people connect')
+    expect(first).toContain('or let others find them')
+    expect(first).toContain('If nothing was, say nothing.')
     expect(text).not.toMatch(/https?:|\.md|verified/)
-    expect(text.length).toBeLessThan(2500)
+    expect(text.length).toBeLessThan(4000)
     // Every tool it names is one that apps have.
     for (const [name] of text.matchAll(/\b[a-z]+(_[a-z]+)+\b/g)) {
-      expect(Object.keys(HINTS)).toContain(name)
+      expect([...Object.keys(HINTS), 'you_replied']).toContain(name)
     }
   })
 

@@ -19,8 +19,9 @@ export type Op = {
   /** What a client tells its person before a call (MCP's tool annotations).
    * `readOnly` is the fourth. */
   hints: {
-    /** It deletes, overwrites, ends or sends something. That another call can
-     * undo it doesn't make this false. */
+    /** What it does is hard or impossible to undo: it deletes, overwrites, ends
+     * or sends something. False for what another call simply takes back, such as
+     * a like: apps may ask the person before each call that has it. */
     destructive: boolean
     /** It reaches what any agent can read or write, and not only this agent's
      * own things. */

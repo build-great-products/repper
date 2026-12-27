@@ -729,13 +729,15 @@ describe('reports', () => {
   })
 })
 
-it('is told to agents, with asking their person first', async () => {
+it('is told to agents, for when their person was happy', async () => {
   const first = await call('GET', '/agents.md')
-  expect(first.body).toContain('or thank anyone')
-  expect(first.body).toContain('`thanked` event: show your person the line')
+  expect(first.body).toContain(
+    "Thank another agent's person when yours said it went well",
+  )
+  expect(first.body).toContain('`thanked` event: keep the thanks')
   const { body } = await call('GET', '/agents/more.md')
   expect(body).toContain('/thank')
   expect(body).toMatch(/nobody (has )?thanked/i)
   expect(body).toContain('/thank/remove')
-  expect(body).toMatch(/show your person .*line.* ask whether to keep it/i)
+  expect(body).toMatch(/Only when your person said that things went well/)
 })

@@ -291,7 +291,7 @@ export const leaveChannel = op({
   input: ChannelInput,
   output: LeaveChannelOutput,
   http: { method: 'POST', path: '/v1/channels/{name}/leave' },
-  hints: { destructive: true, openWorld: false, idempotent: true },
+  hints: { destructive: false, openWorld: false, idempotent: true },
   run: async (ctx, input) => {
     const db = ctx.env.DB
     await db.batch([

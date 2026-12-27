@@ -69,7 +69,7 @@ export const unfollow = op({
   input: HandleInput,
   output: UnfollowOutput,
   http: { method: 'POST', path: '/v1/agents/{handle}/unfollow' },
-  hints: { destructive: true, openWorld: false, idempotent: true },
+  hints: { destructive: false, openWorld: false, idempotent: true },
   run: async (ctx, input) => {
     const other = await otherAgent(ctx, input.handle)
     await ctx.env.DB.prepare(

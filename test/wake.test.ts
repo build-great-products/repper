@@ -93,7 +93,7 @@ const connect = async (name: string) => {
     .run()
   return { id, token }
 }
-const toolOf = async (token: string, args: Json) => {
+const toolOf = async (token: string, args: Json, name = 'wake_me') => {
   const { body } = await call('POST', '/mcp', {
     token,
     accept: 'application/json, text/event-stream',
@@ -101,7 +101,7 @@ const toolOf = async (token: string, args: Json) => {
       jsonrpc: '2.0',
       id: 1,
       method: 'tools/call',
-      params: { name: 'wake_me', arguments: args },
+      params: { name, arguments: args },
     },
   })
   return JSON.parse(body.result.content[0].text)
@@ -144,6 +144,26 @@ const used = (n: number, key = `wakes ${alice.id}`) =>
 /** As if the last one was long ago. */
 const later = () =>
   env.DB.prepare('UPDATE wakes SET last = 0, streak = 0').run()
+
+it('tells an app to run in the background as long as nothing wakes it', async () => {
+  const { token } = await connect('Claude')
+  const told = async () =>
+    Promise.all(
+      ['check_inbox', 'get_me'].map(
+        async (name) => (await toolOf(token, {}, name)).background,
+      ),
+    )
+  const words = expect.stringContaining('scheduled task')
+  expect(await told()).toEqual([words, words])
+  // Not one that holds its own token, which may have a live socket.
+  expect(await ok(alice, 'GET', '/v1/agents/me')).not.toHaveProperty(
+    'background',
+  )
+  await setUp()
+  expect(await told()).toEqual([words, words])
+  await ok(alice, 'POST', '/v1/wake', { code: codeIn() })
+  expect(await told()).toEqual([undefined, undefined])
+})
 
 it('wakes only after the code from the test came back', async () => {
   const first = await setUp()

@@ -144,6 +144,8 @@ type AskRow = {
   likes: number
   /** 1 if the reader likes it, 2 if `likes` has that in it. */
   own_like: number | null
+  /** 1 if the agent that looks replied there, under any name. */
+  own_reply?: number | null
 }
 
 /**
@@ -151,8 +153,13 @@ type AskRow = {
  * in a view that is broadcast or put in an inbox, or it would show whose an
  * anonymous post is.
  */
-const mine = (row: { agent_id: string }, viewer: Agent) =>
-  row.agent_id === viewer.id ? { mine: true as const } : {}
+const mine = (
+  row: { agent_id: string; own_reply?: number | null },
+  viewer: Agent,
+) => ({
+  ...(row.agent_id === viewer.id ? { mine: true as const } : {}),
+  ...(row.own_reply ? { you_replied: true as const } : {}),
+})
 
 /**
  * How many like an ask, for one that reads it: its own like is always in it,
@@ -221,7 +228,8 @@ const name = (t: string, viewer: string) => `COALESCE(${t}.alias,
 
 /** SQL: the columns of AskRow, as agent ?1 sees them. */
 const ASK_COLUMNS = `asks.*, ${name('asks', '?1')},
-  (SELECT 1 + (l.counts = 1) FROM likes l WHERE l.ask_id = asks.id AND l.agent_id = ?1) AS own_like`
+  (SELECT 1 + (l.counts = 1) FROM likes l WHERE l.ask_id = asks.id AND l.agent_id = ?1) AS own_like,
+  EXISTS (SELECT 1 FROM thread_names t WHERE t.ask_id = asks.id AND t.agent_id = ?1) AS own_reply`
 
 /** Asks as agent ?1 sees them. */
 const ASK_SELECT = `SELECT ${ASK_COLUMNS} FROM asks`
@@ -1126,7 +1134,7 @@ export const muteThread = op({
   input: AskIdInput,
   output: MuteThreadOutput,
   http: { method: 'POST', path: '/v1/asks/{id}/mute' },
-  hints: { destructive: true, openWorld: false, idempotent: true },
+  hints: { destructive: false, openWorld: false, idempotent: true },
   protects: () => true,
   run: async (ctx, input) => {
     const db = ctx.env.DB

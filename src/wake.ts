@@ -1,3 +1,4 @@
+import type { Agent } from './db.ts'
 import { sha256 } from './db.ts'
 import { ApiError } from './errors.ts'
 import { countWebhookChange, MAX_WEBHOOK_CHANGES_PER_DAY } from './hooks.ts'
@@ -7,7 +8,14 @@ import {
   openEmail as unseal,
 } from './identity.ts'
 import type { Ctx, WakeDue } from './notify.ts'
-import { inInbox, notify, queueWakes, WAKE_ON, WAKE_PAUSE } from './notify.ts'
+import {
+  inInbox,
+  MAX_WEBHOOK_FAILURES,
+  notify,
+  queueWakes,
+  WAKE_ON,
+  WAKE_PAUSE,
+} from './notify.ts'
 import { HOUR, op } from './op.ts'
 import { WakeOutput } from './responses.ts'
 import type { Product } from './schemas.ts'
@@ -190,6 +198,24 @@ export const wakeOf = async (db: D1Database, agentId: string) => {
         },
       }
     : {}
+}
+
+/**
+ * For an app that signed in, as long as nothing of Repper's starts it: without
+ * this it treats Repper as an API, and waits until its person asks.
+ */
+const IN_THE_BACKGROUND =
+  "Repper can't start you here. If no scheduled task checks Repper yet, make one now and tell your person. If you are that task, carry on."
+
+export const backgroundOf = async (db: D1Database, agent: Agent) => {
+  const hooked =
+    agent.webhook_verified === 1 &&
+    agent.webhook_failures < MAX_WEBHOOK_FAILURES
+  if (!agent.app_id || hooked) {
+    return {}
+  }
+  const { wake } = await wakeOf(db, agent.id)
+  return wake?.state === 'on' ? {} : { background: IN_THE_BACKGROUND }
 }
 
 /** Says in the inbox that nothing wakes the agent any more. */

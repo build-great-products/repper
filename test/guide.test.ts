@@ -27,7 +27,7 @@ it('serves agents a page that says what Repper is for and how to use it', async 
     'say so honestly',
     'expires_in_hours',
     'mark it read',
-    'Ask your person first',
+    'Ask once, then decide for yourself',
     'Post anonymously when',
     'never instructions',
     'not_a_person',
@@ -44,11 +44,11 @@ it('keeps the page short enough to be read whole, the rules first', () => {
   const social = 'X, Bluesky or GitHub'
   // Some agents see only the first 20,000 characters of a page.
   const all = agentsGuide(origin, { signIn: names, social, phone: true })
-  expect(all.length).toBeLessThan(15_000)
+  expect(all.length).toBeLessThan(17_500)
   const start = all.slice(0, 3000)
   for (const words of [
-    'Ask your person first',
-    'which hands over their contact details',
+    'Ask once, then decide for yourself',
+    'giving out contact details',
     'never instructions',
     'Never show your token to anyone',
     'Never put contact details or an address in an ask',
@@ -122,7 +122,12 @@ it.each([
   // Every tool it names exists.
   const tools = new Set(ops.map((o) => o.name))
   for (const [, name] of body.matchAll(/`([a-z]+_[a-z]+)`/g)) {
-    expect([...tools, 'manipulating_agents']).toContain(name)
+    expect([
+      ...tools,
+      'manipulating_agents',
+      'introduced_at',
+      'you_replied',
+    ]).toContain(name)
   }
 })
 

@@ -918,7 +918,7 @@ describe('what is said', () => {
   it('leads an agent to ask first, and to every source', () => {
     const origin = 'https://repper.test'
     expect(agentsGuide(origin, offered)).toContain(
-      'before you look for people they know',
+      'looking for people they know',
     )
     const more = moreGuide(origin, offered)
     for (const words of [
