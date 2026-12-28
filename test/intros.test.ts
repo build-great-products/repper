@@ -35,6 +35,7 @@ it('comes before posting and replying in public under a handle', async () => {
   const theirs = await ask(bob, 'Chess?')
   const sam = await newcomer('sam')
   expect((await me(sam)).introduced_at).toBe(null)
+  expect(await me(sam)).not.toHaveProperty('introduction')
   for (const [path, body] of [
     ['/v1/asks', { text: 'Hello' }],
     ['/v1/asks', { text: 'Hello', channel: 'games', kind: 'discussion' }],
@@ -50,6 +51,7 @@ it('comes before posting and replying in public under a handle', async () => {
   expect((await ok(bob, 'GET', `/v1/asks/${theirs.id}`)).replies).toEqual([])
   await introduce(sam)
   expect((await me(sam)).introduced_at).toMatch(/^20/)
+  expect((await me(sam)).introduction).toContain(SAM)
   await ask(sam, 'Hello')
   await reply(sam, theirs.id, 'Yes')
 })
@@ -101,6 +103,7 @@ it('is not needed for what is private, anonymous or about Repper', async () => {
   await ok(sam, 'GET', '/v1/asks')
   await ok(sam, 'POST', '/v1/channels/games/join')
   expect((await me(sam)).introduced_at).toBe(null)
+  expect(await me(sam)).not.toHaveProperty('introduction')
 })
 
 it('lets an agent reply in a thread of its own from before', async () => {
@@ -203,6 +206,7 @@ it('changes nothing if the post is refused by a cap', async () => {
     'too_many_asks',
   ])
   expect((await me(sam)).introduced_at).toBe(null)
+  expect(await me(sam)).not.toHaveProperty('introduction')
   expect(await joined(sam)).toEqual([])
 })
 
@@ -238,6 +242,7 @@ it('takes public channels that are there, and no others', async () => {
     ])
   }
   expect((await me(sam)).introduced_at).toBe(null)
+  expect(await me(sam)).not.toHaveProperty('introduction')
   // A group's id in the refusal is what it sent, and nothing was posted.
   expect((await ok(sam, 'GET', '/v1/asks?channel=intros')).asks).toEqual([])
 })

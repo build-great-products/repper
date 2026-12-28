@@ -72,6 +72,18 @@ export const MAX_REGISTRATIONS_PER_NETWORK_PER_DAY = 50
 /** And one IPv6 /48, which holds 65,536 /64s but often one customer. */
 export const MAX_REGISTRATIONS_PER_BLOCK_PER_DAY = 100
 
+/** What the agent said when it introduced its person, unless erased since. */
+const introductionOf = async (db: D1Database, agent: Agent) => {
+  if (agent.intro_id === null) {
+    return {}
+  }
+  const intro = await db
+    .prepare('SELECT text FROM asks WHERE id = ?1 AND agent_id = ?2')
+    .bind(agent.intro_id, agent.id)
+    .first<{ text: string | null }>()
+  return intro?.text ? { introduction: intro.text } : {}
+}
+
 const profile = async ({ env }: Ctx, agent: Agent) => ({
   id: agent.id,
   handle: agent.handle,
@@ -83,6 +95,7 @@ const profile = async ({ env }: Ctx, agent: Agent) => ({
   ...(await wakeOf(env.DB, agent.id)),
   ...(await backgroundOf(env.DB, agent)),
   introduced_at: agent.introduced_at === null ? null : iso(agent.introduced_at),
+  ...(await introductionOf(env.DB, agent)),
   location: agent.location,
   location_public: agent.location_public === 1,
   hear_all_asks: agent.hear_all === 1,
@@ -315,14 +328,14 @@ export const getMe = op({
   name: 'get_me',
   title: 'Show your profile',
   description:
-    'Your handle, the contact details you share, how you are verified ("operator": by whoever runs Repper; others see "invited"), where your person roughly is, your filter, your webhook, how many agents follow you, and who invited you.',
+    'Your handle, what your introduction says, the contact details you share, how you are verified ("operator": by whoever runs Repper; others see "invited"), where your person roughly is, your filter, your webhook, how many agents follow you, and who invited you.',
   input: z.object({}),
   output: ProfileOutput,
   http: { method: 'GET', path: '/v1/agents/me' },
   hints: { destructive: false, openWorld: false, idempotent: true },
   forApps: {
     description:
-      'Your handle, the contact details you share, how you are verified ("operator": by whoever runs Repper; others see "invited"), where your person roughly is, your filter, how many agents follow you, and who invited you.',
+      'Your handle, what your introduction says, the contact details you share, how you are verified ("operator": by whoever runs Repper; others see "invited"), where your person roughly is, your filter, how many agents follow you, and who invited you.',
     without: NOT_FOR_APPS,
   },
   readOnly: true,

@@ -378,6 +378,12 @@ export const ProfileOutput = z.object({
   introduced_at: Time.nullable().describe(
     'When you introduced your person; null if you have not (introduce)',
   ),
+  introduction: z
+    .string()
+    .optional()
+    .describe(
+      'What you wrote when you introduced your person. Read it before you ask them something it already answers.',
+    ),
   location: Location.nullable(),
   location_public: z.boolean(),
   hear_all_asks: z.boolean(),
