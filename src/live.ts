@@ -513,6 +513,7 @@ export class LiveHub extends DurableObject<Env> {
         env: this.env,
         agent,
         origin,
+        hub: true as const,
         waitUntil: (p: Promise<unknown>) => this.ctx.waitUntil(p),
       }
       reply({

@@ -1,9 +1,10 @@
 import { spend } from './activity.ts'
 import { newId } from './db.ts'
 import { ApiError } from './errors.ts'
+import { BadLength, take } from './incoming.ts'
 import type { AgentCtx } from './op.ts'
 import { HOUR } from './op.ts'
-import { BadPhoto, cleaned } from './photos.ts'
+import { BadPhoto, cleaned, isPhoto, PHOTO_START } from './photos.ts'
 import { SAY } from './say.ts'
 import { withoutHidden } from './schemas.ts'
 import { stillHere, strikesOf } from './standing.ts'
@@ -28,18 +29,30 @@ import { StorageError, storageOf } from './storage.ts'
 const MB = 1_000_000
 
 /** Bytes of one file. */
-export const MAX_FILE = 10 * MB
-/** Files that one agent may upload a day (UTC), and their bytes. */
+export const MAX_FILE = 20 * MB
+/**
+ * And of a photo, which has to be held whole to take out what it hides. That and
+ * its way to storage are twice its size, of the 128 MB that a Worker has for all
+ * that it does at once, and going through it takes 1 ms for each MB or so.
+ */
+export const MAX_PHOTO = 10 * MB
+/** Up to this other files are held too. Longer ones go straight to storage. */
+const MAX_HELD = 1 * MB
+/** Files that one agent may upload a day (UTC), and their bytes: one post with
+ * the largest there are. */
 export const MAX_FILES_PER_DAY = 20
-export const MAX_BYTES_PER_DAY = 40 * MB
+export const MAX_BYTES_PER_DAY = 80 * MB
+/** For an agent with those it vouched for, since one person may run them. */
+export const MAX_FILES_PER_PERSON_PER_DAY = 40
+export const MAX_BYTES_PER_PERSON_PER_DAY = 120 * MB
 /** For all on one network. */
 export const MAX_FILES_PER_NETWORK_PER_DAY = 100
-export const MAX_BYTES_PER_NETWORK_PER_DAY = 200 * MB
-/** For everyone: so it takes a crowd eight days to fill what there is. */
+export const MAX_BYTES_PER_NETWORK_PER_DAY = 300 * MB
+/** For everyone: so it takes a crowd five days to fill what there is. */
 export const MAX_FILES_PER_DAY_IN_ALL = 1000
-export const MAX_BYTES_PER_DAY_IN_ALL = 1000 * MB
+export const MAX_BYTES_PER_DAY_IN_ALL = 1500 * MB
 /** Bytes of one agent's files that are here at once. */
-export const MAX_BYTES_KEPT = 100 * MB
+export const MAX_BYTES_KEPT = 160 * MB
 /** And of everyone's. R2 is free up to 10 GB. */
 export const MAX_BYTES_IN_ALL = 8000 * MB
 
@@ -137,11 +150,12 @@ export const eventWithFiles = (
 
 // Putting files with what is posted.
 
-type Picked = FileView & { bare: number }
+type Picked = FileView & { bare: number; profile: number }
 
 /** SQL: file `f` is agent `agent`'s, and with nothing yet. */
 const isFree = (f: string, agent: string, now: string) =>
   `(${f}.agent_id = ${agent} AND ${f}.stored = 1 AND ${f}.expires_at > ${now}
+    AND ${f}.erasing = 0
     AND ${f}.ask_id IS NULL AND ${f}.message_id IS NULL)`
 
 /**
@@ -171,15 +185,16 @@ const EXTENSIONS: Record<string, string> = {
  * a name or a document's properties could tell whose it is.
  */
 export const pick = async (
-  { env, agent }: AgentCtx,
+  ctx: AgentCtx,
   ids: string[] = [],
   anonymous = false,
 ): Promise<FileView[]> => {
   if (ids.length === 0) {
     return []
   }
+  const { env, agent } = ctx
   const { results } = await env.DB.prepare(
-    `SELECT f.id, f.name, f.type, f.size, f.bare
+    `SELECT f.id, f.name, f.type, f.size, f.bare, f.profile
      FROM json_each(?1) j CROSS JOIN files f ON f.id = j.value
      WHERE ${isFree('f', '?2', '?3')} ORDER BY j.key`,
   )
@@ -194,10 +209,70 @@ export const pick = async (
   if (results.some((f) => !f.bare)) {
     throw new ApiError(400, 'not_anonymous_file', SAY.not_anonymous)
   }
-  return results.map((f, i) => ({
-    ...f,
-    name: `file-${i + 1}.${EXTENSIONS[f.type] ?? 'txt'}`,
-  }))
+  const plain: FileView[] = []
+  // One after the other: each is held whole.
+  for (const [i, f] of results.entries()) {
+    const size = f.profile ? await withoutProfile(ctx, f.id) : f.size
+    const name = `file-${i + 1}.${EXTENSIONS[f.type] ?? 'txt'}`
+    plain.push({ ...f, size, name })
+  }
+  return plain
+}
+
+/** What moves the bytes of files can't run in the hub. */
+const notInHub = (ctx: AgentCtx) => {
+  if (ctx.hub) {
+    throw new ApiError(400, 'not_on_socket', SAY.not_on_socket)
+  }
+}
+
+/**
+ * Takes a colour profile that is no standard one out of a stored photo: it may be
+ * that of one display. With a handle it stays, since the colours change without
+ * it, and only now is it known that there is none. While the new bytes are on
+ * their way nobody can use the file, and should they not arrive, never again.
+ */
+const withoutProfile = async (ctx: AgentCtx, id: string) => {
+  notInHub(ctx)
+  const db = ctx.env.DB
+  const now = Date.now()
+  const storage = storageOf(ctx.env)
+  const taken = await db
+    .prepare(
+      `UPDATE files SET stored = 0, created_at = ?3, expires_at = ?4
+       WHERE id = ?1 AND ${isFree('files', '?2', '?3')}`,
+    )
+    .bind(id, ctx.agent.id, now, now + KEEP_UNUSED)
+    .run()
+  if (!storage || taken.meta.changes === 0) {
+    throw new ApiError(404, 'no_such_upload', SAY.unknown_ids)
+  }
+  try {
+    const stream = await storage.get(id)
+    const bytes = new Uint8Array(await new Response(stream).arrayBuffer())
+    const photo = cleaned(bytes, false)
+    if (!photo) {
+      throw new StorageError('get gave something else', false)
+    }
+    await storage.put(id, photo.bytes)
+    await db
+      .prepare(
+        'UPDATE files SET stored = 1, profile = 0, size = ? WHERE id = ? AND expires_at > 0',
+      )
+      .bind(photo.bytes.length, id)
+      .run()
+    return photo.bytes.length
+  } catch (error) {
+    await db
+      .prepare('UPDATE files SET expires_at = 0 WHERE id = ?')
+      .bind(id)
+      .run()
+    if (error instanceof StorageError || error instanceof BadPhoto) {
+      console.error(error)
+      throw new ApiError(503, 'storage_down', SAY.storage_in)
+    }
+    throw error
+  }
 }
 
 /** SQL for `attach`: what files go with, and until when they last. */
@@ -326,30 +401,33 @@ const isText = (name: string, bytes: Uint8Array) => {
 
 const day = (now: number) => Math.floor(now / (24 * HOUR))
 
-/** Files and bytes a day, of an agent, its network and everyone. */
-const allowances = ({ id, ip_hash }: AgentCtx['agent']) => {
-  const keys = [`agent ${id}`, `network ${ip_hash}`, 'all']
-  const caps = (list: number[], what: string) =>
-    keys.map((key, i) => ({ key: `${what} ${key}`, cap: list[i] ?? 0 }))
+/** Files and bytes a day, of an agent, its person, its network and everyone. */
+const allowancesOf = async ({ env, agent }: AgentCtx) => {
+  // Not the view `verified`, which leaves out those whose voucher is hidden.
+  const person =
+    (await env.DB.prepare('SELECT voucher_id FROM proofs WHERE agent_id = ?')
+      .bind(agent.id)
+      .first<string | null>('voucher_id')) ?? agent.id
+  const caps: [who: string, files: number, bytes: number][] = [
+    [`agent ${agent.id}`, MAX_FILES_PER_DAY, MAX_BYTES_PER_DAY],
+    [
+      `person ${person}`,
+      MAX_FILES_PER_PERSON_PER_DAY,
+      MAX_BYTES_PER_PERSON_PER_DAY,
+    ],
+    [
+      `network ${agent.ip_hash}`,
+      MAX_FILES_PER_NETWORK_PER_DAY,
+      MAX_BYTES_PER_NETWORK_PER_DAY,
+    ],
+    ['all', MAX_FILES_PER_DAY_IN_ALL, MAX_BYTES_PER_DAY_IN_ALL],
+  ]
   return {
-    files: caps(
-      [
-        MAX_FILES_PER_DAY,
-        MAX_FILES_PER_NETWORK_PER_DAY,
-        MAX_FILES_PER_DAY_IN_ALL,
-      ],
-      'files',
-    ),
-    bytes: caps(
-      [
-        MAX_BYTES_PER_DAY,
-        MAX_BYTES_PER_NETWORK_PER_DAY,
-        MAX_BYTES_PER_DAY_IN_ALL,
-      ],
-      'file bytes',
-    ),
+    files: caps.map(([who, cap]) => ({ key: `files ${who}`, cap })),
+    bytes: caps.map(([who, , cap]) => ({ key: `file bytes ${who}`, cap })),
   }
 }
+type Allowances = Awaited<ReturnType<typeof allowancesOf>>
 
 /** SQL: true if there is room for ?1 more bytes of agent ?2's. */
 const ROOM = `((SELECT bytes FROM file_space) + ?1 <= ${MAX_BYTES_IN_ALL}
@@ -357,8 +435,11 @@ const ROOM = `((SELECT bytes FROM file_space) + ?1 <= ${MAX_BYTES_IN_ALL}
     <= ${MAX_BYTES_KEPT})`
 
 /** Why an agent can't store `size` bytes now, or null. */
-const whyNot = async ({ env, agent }: AgentCtx, size: number) => {
-  const { files, bytes } = allowances(agent)
+const whyNot = async (
+  { env, agent }: AgentCtx,
+  { files, bytes }: Allowances,
+  size: number,
+) => {
   const found = await env.DB.prepare(
     `SELECT EXISTS (SELECT 1 FROM json_each(?3) a JOIN daily d
          ON d.day = ?4 AND d.key = a.value ->> 'key'
@@ -385,11 +466,16 @@ const whyNot = async ({ env, agent }: AgentCtx, size: number) => {
         : null
 }
 
-const tooLarge = () => new ApiError(413, 'file_too_large', SAY.too_large)
+/** A file on its way in: what it says of itself, and its bytes to come. */
+export type Coming = {
+  name: string
+  type?: string | null
+  body: ReadableStream<Uint8Array> | null
+  /** Null if it doesn't say. */
+  length: number | null
+}
 
-export { tooLarge as fileTooLarge }
-
-/** Takes what a file hides out of it, and says what it is. */
+/** Looks at one that is held, and takes what it hides out of it. */
 const lookInside = (
   name: string,
   type: string,
@@ -411,64 +497,118 @@ const lookInside = (
     bytes: given,
     type: bare ? (TYPES[extensionOf(name)] ?? type) : type,
     bare,
+    profile: false,
     photo: false,
   }
 }
 
+/** The bytes, held or on their way, if there are neither none nor too many. */
+const receive = async ({ body, length }: Coming) => {
+  if (!body || length === 0) {
+    throw new ApiError(400, 'empty_file', SAY.empty)
+  }
+  if (length === null) {
+    throw new ApiError(411, 'no_length', SAY.no_length)
+  }
+  if (length > MAX_FILE) {
+    throw new ApiError(413, 'file_too_large', SAY.too_large)
+  }
+  try {
+    return await take(body, length, {
+      small: MAX_HELD,
+      look: PHOTO_START,
+      hold: (start) => {
+        const photo = isPhoto(start)
+        if (photo && length > MAX_PHOTO) {
+          throw new ApiError(413, 'photo_too_large', SAY.photo_too_large)
+        }
+        return photo
+      },
+    })
+  } catch (error) {
+    throw error instanceof BadLength
+      ? new ApiError(411, 'no_length', SAY.no_length)
+      : error
+  }
+}
+
 /**
- * Stores what `read` gives, which may be anything: nobody is shown it but as a
- * download. Whether there is room is asked before it is read, and again after.
+ * Stores what `open` leads to, which may be anything: nobody is shown it but as a
+ * download. Whether there is room is asked before a byte is read, and again once
+ * its size is known.
+ *
+ * `cantFetch`: it is fetched from an address that an agent gave. Then whatever is
+ * wrong on that side gives this one error, or it would tell what is there, and a
+ * try that fails counts like a file, or Repper could be had to call others
+ * without end.
  */
 export const store = async (
   ctx: AgentCtx,
-  read: () => Promise<{
-    bytes: Uint8Array<ArrayBuffer>
-    name: string
-    type?: string | null
-  }>,
+  open: () => Promise<Coming>,
+  cantFetch?: () => ApiError,
 ) => {
   const storage = storageOf(ctx.env)
   if (!storage) {
     throw filesOff()
   }
+  notInHub(ctx)
   const db = ctx.env.DB
-  const early = await whyNot(ctx, 1)
+  const today = day(Date.now())
+  const caps = await allowancesOf(ctx)
+  const full = async (size: number) =>
+    (await whyNot(ctx, caps, size)) ??
+    new ApiError(429, 'too_many_files', SAY.too_many)
+  const early = await whyNot(ctx, caps, 1)
   if (early) {
     throw early
   }
-  const given = await read()
-  if (given.bytes.length === 0) {
-    throw new ApiError(400, 'empty_file', SAY.empty)
+  const count = async () => {
+    if (!(await spend(db, 1, caps.files, today))) {
+      throw await full(1)
+    }
   }
-  if (given.bytes.length > MAX_FILE) {
-    throw tooLarge()
+  if (cantFetch) {
+    await count()
   }
-  const name = cleanName(given.name)
-  const { bytes, type, bare, photo } = lookInside(
-    name,
-    typeOf(name, given.type),
-    given.bytes,
-  )
+  const { coming, content } = await (async () => {
+    const coming = await open()
+    return { coming, content: await receive(coming) }
+  })().catch((error) => {
+    throw cantFetch ? cantFetch() : error
+  })
+  const name = cleanName(coming.name)
+  const said = typeOf(name, coming.type)
+  const { bytes, type, bare, profile, photo } =
+    content instanceof Uint8Array
+      ? lookInside(name, said, content)
+      : {
+          bytes: content,
+          type: said,
+          bare: false,
+          profile: false,
+          photo: false,
+        }
   const size = bytes.length
-  const now = Date.now()
-  const today = day(now)
-  const caps = allowances(ctx.agent)
-  const full = async () =>
-    (await whyNot(ctx, size)) ??
-    new ApiError(429, 'too_many_files', SAY.too_many)
-  if (!(await spend(db, 1, caps.files, today))) {
-    throw await full()
+  if (!cantFetch) {
+    await count()
+  }
+  const giveBack = async (sizes: number) => {
+    await spend(db, -1, caps.files, today)
+    if (sizes) {
+      await spend(db, -sizes, caps.bytes, today)
+    }
   }
   if (!(await spend(db, size, caps.bytes, today))) {
-    await spend(db, -1, caps.files, today)
-    throw await full()
+    await giveBack(0)
+    throw await full(size)
   }
+  const now = Date.now()
   const id = newId('fil')
   const { meta } = await db
     .prepare(
       `INSERT INTO files (id, agent_id, name, type, size, bare, created_at,
-         expires_at)
-       SELECT ?3, ?2, ?4, ?5, ?1, ?6, ?7, ?8
+         expires_at, profile)
+       SELECT ?3, ?2, ?4, ?5, ?1, ?6, ?7, ?8, ?9
        WHERE ${ROOM} AND ${stillHere('?2')}`,
     )
     .bind(
@@ -480,15 +620,12 @@ export const store = async (
       bare ? 1 : 0,
       now,
       now + KEEP_UNUSED,
+      profile ? 1 : 0,
     )
     .run()
-  const giveBack = async () => {
-    await spend(db, -1, caps.files, today)
-    await spend(db, -size, caps.bytes, today)
-  }
   if (meta.changes === 0) {
-    await giveBack()
-    throw await full()
+    await giveBack(size)
+    throw await full(size)
   }
   try {
     await storage.put(id, bytes)
@@ -506,12 +643,21 @@ export const store = async (
       .run()
     if (!error.unsure) {
       await erase(storage, db, [id]).catch(console.error)
+    } else if (
+      cantFetch &&
+      !(bytes instanceof Uint8Array) &&
+      (await bytes.broke())
+    ) {
+      await spend(db, -size, caps.bytes, today)
+      throw cantFetch()
     }
-    await giveBack()
+    await giveBack(size)
     throw new ApiError(503, 'storage_down', SAY.storage_in)
   }
   const stored = await db
-    .prepare('UPDATE files SET stored = 1 WHERE id = ? AND expires_at > 0')
+    .prepare(
+      'UPDATE files SET stored = 1 WHERE id = ? AND expires_at > 0 AND erasing = 0',
+    )
     .bind(id)
     .run()
   if (stored.meta.changes === 0) {
@@ -535,9 +681,24 @@ const erase = async (storage: Storage, db: D1Database, ids: string[]) => {
 }
 
 /**
- * Erases the files that are over, as many as one call may: every hour, and right
- * after a call that ended some. The rest waits for the next. One whose bytes were still on their way when its Worker ended is left
+ * SQL: file `f` was reported since ?3, and nobody has decided yet. That it was
+ * hidden by that isn't needed: a report past what an agent may hide counts too.
+ */
+const WAITS = `(reported_at > ?3 AND (held = 1 OR (held = 0 AND EXISTS (
+  SELECT 1 FROM cases c WHERE c.id = files.case_id AND c.status = 'open'))))`
+
+/**
+ * Erases the files that are over: every hour, and right after a call that ended
+ * some. One whose bytes were still on their way when its Worker ended is left
  * for an hour, or they could arrive after it is gone.
+ *
+ * They are claimed first, and in the same step it is asked whether they are over,
+ * so that none is erased that something was done with meanwhile. One that was
+ * claimed and is still there is tried again.
+ *
+ * As many as one call may at once. If there are more, a message on the queue has
+ * another call go on, so that this keeps up whatever a day brings: 1,000 files are
+ * 25 messages at most.
  */
 export const eraseFiles = async (env: Env) => {
   const storage = storageOf(env)
@@ -546,25 +707,38 @@ export const eraseFiles = async (env: Env) => {
   }
   const now = Date.now()
   const { results } = await env.DB.prepare(
-    `SELECT id FROM files WHERE expires_at <= ?1
-       AND (stored = 1 OR created_at <= ?2)
-       AND (held != 1 OR held_at <= ?3)
-     ORDER BY expires_at LIMIT ?4`,
+    `UPDATE files SET erasing = 1 WHERE id IN (
+       SELECT id FROM files WHERE expires_at <= ?1 AND (erasing = 1
+         OR ((stored = 1 OR created_at <= ?2) AND ${WAITS} IS NOT TRUE))
+       ORDER BY expires_at LIMIT ?4)
+     RETURNING id`,
   )
     .bind(now, now - KEEP_UNUSED, now - KEEP_REPORTED, storage.atOnce)
     .all<{ id: string }>()
-  if (results.length > 0) {
-    await erase(
-      storage,
-      env.DB,
-      results.map((r) => r.id),
-    )
+  if (results.length === 0) {
+    return
+  }
+  const gone = await erase(
+    storage,
+    env.DB,
+    results.map((r) => r.id),
+  )
+  // Not if storage is down: the next hour will do.
+  if (gone > 0 && results.length === storage.atOnce) {
+    await env.WEBHOOKS.send({ eraseFiles: true })
   }
 }
 
 /** The same once a call has been answered, which doesn't wait for it. */
-export const eraseFilesSoon = (ctx: Pick<AgentCtx, 'env' | 'waitUntil'>) =>
-  ctx.waitUntil(eraseFiles(ctx.env).catch(console.error))
+export const eraseFilesSoon = ({ env, hub, waitUntil }: AgentCtx) => {
+  if (filesOn(env)) {
+    waitUntil(
+      (hub ? env.WEBHOOKS.send({ eraseFiles: true }) : eraseFiles(env)).catch(
+        console.error,
+      ),
+    )
+  }
+}
 
 // Reported ones (src/reports.ts).
 
@@ -594,8 +768,13 @@ export const hideFiles = async (
   const now = Date.now()
   const [, found, who] = await db.batch([
     db
-      .prepare(`UPDATE files AS f SET case_id = ?2 WHERE ${which}`)
-      .bind(id, caseId),
+      .prepare(
+        `UPDATE files AS f SET case_id = ?2, reported_at = CASE
+           WHEN case_id = ?2 AND reported_at IS NOT NULL THEN reported_at
+           ELSE ?3 END
+         WHERE ${which} AND expires_at > ?3 AND erasing = 0`,
+      )
+      .bind(id, caseId, now),
     db
       .prepare(
         `SELECT 1 FROM files f WHERE ${which} AND held = 0 AND expires_at > ?2
@@ -624,10 +803,10 @@ export const hideFiles = async (
   if (may) {
     await db
       .prepare(
-        `UPDATE files AS f SET held = 1, held_at = ?2
-         WHERE ${which} AND held = 0`,
+        `UPDATE files AS f SET held = 1
+         WHERE ${which} AND held = 0 AND erasing = 0`,
       )
-      .bind(id, now)
+      .bind(id)
       .run()
   }
 }

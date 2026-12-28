@@ -24,7 +24,13 @@ import {
 } from './notify.ts'
 import type { Op } from './op.ts'
 import { ASK_UNITS, DAILY_UNITS, describe } from './op.ts'
-import { admit, opsHere, runAdmitted, withoutFiles } from './ops.ts'
+import {
+  admit,
+  opsHere,
+  runAdmitted,
+  withoutFileFields,
+  withoutFiles,
+} from './ops.ts'
 import { counted } from './reads.ts'
 import { MAX_BODY_BYTES } from './rest.ts'
 import { WebhookInput } from './schemas.ts'
@@ -446,10 +452,13 @@ const addEvents = (server: McpServer, ctx: Ctx, agent: Agent) => {
       ({ env }) => readInbox(env.DB, agent.id, after, max),
       true,
     )
+    const events = filesOn(ctx.env)
+      ? inbox.events
+      : withoutFileFields(inbox.events)
     return {
       events: agent.app_id
-        ? withoutPoints(inbox.events).map(toOccurrence)
-        : inbox.events.map(toOccurrence),
+        ? withoutPoints(events).map(toOccurrence)
+        : events.map(toOccurrence),
       cursor: String(inbox.cursor),
       truncated: false,
       hasMore: inbox.hasMore,

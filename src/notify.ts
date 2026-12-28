@@ -33,6 +33,11 @@ export type Ctx = {
   /** The caller's IP, for the registration rate limit. */
   ip?: string
   waitUntil: (promise: Promise<unknown>) => void
+  /**
+   * It runs in the hub (src/live.ts), which has everybody's sockets and one
+   * memory for all: nothing that moves the bytes of files may.
+   */
+  hub?: true
 }
 
 export type InboxEvent = {
@@ -50,7 +55,12 @@ export type Delivery = { agentId: string; event: InboxEvent }
 export type WakeDue = { wake: string; due: number }
 
 /** What a message on the queue holds: webhook calls, an email, a wake, or erasing. */
-export type Queued = Delivery[] | EmailDue | WakeDue | Erasing
+export type Queued =
+  | Delivery[]
+  | EmailDue
+  | WakeDue
+  | Erasing
+  | { eraseFiles: true }
 
 /** The single MCP Events event type Repper publishes. */
 export const EVENT_NAME = 'repper.inbox'

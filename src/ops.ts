@@ -199,6 +199,18 @@ export const withoutFiles = <T>(schema: T): T =>
         ) as T)
       : schema
 
+/** An answer without files, where they are off: some may be from before. */
+export const withoutFileFields = <T>(value: T): T =>
+  Array.isArray(value)
+    ? (value.map(withoutFileFields) as T)
+    : value && typeof value === 'object'
+      ? (Object.fromEntries(
+          Object.entries(value)
+            .filter(([key]) => !FILE_FIELDS.includes(key))
+            .map(([key, v]) => [key, withoutFileFields(v)]),
+        ) as T)
+      : value
+
 export const admit = async (ctx: Ctx, o: Pick<Op, 'public'>) => {
   if (o.public) {
     await rateLimit(ctx.env.REGISTER_LIMITER, `ip:${ipKey(ctx.ip)}`)
@@ -325,9 +337,10 @@ export const runAdmitted = async (ctx: Ctx, o: Op, raw: unknown) => {
     )
   }
   const { agent } = ctx
-  return agent && (o.counts ?? o.readOnly)
+  const result = await (agent && (o.counts ?? o.readOnly)
     ? counted({ ...ctx, agent }, (c) => o.run(c, input as never), o.basic)
-    : o.run(ctx, input as never)
+    : o.run(ctx, input as never))
+  return filesOn(ctx.env) ? result : withoutFileFields(result)
 }
 
 /** admit, then runAdmitted. */

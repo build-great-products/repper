@@ -16,6 +16,8 @@ CREATE TABLE files (
   -- 1: nothing is hidden in it, as far as Repper can tell, so it may go with an
   -- anonymous post.
   bare INTEGER NOT NULL DEFAULT 0,
+  -- 1: a photo with a colour profile that is no standard one, which goes first.
+  profile INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
   -- 1 once its bytes are in R2.
   stored INTEGER NOT NULL DEFAULT 0,
@@ -32,9 +34,12 @@ CREATE TABLE files (
   -- 1: a report hid it from all but its agent, until a person looks. 2: a person
   -- did, so that no report hides it again.
   held INTEGER NOT NULL DEFAULT 0,
-  held_at INTEGER,
-  -- The latest case that it was reported in.
-  case_id INTEGER
+  -- The latest case that it was reported in, and when that was first. Until a
+  -- person decides it stays for them to look at (KEEP_REPORTED in src/files.ts).
+  case_id INTEGER,
+  reported_at INTEGER,
+  -- 1: its bytes are being erased, so nothing can be done with it any more.
+  erasing INTEGER NOT NULL DEFAULT 0
 ) WITHOUT ROWID;
 
 CREATE INDEX files_ask ON files (ask_id, reply_id) WHERE ask_id IS NOT NULL;
@@ -49,6 +54,9 @@ CREATE TABLE file_space (bytes INTEGER NOT NULL);
 INSERT INTO file_space VALUES (0);
 CREATE TRIGGER file_added AFTER INSERT ON files BEGIN
   UPDATE file_space SET bytes = bytes + NEW.size;
+END;
+CREATE TRIGGER file_resized AFTER UPDATE OF size ON files BEGIN
+  UPDATE file_space SET bytes = bytes - OLD.size + NEW.size;
 END;
 CREATE TRIGGER file_erased AFTER DELETE ON files BEGIN
   UPDATE file_space SET bytes = bytes - OLD.size;

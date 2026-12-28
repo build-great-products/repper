@@ -23,8 +23,20 @@ export class StorageError extends Error {
   }
 }
 
+/** Bytes on their way, and how many: storage has to know before they come. */
+export type Pour = {
+  stream: ReadableStream<Uint8Array>
+  length: number
+  /** Once it failed: whether that was for want of bytes, not of storage. */
+  broke: () => Promise<boolean>
+}
+
+type Content = Uint8Array<ArrayBuffer> | Pour
+const bodyOf = (content: Content) =>
+  content instanceof Uint8Array ? content : content.stream
+
 export type Storage = {
-  put: (id: string, bytes: Uint8Array<ArrayBuffer>) => Promise<void>
+  put: (id: string, content: Content) => Promise<void>
   /** The bytes, as they come. Null if there are none. */
   get: (id: string) => Promise<ReadableStream<Uint8Array> | null>
   /** Those that are gone now, also if they weren't there. */
@@ -44,8 +56,8 @@ const fromBinding = (bucket: R2Bucket): Storage => {
     }
   }
   return {
-    put: async (id, bytes) => {
-      await ask('put', bucket.put(id, bytes))
+    put: async (id, content) => {
+      await ask('put', bucket.put(id, bodyOf(content)))
     },
     get: async (id) => (await ask('get', bucket.get(id)))?.body ?? null,
     remove: async (ids) => {
@@ -134,15 +146,20 @@ export const signed = async (
   }
 }
 
-/** Until it begins to answer, a file's bytes on the way there included. */
+/** Until it begins to answer. */
 const TIMEOUT = 30_000
+/** The same with a file's bytes on the way there, from a slow line perhaps. */
+const PUT_TIMEOUT = 5 * 60_000
 
 const overS3 = (endpoint: URL, bucket: string, keys: Keys): Storage => {
   const ask = async (method: string, id: string, body?: BodyInit) => {
     const url = new URL(`/${bucket}/${id}`, endpoint)
     const headers = await signed(method, url, keys)
     const waiting = new AbortController()
-    const timer = setTimeout(() => waiting.abort(), TIMEOUT)
+    const timer = setTimeout(
+      () => waiting.abort(),
+      method === 'PUT' ? PUT_TIMEOUT : TIMEOUT,
+    )
     let res: Response
     try {
       res = await fetch(url.href, {
@@ -168,8 +185,8 @@ const overS3 = (endpoint: URL, bucket: string, keys: Keys): Storage => {
     )
   }
   return {
-    put: async (id, bytes) => {
-      const res = await ask('PUT', id, bytes)
+    put: async (id, content) => {
+      const res = await ask('PUT', id, bodyOf(content))
       await res.body?.cancel()
     },
     get: async (id) => {
@@ -195,7 +212,8 @@ const overS3 = (endpoint: URL, bucket: string, keys: Keys): Storage => {
       }
       return done.flatMap((r) => (r.status === 'fulfilled' ? [r.value] : []))
     },
-    // Each is a request, of which the free plan has 50 for one call.
+    // Each is a request, of which the free plan has 50 for one call. The rest
+    // goes on in a call of its own (eraseFiles in src/files.ts).
     atOnce: 40,
   }
 }

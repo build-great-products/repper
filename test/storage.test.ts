@@ -131,13 +131,18 @@ describe('storage over S3', () => {
           init?.signal?.addEventListener('abort', () => reject(new Error('x')))
         }),
     )
-    const put = storageOf(SETTINGS)
-      ?.put('fil_1', new Uint8Array(1))
-      .catch((error: unknown) => error)
-    // It is signed first.
-    await vi.waitFor(() => expect(fetch).toHaveBeenCalled())
-    await vi.advanceTimersByTimeAsync(31_000)
-    expect(await put).toMatchObject({ unsure: true })
+    const storage = storageOf(SETTINGS)
+    const givesUp = async (ms: number, call?: Promise<unknown>) => {
+      const failed = call?.catch((error: unknown) => error)
+      // It is signed first.
+      await vi.waitFor(() => expect(fetch).toHaveBeenCalled())
+      await vi.advanceTimersByTimeAsync(ms)
+      expect(await failed).toMatchObject({ unsure: true })
+      vi.mocked(fetch).mockClear()
+    }
+    await givesUp(31_000, storage?.get('fil_1'))
+    // Longer with a large file on a slow line.
+    await givesUp(301_000, storage?.put('fil_1', new Uint8Array(1)))
   })
 })
 

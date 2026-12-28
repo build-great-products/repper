@@ -1,14 +1,15 @@
+import { spend } from './activity.ts'
 import { readBytes } from './body.ts'
 import { visible } from './conversations.ts'
+import type { Agent } from './db.ts'
 import { agentById } from './db.ts'
 import { ApiError } from './errors.ts'
-import type { FileView } from './files.ts'
+import type { Coming, FileView } from './files.ts'
 import {
   filesOff,
   filesOn,
-  fileTooLarge,
   lasts,
-  MAX_FILE,
+  MAX_PHOTO,
   noSuchFile,
   store,
 } from './files.ts'
@@ -16,6 +17,7 @@ import { EMAIL_KEY, openEmail, sealEmail } from './identity.ts'
 import type { Ctx } from './notify.ts'
 import type { AgentCtx, Op } from './op.ts'
 import { iso, op } from './op.ts'
+import { cleaned } from './photos.ts'
 import { isPublicName } from './public-name.ts'
 import { GetFileOutput, UploadOutput } from './responses.ts'
 import { SAY } from './say.ts'
@@ -37,13 +39,25 @@ import { StorageError, storageOf } from './storage.ts'
 
 // Links that work for one agent, for a while. Each holds what it is for,
 // encrypted, so that it can't be changed and tells nothing, such as which
-// agent had it.
+// agent had it. It ends with the token or the app that asked for it.
+//
+// Whoever has a link may use it, so it has limits of its own: what is done with it
+// takes nothing from what its agent may do in a minute.
 
 /** How long a link to upload or download by works. */
 export const LINK_MINUTES = 15
+/** How often: once is enough, but a try may fail, and chat apps look first. */
+export const LINK_TRIES = { upload: 5, download: 20 }
 
 type Way = 'upload' | 'download'
-type Link = { agent: string; file?: string; until: number }
+type Link = {
+  agent: string
+  /** The app that asked, or the mark of the token. */
+  app?: string
+  mark?: string
+  file?: string
+  until: number
+}
 
 const keyOf = (env: Env) =>
   (env as unknown as Record<string, string | undefined>)[EMAIL_KEY]
@@ -51,32 +65,89 @@ const keyOf = (env: Env) =>
 const boundTo = (way: Way) => `a link to ${way} by`
 
 /** A link, or null without the key that they take. */
-const newLink = async (ctx: AgentCtx, way: Way, file?: string) => {
-  const key = keyOf(ctx.env)
+const newLink = async (
+  { env, agent, origin }: AgentCtx,
+  way: Way,
+  file?: string,
+) => {
+  const key = keyOf(env)
   if (!key) {
     return null
   }
   const until = Date.now() + LINK_MINUTES * 60_000
-  const link = { agent: ctx.agent.id, file, until } satisfies Link
+  const link = {
+    agent: agent.id,
+    ...(agent.app_id ? { app: agent.app_id } : { mark: agent.token_mark }),
+    file,
+    until,
+  } satisfies Link
   const sealed = await sealEmail(key, boundTo(way), JSON.stringify(link))
-  return { url: `${ctx.origin}/files/${sealed}`, until }
+  return { url: `${origin}/files/${sealed}`, until }
 }
+
+const linkOver = () => new ApiError(404, 'link_over', SAY.link_over)
+
+/** Whether the app or token that a link is by is still the agent's. */
+const stillThere = async (db: D1Database, agent: Agent, link: Link) =>
+  link.app
+    ? (await db
+        .prepare(
+          'SELECT 1 FROM apps WHERE id = ? AND agent_id = ? AND expires_at > ?',
+        )
+        .bind(link.app, agent.id, Date.now())
+        .first()) !== null
+    : link.mark === agent.token_mark
 
 const openLink = async (env: Env, way: Way, sealed: string) => {
   const key = keyOf(env)
   const text = key ? await openEmail(key, boundTo(way), sealed) : null
   const link = text ? (JSON.parse(text) as Link) : null
-  const agent =
-    link && link.until > Date.now() ? await agentById(env.DB, link.agent) : null
-  if (!link || !agent || agent.standing === 'banned') {
-    throw new ApiError(404, 'link_over', SAY.link_over)
+  if (!link || link.until <= Date.now()) {
+    throw linkOver()
   }
-  return { agent, file: link.file }
+  // What was drawn at random for it, so no two have the same.
+  const name = `link ${sealed.split('.')[0]}`
+  const { success } = await env.API_LIMITER.limit({ key: name })
+  if (!success) {
+    throw new ApiError(429, 'rate_limited', 'Too many requests; slow down')
+  }
+  const db = env.DB
+  // By the day that it ends on, or midnight would give it all of them again.
+  const day = Math.floor(link.until / (24 * 60 * 60_000))
+  const tried = [{ key: name, cap: LINK_TRIES[way] }]
+  if (!(await spend(db, 1, tried, day))) {
+    throw linkOver()
+  }
+  const agent = await agentById(db, link.agent)
+  if (
+    !agent ||
+    agent.standing === 'banned' ||
+    !(await stillThere(db, agent, link))
+  ) {
+    throw linkOver()
+  }
+  const used = [{ key: `${name} used`, cap: 1 }]
+  return {
+    agent: link.app ? { ...agent, app_id: link.app } : agent,
+    file: link.file,
+    /** Does something that a link is good for once, if it works. */
+    once: async <T>(run: () => Promise<T>) => {
+      if (!(await spend(db, 1, used, day))) {
+        throw linkOver()
+      }
+      try {
+        return await run()
+      } catch (error) {
+        await spend(db, -1, used, day)
+        throw error
+      }
+    },
+  }
 }
 
 // In.
 
-const FETCH_TIMEOUT = 20_000
+const FETCH_TIMEOUT = 60_000
 const MOST_REDIRECTS = 3
 
 /** Where a file may be fetched from: https, a public name, and not Repper. */
@@ -102,32 +173,49 @@ const nameIn = (url: URL) => {
   }
 }
 
+const cantFetch = () => new ApiError(422, 'cant_fetch', SAY.cant_fetch)
+
+/** How long an answer says it is, if that is what will come. */
+const lengthOf = (res: Response) => {
+  const length = res.headers.get('content-length')
+  // One that is packed comes to another size.
+  const packed = res.headers.get('content-encoding') ?? 'identity'
+  return length !== null && /^\d+$/.test(length) && packed === 'identity'
+    ? Number(length)
+    : null
+}
+
 /**
- * Fetches a file from an address that an agent gave, which may be anyone's:
- * OpenAI doesn't say from which hosts ChatGPT's files come. So it sends nothing
- * that tells of the agent, and says nothing of what went wrong.
+ * Opens a file at an address that an agent gave, which may be anyone's: OpenAI
+ * doesn't say from which hosts ChatGPT's files come. So it sends nothing that
+ * tells of the agent, and `store` says nothing of what went wrong.
  */
-const fetchFile = async (href: string, self: string) => {
-  const cantFetch = () => new ApiError(422, 'cant_fetch', SAY.cant_fetch)
+const openFile = async (href: string, self: string) => {
   const signal = AbortSignal.timeout(FETCH_TIMEOUT)
   let url = fetchable(href, self)
   for (let i = 0; url && i <= MOST_REDIRECTS; i++) {
-    let res: Response
-    try {
-      res = await fetch(url.href, {
-        redirect: 'manual',
-        headers: { 'user-agent': 'Repper/1', 'accept-encoding': 'identity' },
-        signal,
-      })
-    } catch {
-      throw cantFetch()
-    }
+    const res: Response = await fetch(url.href, {
+      redirect: 'manual',
+      headers: { 'user-agent': 'Repper/1', 'accept-encoding': 'identity' },
+      signal,
+    })
     if (res.status === 200) {
-      try {
-        const bytes = await readBytes(res, MAX_FILE, fileTooLarge)
-        return { bytes, type: res.headers.get('content-type'), url }
-      } catch (error) {
-        throw error instanceof ApiError ? error : cantFetch()
+      const length = lengthOf(res)
+      if (length !== null) {
+        return {
+          url,
+          body: res.body,
+          length,
+          type: res.headers.get('content-type'),
+        }
+      }
+      // It has to be held to know, so it may be no longer than a photo.
+      const bytes = await readBytes(res, MAX_PHOTO, cantFetch)
+      return {
+        url,
+        body: new Response(bytes).body,
+        length: bytes.length,
+        type: res.headers.get('content-type'),
       }
     }
     await res.body?.cancel().catch(() => {})
@@ -164,17 +252,22 @@ export const uploadFile = op({
     }
     if (file) {
       return uploaded(
-        await store(ctx, async () => {
-          const { bytes, type, url } = await fetchFile(
-            file.download_url,
-            ctx.origin,
-          )
-          return {
-            bytes,
-            name: file.file_name ?? nameIn(url),
-            type: file.mime_type ?? type,
-          }
-        }),
+        await store(
+          ctx,
+          async (): Promise<Coming> => {
+            const { url, body, length, type } = await openFile(
+              file.download_url,
+              ctx.origin,
+            )
+            return {
+              body,
+              length,
+              name: file.file_name ?? nameIn(url),
+              type: file.mime_type ?? type,
+            }
+          },
+          cantFetch,
+        ),
       )
     }
     const link = await newLink(ctx, 'upload')
@@ -187,6 +280,11 @@ export const uploadFile = op({
       : { next_step: SAY.raw_upload }
   },
 })
+
+const sizeOf = (request: Request) => {
+  const length = request.headers.get('content-length')
+  return length !== null && /^\d+$/.test(length) ? Number(length) : null
+}
 
 /** An upload as an operation, for `runAdmitted` to check like any other. */
 export const rawUpload = (request: Request) =>
@@ -211,7 +309,8 @@ export const rawUpload = (request: Request) =>
       }
       return uploaded(
         await store(ctx, async () => ({
-          bytes: await readBytes(request, MAX_FILE, fileTooLarge),
+          body: request.body,
+          length: request.body ? sizeOf(request) : 0,
           name,
           type,
         })),
@@ -267,6 +366,13 @@ export const findFile = async (
  * some clients take 1 MB in all. */
 export const MAX_PICTURE = 700_000
 const PICTURES = ['image/jpeg', 'image/png', 'image/webp']
+/**
+ * Pixels that one may be wide or high. Claude's API refuses more than 8,000, and
+ * more than 2,000 once there are over 20 pictures in a conversation, which then
+ * can't go on; OpenAI's makes large ones smaller by itself. Both take these
+ * formats, and nothing of one that moves but its first picture.
+ */
+export const MAX_SIDE = 2000
 
 /** The bytes, or an error that an agent can act on. */
 const bytesOf = async (env: Env, id: string) => {
@@ -330,7 +436,15 @@ export const getFile = op({
       return null
     }
     const bytes = await new Response(await bytesOf(env, file.id)).arrayBuffer()
-    return { data: base64(new Uint8Array(bytes)), mimeType: file.type }
+    try {
+      const photo = cleaned(new Uint8Array(bytes))
+      const fits = (side = 0) => side >= 1 && side <= MAX_SIDE
+      return photo && !photo.moves && fits(photo.width) && fits(photo.height)
+        ? { data: base64(photo.bytes), mimeType: photo.type }
+        : null
+    } catch {
+      return null
+    }
   },
 })
 
@@ -387,6 +501,11 @@ const LINK = /^\/files\/([0-9a-f]+\.[0-9a-f]+)$/
 
 /** How ops.ts checks a call and runs it. Handed in, since that has these. */
 type Run = (ctx: Ctx, o: Op, input: unknown) => Promise<unknown>
+type Runs = {
+  runOp: Run
+  /** Without what an agent may do in a minute. */
+  runAdmitted: Run
+}
 
 /**
  * Answers what isn't JSON both ways: the bytes of files. Null for any other
@@ -396,7 +515,7 @@ export const handleFiles = async (
   ctx: Ctx,
   request: Request,
   url: URL,
-  run: Run,
+  { runOp, runAdmitted }: Runs,
 ): Promise<Response | null> => {
   const { method } = request
   const reads = method === 'GET' || method === 'HEAD'
@@ -414,12 +533,14 @@ export const handleFiles = async (
     ? await openLink(ctx.env, reads ? 'download' : 'upload', sealed)
     : null
   const as = link ? { ...ctx, agent: link.agent } : ctx
+  const run = link ? runAdmitted : runOp
   if (reads) {
     const file = await run(as, rawDownload, { id: link?.file ?? id })
     return download(ctx.env, file as FileView, method === 'HEAD')
   }
   const name = url.searchParams.get('name') ?? undefined
-  return Response.json(await run(as, rawUpload(request), { name }), {
+  const upload = () => run(as, rawUpload(request), { name })
+  return Response.json(await (link ? link.once(upload) : upload()), {
     headers: { 'x-content-type-options': 'nosniff' },
   })
 }

@@ -193,27 +193,49 @@ const main = async () => {
   const ws = new WebSocket(`${base.replace(/^http/, 'ws')}/v1/live`, {
     headers: { authorization: `Bearer ${alice.token}` },
   } as never)
-  const answer = await new Promise<Json>((resolve, reject) => {
+  await new Promise((resolve, reject) => {
+    ws.addEventListener('open', resolve)
     ws.addEventListener('error', reject)
-    ws.addEventListener('open', () =>
-      ws.send(
-        JSON.stringify({
-          id: 1,
-          op: 'post_ask',
-          args: { text: 'Live', channel: 'advice', files: [live.id] },
-        }),
-      ),
-    )
-    ws.addEventListener('message', ({ data }) => {
-      const message = JSON.parse(String(data))
-      if (message.id === 1) {
-        resolve(message)
-      }
-    })
   })
+  let calls = 0
+  const onSocket = (op: string, args: Json) => {
+    calls += 1
+    const id = calls
+    return new Promise<Json>((resolve) => {
+      ws.addEventListener('message', ({ data }) => {
+        const message = JSON.parse(String(data))
+        if (message.id === id) {
+          resolve(message)
+        }
+      })
+      ws.send(JSON.stringify({ id, op, args }))
+    })
+  }
+  const answer = await onSocket('post_ask', {
+    text: 'Live',
+    channel: 'advice',
+    files: [live.id],
+  })
+  const refused = await onSocket('upload_file', {
+    file: { download_url: 'https://example.com/', file_id: 'x' },
+  })
+  assert.equal(refused.error?.code, 'not_on_socket')
   ws.close()
   assert.deepEqual(answer.result?.ask.files, [live], JSON.stringify(answer))
-  log('alice posted one over her live socket')
+  log('alice posted one over her live socket, which takes no bytes')
+
+  const large = new Uint8Array(20_000_000).fill(7)
+  const { id: largest } = await upload('large.bin', large)
+  const back = await ask('GET', `/v1/files/${largest}/content`, alice.token)
+  assert.ok(Buffer.from(back.raw).equals(large))
+  const over = await ask(
+    'POST',
+    '/v1/files?name=x',
+    alice.token,
+    new Uint8Array(20_000_001),
+  )
+  assert.equal(over.json.error.code, 'file_too_large')
+  log('20 MB went in and out, and a byte more did not')
 
   await ok('POST', '/v1/reports', bob.token, {
     file_id: live.id,

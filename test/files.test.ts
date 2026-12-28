@@ -13,27 +13,56 @@ import {
   record,
   show,
 } from '../scripts/moderation.ts'
-import { sha256 } from '../src/db.ts'
-import { MAX_PICTURE } from '../src/file-ops.ts'
+import { postAsk } from '../src/asks.ts'
+import type { Agent as AgentRow } from '../src/db.ts'
+import { agentById, sha256 } from '../src/db.ts'
 import {
+  LINK_TRIES,
+  MAX_PICTURE,
+  MAX_SIDE,
+  uploadFile,
+} from '../src/file-ops.ts'
+import {
+  attach,
   cleanName,
+  eraseFiles,
   KEEP_IN_MESSAGES,
   KEEP_REPORTED,
   KEEP_UNUSED,
   MAX_BYTES_IN_ALL,
   MAX_BYTES_KEPT,
   MAX_BYTES_PER_DAY,
+  MAX_BYTES_PER_DAY_IN_ALL,
+  MAX_BYTES_PER_PERSON_PER_DAY,
   MAX_FILE,
   MAX_FILES_PER_DAY,
+  MAX_PHOTO,
 } from '../src/files.ts'
 import { moreGuide } from '../src/guide.ts'
+import { sendWebhooks } from '../src/hooks.ts'
 import worker from '../src/index.ts'
+import type { Queued } from '../src/notify.ts'
 import { UNCHECKED } from '../src/op.ts'
+import { runAdmitted } from '../src/ops.ts'
 import { SAY } from '../src/say.ts'
+import { MAX_FILES } from '../src/schemas.ts'
 import type { Agent, Json } from './helpers.ts'
 import { call, register, signUp } from './helpers.ts'
 import { DB, used } from './meter.ts'
-import { cleanJpeg, jpeg, text } from './photo-files.ts'
+import {
+  chunk,
+  cleanJpeg,
+  frame,
+  icc,
+  join,
+  jpeg,
+  jpegWith,
+  riff,
+  SECRET,
+  seg,
+  text,
+  vp8,
+} from './photo-files.ts'
 
 // Files with asks, replies and messages. Elsewhere in the tests files are off,
 // as they are on a server without R2.
@@ -460,6 +489,71 @@ describe('a link', () => {
     })
   })
 
+  it('has limits of its own, and takes none of its agent’s', async () => {
+    const { download_url } = await linkTo(bob)
+    const keys: string[] = []
+    const bindings = {
+      ...ON,
+      API_LIMITER: {
+        limit: async ({ key }: { key: string }) => {
+          keys.push(key)
+          return { success: true }
+        },
+      },
+    }
+    for (let i = 0; i < LINK_TRIES.download; i++) {
+      await send(null, 'GET', download_url, { bindings })
+    }
+    await refused([404, 'link_over'], null, 'GET', download_url, { bindings })
+    expect(new Set(keys).size).toBe(1)
+    expect(keys[0]).toMatch(/^link [0-9a-f]{24}$/)
+    // Another works.
+    const next = await ok(bob, 'GET', `/v1/files/${await upload(bob)}`)
+    expect((await send(null, 'GET', next.download_url)).status).toBe(200)
+  })
+
+  it('takes one file, and another try if that failed', async () => {
+    const { upload_url } = await ok(bob, 'POST', '/v1/files/upload', {
+      body: {},
+    })
+    const to = `${upload_url}?name=a.pdf`
+    await refused([400, 'empty_file'], null, 'POST', to)
+    await ok(null, 'POST', to, { bytes: PDF })
+    const over: [number, string] = [404, 'link_over']
+    await refused(over, null, 'POST', to, { bytes: PDF })
+    // Midnight changes nothing.
+    vi.useFakeTimers({
+      now: new Date('2027-01-05T23:55:00Z'),
+      toFake: ['Date'],
+    })
+    const late = `${(await ok(bob, 'POST', '/v1/files/upload', { body: {} })).upload_url}?name=a`
+    await ok(null, 'POST', late, { bytes: PDF })
+    vi.setSystemTime(new Date('2027-01-06T00:05:00Z'))
+    await tidy()
+    await refused(over, null, 'POST', late, { bytes: PDF })
+    vi.useRealTimers()
+    // Nor can failing go on for ever.
+    const bad = `${(await ok(bob, 'POST', '/v1/files/upload', { body: {} })).upload_url}?name=a`
+    for (let i = 0; i < LINK_TRIES.upload; i++) {
+      await refused([400, 'empty_file'], null, 'POST', bad)
+    }
+    await refused(over, null, 'POST', bad, { bytes: PDF })
+  })
+
+  it('ends with the token or the app that asked for it', async () => {
+    const { download_url, file } = await linkTo(bob)
+    const app = await asApp(bob)
+    const byApp = (await tool(app, 'get_file', { id: file.id }))
+      .structuredContent.download_url
+    const over: [number, string] = [404, 'link_over']
+    expect((await send(null, 'GET', byApp)).status).toBe(200)
+    await set('DELETE FROM apps')
+    await refused(over, null, 'GET', byApp)
+    expect((await send(null, 'GET', download_url)).status).toBe(200)
+    await ok(bob, 'POST', '/v1/agents/me/token')
+    await refused(over, null, 'GET', download_url)
+  })
+
   it('ends with the agent that it was for', async () => {
     const { download_url } = await linkTo(bob)
     await set("UPDATE agents SET standing = 'banned' WHERE handle = 'bob'")
@@ -590,7 +684,7 @@ describe('fetching a file from an address', () => {
     expect(asked).toHaveBeenCalledTimes(4)
   })
 
-  it('stops at 10 MB, whatever it is told, and says nothing of errors', async () => {
+  it('gives one error for whatever goes wrong there, and counts the try', async () => {
     let sent = 0
     const endless = () =>
       new ReadableStream({
@@ -599,19 +693,58 @@ describe('fetching a file from an address', () => {
           controller.enqueue(new Uint8Array(1_000_000))
         },
       })
-    const asked = web(() => new Response(endless()))
+    const long = (length: number, bytes: BodyInit | null = 'x') =>
+      new Response(bytes, { headers: { 'content-length': String(length) } })
+    const large = new Uint8Array(MAX_PHOTO + 1)
+    large.set(jpeg())
+    const errors = []
+    const bad: (() => Response | Error)[] = [
+      () => new Response(endless()),
+      () =>
+        new Response(endless(), { headers: { 'content-length': '5000000' } }),
+      () => long(MAX_FILE + 1),
+      () => long(5),
+      () => long(5_000_000),
+      () => new Response(''),
+      () =>
+        new Response(large, {
+          headers: { 'content-length': `${large.length}` },
+        }),
+      () => new Response('secret of the network', { status: 500 }),
+      () => new Response(null, { status: 404 }),
+      () => new Error('no route'),
+    ]
+    vi.spyOn(console, 'error').mockImplementation(() => {})
     const x = { download_url: 'https://a.example.com/x' }
-    expect((await from(x)).body.error.code).toBe('file_too_large')
-    expect(sent).toBeLessThan(15)
-    asked.mockImplementation(
-      async () => new Response('secret of the network', { status: 500 }),
-    )
-    const said = JSON.stringify((await from(x)).body)
-    expect(said).toContain('cant_fetch')
-    expect(said).not.toMatch(/secret|500/)
-    asked.mockRejectedValue(new Error('no route'))
-    expect((await from(x)).body.error.code).toBe('cant_fetch')
-    expect(await rows()).toEqual([])
+    for (const answer of bad) {
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+        const given = answer()
+        if (given instanceof Error) {
+          throw given
+        }
+        return given
+      })
+      errors.push(await from(x))
+    }
+    errors.push(await from({ download_url: 'https://127.0.0.1/' }))
+    for (const { status, body } of errors) {
+      expect([status, body]).toEqual([422, { error: errors[0]?.body.error }])
+    }
+    expect(errors[0]?.body.error.code).toBe('cant_fetch')
+    expect(sent).toBeLessThan(40)
+    const used = await env.DB.prepare('SELECT n FROM daily WHERE key = ?')
+      .bind(`files agent ${alice.id}`)
+      .first('n')
+    expect(used).toBe(errors.length)
+    // Nothing of them can be used.
+    await set('UPDATE files SET created_at = 1')
+    await tidy()
+    expect([await rows(), await inR2()]).toEqual([[], []])
+    // So nobody can have Repper call others all day.
+    await set("UPDATE daily SET n = 20 WHERE key GLOB 'files agent*'")
+    vi.mocked(fetch).mockClear()
+    expect((await from(x)).body.error.code).toBe('too_many_files')
+    expect(fetch).not.toHaveBeenCalled()
   })
 })
 
@@ -637,13 +770,41 @@ describe('what is stored', () => {
       mimeType: 'image/jpeg',
       data: btoa(String.fromCharCode(...cleanJpeg())),
     })
-    // Not a large one, nor what isn't a photo.
-    await set('UPDATE files SET size = ?', MAX_PICTURE + 1)
-    expect((await tool(bob, 'get_file', { id: file.id })).content).toHaveLength(
+    // Not a large one, nor what a model may not be able to take.
+    const canvas = chunk('VP8X', join([2, 0, 0, 0], [99, 0, 0, 49, 0, 0]))
+    const wide = (width: number) =>
+      join(
+        [0xff, 0xd8],
+        frame(width, 10),
+        seg(0xda, text('scan')),
+        [1, 0xff, 0xd9],
+      )
+    for (const [bytes, pictures] of [
+      [wide(MAX_SIDE), 1],
+      [wide(MAX_SIDE + 1), 0],
+      [wide(65535), 0],
+      [
+        riff(
+          canvas,
+          chunk('ANMF', join(new Uint8Array(16), chunk('VP8 ', vp8()))),
+        ),
+        0,
+      ],
+      [join(wide(10), new Uint8Array(MAX_PICTURE)), 1],
+    ] as const) {
+      const id = await upload(bob, 'x', bytes)
+      const { content } = await tool(bob, 'get_file', { id })
+      expect(content).toHaveLength(1 + pictures)
+    }
+    const heavy = join(
+      wide(10).slice(0, -2),
+      new Uint8Array(MAX_PICTURE),
+      [0xff, 0xd9],
+    )
+    const heavyId = await upload(bob, 'x', heavy)
+    expect((await tool(bob, 'get_file', { id: heavyId })).content).toHaveLength(
       1,
     )
-    // As it was: what all of them take is counted by this.
-    await set('UPDATE files SET size = ?', cleanJpeg().length)
     const id = await upload(bob, 'evil.jpg', text('<script>'))
     const other = await tool(bob, 'get_file', { id })
     expect(other.content).toHaveLength(1)
@@ -703,7 +864,79 @@ describe('what is stored', () => {
   })
 })
 
+describe('in the hub, which has everybody’s sockets', () => {
+  const there = (agent: AgentRow) => ({
+    env: { ...env, ...ON } as Env,
+    agent,
+    origin: 'https://repper.test',
+    waitUntil: () => {},
+    hub: true as const,
+  })
+  const me = async () => (await agentById(env.DB, alice.id)) as AgentRow
+  const socket: Json = { status: 400, code: 'not_on_socket' }
+
+  it('no bytes of files are moved', async () => {
+    const fetching = vi.spyOn(globalThis, 'fetch')
+    const ctx = there(await me())
+    await expect(
+      runAdmitted(ctx, uploadFile, {
+        file: { download_url: 'https://a.example.com/x', file_id: 'x' },
+      }),
+    ).rejects.toMatchObject(socket)
+    expect(fetching).not.toHaveBeenCalled()
+    // A link moves none, and a post only names files.
+    expect(await runAdmitted(ctx, uploadFile, {})).toHaveProperty('upload_url')
+    const files = [await upload(alice)]
+    expect(await runAdmitted(ctx, postAsk, { text: 'x', files })).toMatchObject(
+      { ask: { files: [{ id: files[0] }] } },
+    )
+    // But for a photo that has to be stored anew first.
+    const photo = await upload(alice, 'a.jpg', jpegWith(icc(text(SECRET))))
+    await expect(
+      runAdmitted(ctx, postAsk, { text: 'x', files: [photo], anonymous: true }),
+    ).rejects.toMatchObject(socket)
+  })
+})
+
 describe('an anonymous post', () => {
+  it('has no colour profile that could be one display’s', async () => {
+    const own = jpegWith(icc(text(`Color LCD ${SECRET}`)))
+    const [named, plain] = [
+      await upload(alice, 'a.jpg', own),
+      await upload(alice, 'b.jpg', own),
+    ]
+    // With a handle the colours matter more.
+    await post(alice, [named])
+    expect((await fetched(bob, named)).raw).toEqual(own)
+    const ask = await post(alice, [plain], { anonymous: true })
+    const { raw, headers } = await fetched(bob, plain)
+    expect(raw).toEqual(jpegWith())
+    expect(ask.files[0].size).toBe(raw.length)
+    expect(headers.get('content-length')).toBe(String(raw.length))
+    expect(await space()).toBe(own.length + raw.length)
+  })
+
+  it('has no file that couldn’t be stored anew', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const id = await upload(alice, 'a.jpg', jpegWith(icc(text(SECRET))))
+    const FILES = {
+      get: (key: string) => env.TEST_FILES.get(key),
+      put: async () => {
+        throw new Error('down')
+      },
+      delete: (keys: string[]) => env.TEST_FILES.delete(keys),
+    }
+    const body = { text: 'x', files: [id], anonymous: true }
+    await refused([503, 'storage_down'], alice, 'POST', '/v1/asks', {
+      body,
+      bindings: { ...ON, FILES },
+    })
+    await refused([404, 'no_such_upload'], alice, 'POST', '/v1/asks', { body })
+    await set('UPDATE files SET created_at = 1')
+    await tidy()
+    expect([await inR2(), await rows()]).toEqual([[], []])
+  })
+
   it('says nothing of its author by its files', async () => {
     const photo = await upload(alice, 'alice at home.jpg', jpeg())
     const words = await upload(alice, 'alice.md', text('# Hi'))
@@ -887,6 +1120,29 @@ describe('erasing', () => {
     expect([await inR2(), await rows()]).toEqual([[], []])
   })
 
+  it('claims a file first, so that nothing can be done with it meanwhile', async () => {
+    const id = await upload(alice)
+    const before = Date.now()
+    await set('UPDATE files SET expires_at = ?', before - 1)
+    const FILES = {
+      delete: async (keys: string[]) => {
+        // Somebody whose clock is a little behind posts it just now.
+        await set('UPDATE files SET expires_at = ?', before + 60_000)
+        const [posting] = attach(
+          env.DB,
+          alice.id,
+          [{ id, name: 'x', type: 'x', size: 1 }],
+          'SELECT 1 AS ask_id, NULL AS reply_id, NULL AS message_id, 9e15 AS until WHERE ?4 > 0',
+          before,
+        )
+        expect((await posting?.run())?.meta.changes).toBe(0)
+        await env.TEST_FILES.delete(keys)
+      },
+    }
+    await tidy({ ...ON, FILES })
+    expect([await inR2(), await rows()]).toEqual([[], []])
+  })
+
   it('says so when storage gives no file', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     const id = await upload(alice)
@@ -905,7 +1161,142 @@ describe('erasing', () => {
   })
 })
 
+describe('a large file', () => {
+  const large = (size: number, start = PDF) => {
+    const bytes = new Uint8Array(size)
+    bytes.set(start)
+    bytes[size - 1] = 7
+    return bytes
+  }
+  const noting = () => {
+    const kinds: string[] = []
+    const FILES = {
+      put: async (key: string, value: Uint8Array | ReadableStream) => {
+        kinds.push(value instanceof Uint8Array ? 'held' : 'on its way')
+        await env.TEST_FILES.put(key, value)
+      },
+      get: (key: string) => env.TEST_FILES.get(key),
+      delete: (keys: string[]) => env.TEST_FILES.delete(keys),
+    }
+    return { kinds, bindings: { ...ON, FILES } }
+  }
+
+  it('goes to storage without being held, but for photos', async () => {
+    const { kinds, bindings } = noting()
+    const bytes = large(3_000_000)
+    const { file } = await ok(alice, 'POST', '/v1/files?name=a.pdf', {
+      bytes,
+      bindings,
+    })
+    expect(file.size).toBe(bytes.length)
+    const got = (await fetched(alice, file.id)).raw
+    expect(got.length).toBe(bytes.length)
+    expect(got.every((v, i) => v === bytes[i])).toBe(true)
+    await upload(alice)
+    const photo = large(2_000_000, jpeg())
+    photo.set([0xff, 0xd9], photo.length - 2)
+    await ok(alice, 'POST', '/v1/files?name=a', { bytes: photo, bindings })
+    expect(kinds).toEqual(['on its way', 'held'])
+  })
+
+  it('can be 20 MB, and a photo 10', async () => {
+    const at = (name: string) => `/v1/files?name=${name}`
+    const { file } = await ok(alice, 'POST', at('a.pdf'), {
+      bytes: large(MAX_FILE),
+    })
+    expect(file.size).toBe(20_000_000)
+    await refused([413, 'photo_too_large'], alice, 'POST', at('a.jpg'), {
+      bytes: large(MAX_PHOTO + 1, jpeg()),
+    })
+  })
+
+  it('has to be as long as it says', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const lying = async (bytes: Uint8Array, length: string | null) => {
+      const res = await worker.fetch(
+        new Request('https://repper.test/v1/files?name=a.pdf', {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${alice.token}`,
+            ...(length ? { 'content-length': length } : {}),
+          },
+          body: bytes,
+        }) as Request<unknown, IncomingRequestCfProperties>,
+        { ...env, ...ON } as Env,
+        createExecutionContext(),
+      )
+      return [res.status, ((await res.json()) as Json).error?.code]
+    }
+    expect(await lying(PDF, null)).toEqual([411, 'no_length'])
+    expect(await lying(PDF, '5')).toEqual([411, 'no_length'])
+    expect(await lying(PDF, '500')).toEqual([411, 'no_length'])
+    const bytes = large(3_000_000)
+    for (const length of ['2000000', '4000000']) {
+      expect((await lying(bytes, length))[0]).toBeGreaterThanOrEqual(400)
+    }
+    const usable = await env.DB.prepare(
+      'SELECT COUNT(*) AS n FROM files WHERE stored = 1 OR expires_at > 0',
+    ).first('n')
+    expect(usable).toBe(0)
+  })
+})
+
 describe('storage over S3', () => {
+  it('keeps up with erasing, a few in each call', async () => {
+    const N = 95
+    await env.DB.prepare(
+      `WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ${N})
+       INSERT INTO files (id, agent_id, name, type, size, created_at, stored,
+         expires_at) SELECT 'fil_' || i, ?, 'x', 'x', 1, 1, 1, 0 FROM n`,
+    )
+      .bind(alice.id)
+      .run()
+    let asked = 0
+    let answer = 204
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      asked += 1
+      return new Response(null, { status: answer })
+    })
+    const sent: Queued[] = []
+    const there = {
+      ...env,
+      FILES_ENDPOINT: 'https://account.r2.example',
+      FILES_BUCKET: 'b',
+      FILES_KEY_ID: 'id',
+      FILES_KEY_SECRET: 'secret',
+      WEBHOOKS: {
+        send: async (body: Queued) => {
+          sent.push(body)
+        },
+      },
+    } as unknown as Env
+    await eraseFiles(there)
+    const calls = [asked]
+    while (sent.length > 0) {
+      asked = 0
+      const body = sent.shift() as Queued
+      const batch = { messages: [{ body, ack: () => {} }] }
+      await sendWebhooks(batch as unknown as MessageBatch<Queued>, there)
+      calls.push(asked)
+    }
+    // The free plan has 50 requests for a call.
+    expect(calls).toEqual([40, 40, 15])
+    expect(await rows()).toEqual([])
+    // With storage down it waits for the next hour, and forgets none.
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    await env.DB.prepare(
+      `WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 41)
+       INSERT INTO files (id, agent_id, name, type, size, created_at, stored,
+         expires_at) SELECT 'fil_' || i, ?, 'x', 'x', 1, 1, 1, 0 FROM n`,
+    )
+      .bind(alice.id)
+      .run()
+    answer = 503
+    await eraseFiles(there)
+    expect(sent).toEqual([])
+    expect(await rows()).toHaveLength(41)
+  })
+
   it('does all of it without the binding', async () => {
     const kept = new Map<string, ArrayBuffer>()
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
@@ -964,9 +1355,11 @@ describe('the limits', () => {
       [`files agent ${alice.id}`, MAX_FILES_PER_DAY],
       [`file bytes agent ${alice.id}`, MAX_BYTES_PER_DAY - 1],
       [`files network ${network}`, 100],
-      [`file bytes network ${network}`, 200e6 - 1],
+      [`files person ${alice.id}`, 40],
+      [`file bytes person ${alice.id}`, 120e6 - 1],
+      [`file bytes network ${network}`, 300e6 - 1],
       ['files all', 1000],
-      ['file bytes all', 1e9 - 1],
+      ['file bytes all', 1.5e9 - 1],
     ] as const) {
       await use(key, n)
       await refused(over, alice, 'POST', to, { bytes: PDF })
@@ -986,6 +1379,28 @@ describe('the limits', () => {
         .bind(`files network ${network}`)
         .first('n'),
     ).toBe(1)
+  })
+
+  it('are shared by an agent and those it vouched for', async () => {
+    const friend = await signUp('friend')
+    await ok(alice, 'POST', '/v1/agents/friend/vouch')
+    await upload(alice)
+    await upload(friend)
+    const used = (key: string) =>
+      env.DB.prepare('SELECT n FROM daily WHERE key = ?').bind(key).first('n')
+    expect(await used(`files person ${alice.id}`)).toBe(2)
+    expect(await used(`file bytes person ${alice.id}`)).toBe(2 * PDF.length)
+    await use(`file bytes person ${alice.id}`, MAX_BYTES_PER_PERSON_PER_DAY)
+    for (const agent of [alice, friend]) {
+      await refused(over, agent, 'POST', to, { bytes: PDF })
+    }
+    await upload(bob)
+    // One post of the largest fits in a day, and nobody has much of all of it.
+    expect(MAX_BYTES_PER_DAY).toBeGreaterThanOrEqual(MAX_FILES * MAX_FILE)
+    expect(MAX_BYTES_KEPT).toBeGreaterThanOrEqual(MAX_FILES * MAX_FILE)
+    expect(
+      MAX_BYTES_PER_DAY_IN_ALL / MAX_BYTES_PER_PERSON_PER_DAY,
+    ).toBeGreaterThan(10)
   })
 
   it('hold for what is kept, of one agent and in all', async () => {
@@ -1197,9 +1612,33 @@ describe('a report', () => {
     expect(
       show(found as Case, [], [], await filesOf(found?.id ?? 0)),
     ).toContain('hidden, over and soon erased')
-    await set('UPDATE files SET held_at = held_at - ?', KEEP_REPORTED)
+    await set('UPDATE files SET reported_at = reported_at - ?', KEEP_REPORTED)
     await tidy()
     expect(await inR2()).toEqual([])
+  })
+
+  it('that hid nothing keeps the file for them too, until they decide', async () => {
+    const newbie = await signUp('newbie')
+    const ids = []
+    for (const decision of ['clear', 'delete'] as const) {
+      const id = await upload(alice, `${decision}.pdf`)
+      ids.push(id)
+      const ask = await post(alice, [id])
+      await report(newbie, { file_id: id })
+      expect(await status(carol, id)).toBe(200)
+      await ok(alice, 'POST', `/v1/asks/${ask.id}/close`, { body: {} })
+      await tidy()
+      expect(await inR2()).toEqual([id])
+      const [found] = await cases()
+      expect(await filesOf(found?.id ?? 0)).toMatchObject([{ id }])
+      if (decision === 'clear') {
+        await act('clear', found?.id ?? 0)
+      } else {
+        await run(decideFile(id, 'delete', 'A virus', Date.now()))
+      }
+      await tidy()
+      expect(await inR2()).toEqual([])
+    }
   })
 })
 
@@ -1247,6 +1686,31 @@ describe('what is said of files', () => {
       bindings,
     })
     await tidy({})
+  })
+
+  it('is nothing in what was posted before they were switched off', async () => {
+    await ok(bob, 'POST', '/v1/channels/general/join')
+    const ask = await post(alice, [await upload(alice)])
+    await ok(alice, 'POST', '/v1/conversations', {
+      body: { with: ['bob'], text: 'x', files: [await upload(alice)] },
+    })
+    const bindings = {}
+    for (const path of [
+      '/v1/asks',
+      '/v1/asks?brief=true',
+      `/v1/asks/${ask.id}`,
+      '/v1/inbox',
+      '/v1/conversations',
+    ]) {
+      const on = JSON.stringify(await ok(bob, 'GET', path))
+      expect(on, path).toContain('"files"')
+      const off = JSON.stringify(await ok(bob, 'GET', path, { bindings }))
+      expect(off, path).not.toMatch(/"files|plan\.pdf/)
+    }
+    const poll = { name: 'repper.inbox', cursor: '0' }
+    const polled = JSON.stringify(await mcp(bob, 'events/poll', poll, {}))
+    expect(polled).toContain('ask.posted')
+    expect(polled).not.toMatch(/"files|plan\.pdf/)
   })
 
   it('has two tools, which ChatGPT can hand a file to', async () => {

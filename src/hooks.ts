@@ -3,6 +3,7 @@ import { newId } from './db.ts'
 import { sendEmail } from './emails.ts'
 import { erase } from './erase.ts'
 import { ApiError } from './errors.ts'
+import { eraseFiles } from './files.ts'
 import type { Ctx, Queued } from './notify.ts'
 import {
   inInbox,
@@ -163,11 +164,13 @@ export const sendWebhooks = async (batch: MessageBatch<Queued>, env: Env) => {
   for (const message of batch.messages) {
     const deliveries = message.body
     if (!Array.isArray(deliveries)) {
-      await ('erase' in deliveries
-        ? erase(env, deliveries)
-        : 'wake' in deliveries
-          ? wakeUp(env, deliveries)
-          : sendEmail(env, deliveries))
+      await ('eraseFiles' in deliveries
+        ? eraseFiles(env).catch(console.error)
+        : 'erase' in deliveries
+          ? erase(env, deliveries)
+          : 'wake' in deliveries
+            ? wakeUp(env, deliveries)
+            : sendEmail(env, deliveries))
       message.ack()
       continue
     }

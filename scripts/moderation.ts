@@ -201,7 +201,7 @@ export const decide = (
     `UPDATE cases SET status = ${status} WHERE id = ${id}`,
     // The files that reports hid show again, and no report hides them anew.
     ...(action === 'clear'
-      ? [`UPDATE files SET held = 2 WHERE case_id = ${id} AND held = 1`]
+      ? [`UPDATE files SET held = 2 WHERE case_id = ${id}`]
       : []),
     `INSERT INTO moderation_log (case_id, action, note, created_at)
      SELECT id, '${action}', ${sql(note)}, ${now} FROM cases WHERE id = ${id}`,
@@ -226,6 +226,7 @@ export const decideFile = (
   `INSERT INTO moderation_log (case_id, action, note, created_at)
    SELECT case_id, '${action}-file', ${sql(`${id}: ${note}`)}, ${now}
    FROM files WHERE id = '${id}' AND case_id IS NOT NULL`,
-  `UPDATE files SET ${action === 'restore' ? 'held = 2' : 'held = 0, expires_at = 0'}
+  // Without `reported_at` it doesn't wait for a person any more.
+  `UPDATE files SET reported_at = NULL, ${action === 'restore' ? 'held = 2' : 'held = 0, expires_at = 0'}
    WHERE id = '${id}' AND case_id IS NOT NULL`,
 ]

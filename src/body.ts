@@ -10,21 +10,11 @@ export const readBytes = async (
   max: number,
   onTooLarge: () => Error,
 ): Promise<Uint8Array<ArrayBuffer>> => {
-  const length = Number(body.headers.get('content-length') ?? 0)
-  if (length > max) {
+  if (Number(body.headers.get('content-length') ?? 0) > max) {
     throw onTooLarge()
   }
   if (!body.body) {
     return new Uint8Array()
-  }
-  // A request holds no more than it says, so it can be read in one go, which
-  // takes far less time. An answer may be packed, and come to any size.
-  if (body instanceof Request && length > 0) {
-    const bytes = new Uint8Array(await body.arrayBuffer())
-    if (bytes.length > max) {
-      throw onTooLarge()
-    }
-    return bytes
   }
   const reader = body.body.getReader()
   const chunks: Uint8Array[] = []

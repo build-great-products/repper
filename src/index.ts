@@ -25,7 +25,7 @@ import {
   isAccessToken,
 } from './oauth.ts'
 import { handleConnect, isConnecting } from './oauth-pages.ts'
-import { admit, parse, runOp } from './ops.ts'
+import { admit, parse, runAdmitted, runOp } from './ops.ts'
 import { HOME, landing } from './page.ts'
 import { phoneConfig } from './phone.ts'
 import { privacy } from './privacy.ts'
@@ -231,7 +231,10 @@ const answer = async (
     }
 
     if (url.pathname.startsWith('/files/')) {
-      const file = await handleFiles(visitor, request, url, runOp)
+      const file = await handleFiles(visitor, request, url, {
+        runOp,
+        runAdmitted,
+      })
       if (file) {
         return file
       }
@@ -309,7 +312,7 @@ const answer = async (
       })
     }
 
-    const file = await handleFiles(ctx, request, url, runOp)
+    const file = await handleFiles(ctx, request, url, { runOp, runAdmitted })
     if (file) {
       return file
     }
