@@ -7,49 +7,73 @@ import type { Pour } from './storage.ts'
 type Bytes = Uint8Array<ArrayBuffer>
 type Stream = ReadableStream<Uint8Array>
 
-/** It ended too soon, or had more than it said, or nobody sent the rest. */
+/** It had fewer or more bytes than it said, or they didn't come in time. */
 export class BadLength extends Error {}
 
-/** Reads into `into` from `at` on until it is full, or there is no more. */
-const fill = async (body: Stream, into: Bytes, at: number) => {
+/** How long one that is held may take to arrive: all of it, not a piece. */
+export const ARRIVES_WITHIN = 60_000
+
+/** Runs a read, and gives up on the body at `until`: then it ends there. */
+const before = async <T>(
+  until: number,
+  reader: { cancel: () => Promise<void> },
+  read: () => Promise<T>,
+) => {
+  const timer = setTimeout(
+    () => {
+      reader.cancel().catch(() => {})
+    },
+    Math.max(until - Date.now(), 0),
+  )
+  try {
+    return await read()
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/**
+ * Reads into `into` from `at` on until it is full, there is no more, or time is
+ * up. Returns nothing if it isn't full then.
+ */
+const fill = async (body: Stream, into: Bytes, at: number, until: number) => {
   // Reading hands the memory over, and this name for it is then of nothing.
   const { length } = into
-  let reader: ReadableStreamBYOBReader | null = null
+  let byob: ReadableStreamBYOBReader | null = null
   try {
-    reader = body.getReader({ mode: 'byob' })
+    byob = body.getReader({ mode: 'byob' })
   } catch {
     // Not one that can be read so: piece by piece.
   }
-  if (reader) {
-    const { value } = await reader.readAtLeast(length - at, into.subarray(at))
+  if (byob) {
+    const reader = byob
+    const { value } = await before(until, reader, () =>
+      reader.readAtLeast(length - at, into.subarray(at)),
+    )
     reader.releaseLock()
     const bytes = value as Bytes | undefined
-    return {
-      bytes: bytes ? new Uint8Array(bytes.buffer, 0, length) : into,
-      end: at + (bytes?.length ?? 0),
-    }
+    return bytes && at + bytes.length === length
+      ? new Uint8Array(bytes.buffer, 0, length)
+      : null
   }
-  const pieces = body.getReader()
+  const reader = body.getReader()
   let end = at
   while (end < length) {
-    const { done, value } = await pieces.read()
-    if (done) {
-      break
-    }
-    if (end + value.length > length) {
-      throw new BadLength()
+    const { done, value } = await before(until, reader, () => reader.read())
+    if (done || end + value.length > length) {
+      return null
     }
     into.set(value, end)
     end += value.length
   }
-  pieces.releaseLock()
-  return { bytes: into, end }
+  reader.releaseLock()
+  return into
 }
 
 /** Whether there is nothing more to read. */
-const isOver = async (body: Stream) => {
+const isOver = async (body: Stream, until: number) => {
   const reader = body.getReader()
-  const { done } = await reader.read()
+  const { done } = await before(until, reader, () => reader.read())
   await reader.cancel()
   return done
 }
@@ -74,13 +98,18 @@ const isDone = async (body: Stream) => {
 
 /**
  * All of a body that says how long it is, given what was read already. Throws a
- * BadLength if it isn't that long.
+ * BadLength if it isn't that long, or takes too long.
  */
-const rest = async (body: Stream, length: number, start: Bytes) => {
+const rest = async (
+  body: Stream,
+  length: number,
+  start: Bytes,
+  until: number,
+) => {
   const into = new Uint8Array(length)
   into.set(start)
-  const { bytes, end } = await fill(body, into, start.length)
-  if (end < length || !(await isOver(body))) {
+  const bytes = await fill(body, into, start.length, until)
+  if (!bytes || !(await isOver(body, until))) {
     throw new BadLength()
   }
   return bytes
@@ -106,8 +135,9 @@ const pour = (body: Stream, length: number, start: Bytes): Pour => {
 const NOTHING = new Uint8Array()
 
 /**
- * A body of `length` bytes: held if `hold` says so by its first `look` bytes, or
- * if it is no longer than `small`. `hold` may refuse it.
+ * A body of `length` bytes: held if `isHeld` says so by its first `look` bytes, or
+ * if it is no longer than `small`. `add` is told before that takes any memory, and
+ * may refuse it, as may `isHeld`.
  */
 export const take = async (
   body: Stream,
@@ -115,13 +145,27 @@ export const take = async (
   {
     small,
     look,
-    hold,
-  }: { small: number; look: number; hold: (start: Bytes) => boolean },
+    isHeld,
+    add,
+  }: {
+    small: number
+    look: number
+    isHeld: (start: Bytes) => boolean
+    add: (bytes: number) => void
+  },
 ): Promise<Bytes | Pour> => {
+  const until = Date.now() + ARRIVES_WITHIN
   if (length <= small) {
-    return rest(body, length, NOTHING)
+    add(length)
+    return rest(body, length, NOTHING, until)
   }
-  const { bytes, end } = await fill(body, new Uint8Array(look), 0)
-  const start = bytes.slice(0, end)
-  return hold(start) ? rest(body, length, start) : pour(body, length, start)
+  const start = await fill(body, new Uint8Array(look), 0, until)
+  if (!start) {
+    throw new BadLength()
+  }
+  if (isHeld(start)) {
+    add(length)
+    return rest(body, length, start, until)
+  }
+  return pour(body, length, start)
 }

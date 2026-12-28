@@ -25,6 +25,8 @@ export type Photo = {
   height: number
   /** It has more than one picture. */
   moves: boolean
+  /** All that it says of its size is the same. */
+  agrees: boolean
   /** It has a colour profile that is none of the standard ones. */
   profile: boolean
 }
@@ -329,6 +331,7 @@ const jpeg = (b: Bytes, anyProfile: boolean): Photo => {
     bytes: all.joined(),
     ...size,
     moves: false,
+    agrees: true,
     profile: other && anyProfile,
   }
 }
@@ -404,11 +407,13 @@ const png = (b: Bytes, anyProfile: boolean): Photo => {
       throw new BadPhoto()
     }
     if (name === 'IHDR') {
+      if (length !== 13) {
+        throw new BadPhoto()
+      }
       size.width = view.getUint32(16)
       size.height = view.getUint32(20)
       const [depth = 0, colours = 0] = b.subarray(24, 26)
       if (
-        length !== 13 ||
         !size.width ||
         !size.height ||
         !DEPTHS[colours]?.includes(depth) ||
@@ -429,6 +434,7 @@ const png = (b: Bytes, anyProfile: boolean): Photo => {
         bytes: pieces.joined(),
         ...size,
         moves,
+        agrees: true,
         profile,
       }
     } else if (name === 'eXIf') {
@@ -511,6 +517,7 @@ const webp = (b: Bytes, anyProfile: boolean): Photo => {
   let icc: Chunk | null = null
   let orientation: number | null = null
   let moves = false
+  let pictures = 0
   for (const chunk of chunks(b, 12, total, count)) {
     const { name, from, to, data } = chunk
     if (name === 'VP8X') {
@@ -555,6 +562,7 @@ const webp = (b: Bytes, anyProfile: boolean): Photo => {
       }
     } else if (name === 'VP8 ' || name === 'VP8L') {
       size ??= webpSize(chunk)
+      pictures += 1
       body.keep(from, to)
     } else if (name === 'ALPH' || name === 'ANIM') {
       body.keep(from, to)
@@ -595,6 +603,10 @@ const webp = (b: Bytes, anyProfile: boolean): Photo => {
     bytes: all.joined(),
     ...(moves || !size ? canvas : size),
     moves,
+    agrees:
+      pictures === 1 &&
+      (!extended ||
+        (size?.width === canvas.width && size.height === canvas.height)),
     profile: other && anyProfile && extended !== null,
   }
 }

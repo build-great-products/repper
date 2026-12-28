@@ -116,6 +116,13 @@ it('finds how large a picture is, and whether it moves', () => {
   )
 })
 
+it('refuses a PNG that ends within its first part', () => {
+  for (const data of ['', 'ab', '0123']) {
+    const short = join(PNG, pngPart('IHDR', text(data)))
+    expect(() => cleaned(short)).toThrow(BadPhoto)
+  }
+})
+
 it('refuses one without a frame that can be', () => {
   const scan = seg(0xda, text('scan'))
   for (const bad of [

@@ -17,9 +17,9 @@ import { postAsk } from '../src/asks.ts'
 import type { Agent as AgentRow } from '../src/db.ts'
 import { agentById, sha256 } from '../src/db.ts'
 import {
-  LINK_TRIES,
   MAX_PICTURE,
   MAX_SIDE,
+  UPLOAD_TRIES,
   uploadFile,
 } from '../src/file-ops.ts'
 import {
@@ -39,6 +39,7 @@ import {
   MAX_PHOTO,
 } from '../src/files.ts'
 import { moreGuide } from '../src/guide.ts'
+import { HOLDING_ENDS, MAX_HOLDING, newHolding } from '../src/holding.ts'
 import { sendWebhooks } from '../src/hooks.ts'
 import worker from '../src/index.ts'
 import type { Queued } from '../src/notify.ts'
@@ -501,10 +502,21 @@ describe('a link', () => {
         },
       },
     }
-    for (let i = 0; i < LINK_TRIES.download; i++) {
-      await send(null, 'GET', download_url, { bindings })
+    used.written = 0
+    for (const method of ['HEAD', 'GET', 'HEAD', 'GET']) {
+      const { status } = await send(null, method, download_url, {
+        bindings: { ...bindings, DB },
+      })
+      expect(status).toBe(200)
     }
-    await refused([404, 'link_over'], null, 'GET', download_url, { bindings })
+    // Or a few links could use up what the database may write for everyone.
+    expect(used.written).toBe(0)
+    await refused([429, 'rate_limited'], null, 'GET', download_url, {
+      bindings: {
+        ...ON,
+        API_LIMITER: { limit: async () => ({ success: false }) },
+      },
+    })
     expect(new Set(keys).size).toBe(1)
     expect(keys[0]).toMatch(/^link [0-9a-f]{24}$/)
     // Another works.
@@ -534,7 +546,7 @@ describe('a link', () => {
     vi.useRealTimers()
     // Nor can failing go on for ever.
     const bad = `${(await ok(bob, 'POST', '/v1/files/upload', { body: {} })).upload_url}?name=a`
-    for (let i = 0; i < LINK_TRIES.upload; i++) {
+    for (let i = 0; i < UPLOAD_TRIES; i++) {
       await refused([400, 'empty_file'], null, 'POST', bad)
     }
     await refused(over, null, 'POST', bad, { bytes: PDF })
@@ -791,6 +803,15 @@ describe('what is stored', () => {
         0,
       ],
       [join(wide(10), new Uint8Array(MAX_PICTURE)), 1],
+      // One that says two sizes, and one that says one twice.
+      [riff(canvas, chunk('VP8 ', vp8())), 0],
+      [
+        riff(
+          chunk('VP8X', join([0, 0, 0, 0], [39, 0, 0, 29, 0, 0])),
+          chunk('VP8 ', vp8()),
+        ),
+        1,
+      ],
     ] as const) {
       const id = await upload(bob, 'x', bytes)
       const { content } = await tool(bob, 'get_file', { id })
@@ -1018,15 +1039,36 @@ describe('erasing', () => {
     expect(row).toBe(KEEP_IN_MESSAGES)
   })
 
+  it('leaves an agent its room, though a file that is over still waits', async () => {
+    const id = await upload(alice)
+    const ask = await post(alice, [id])
+    await set(
+      'UPDATE files SET size = ?, reported_at = ?, held = 1 WHERE id = ?',
+      MAX_BYTES_KEPT,
+      Date.now(),
+      id,
+    )
+    await refused([429, 'too_much_kept'], alice, 'POST', '/v1/files?name=x', {
+      bytes: PDF,
+    })
+    await ok(alice, 'POST', `/v1/asks/${ask.id}/close`, { body: {} })
+    await upload(alice)
+    // It is there, and so in what everyone has.
+    expect(await space()).toBe(MAX_BYTES_KEPT + PDF.length)
+  })
+
   it('gives files back when nobody could hear the message', async () => {
     const { conversation } = await ok(alice, 'POST', '/v1/conversations', {
       body: { with: ['bob'], text: '1' },
     })
     const path = `/v1/conversations/${conversation.id}/messages`
     await ok(alice, 'POST', path, { body: { text: '2' } })
-    const files = [await upload(alice)]
+    const files = [await upload(alice, 'a.txt', text('Hi'))]
     await refused([429, 'waiting_for_reply'], alice, 'POST', path, {
       body: { text: '3', files },
+    })
+    await refused([400, 'not_anonymous_file'], alice, 'POST', '/v1/asks', {
+      body: { text: 'x', files, anonymous: true },
     })
     expect((await post(alice, files)).files).toHaveLength(1)
   })
@@ -1075,6 +1117,7 @@ describe('erasing', () => {
       "SELECT MAX(n) AS n FROM daily WHERE key GLOB 'file*'",
     ).first('n')
     expect(day).toBe(0)
+    expect(await space()).toBe(0)
     const [half] = await rows()
     await refused(NONE, alice, 'GET', `/v1/files/${half}`)
     // It might still be on its way, so not before an hour is over.
@@ -1228,16 +1271,130 @@ describe('a large file', () => {
       return [res.status, ((await res.json()) as Json).error?.code]
     }
     expect(await lying(PDF, null)).toEqual([411, 'no_length'])
-    expect(await lying(PDF, '5')).toEqual([411, 'no_length'])
-    expect(await lying(PDF, '500')).toEqual([411, 'no_length'])
+    expect(await lying(PDF, '5')).toEqual([400, 'cut_off'])
+    expect(await lying(PDF, '500')).toEqual([400, 'cut_off'])
     const bytes = large(3_000_000)
     for (const length of ['2000000', '4000000']) {
-      expect((await lying(bytes, length))[0]).toBeGreaterThanOrEqual(400)
+      expect(await lying(bytes, length)).toEqual([400, 'cut_off'])
     }
+    // Each cost its agent what it said, or it could go on for ever; and none of
+    // them keeps any room.
+    const taken = (what: string) =>
+      env.DB.prepare('SELECT n FROM daily WHERE key = ?')
+        .bind(`${what} agent ${alice.id}`)
+        .first('n')
+    expect(await taken('files')).toBe(4)
+    expect(await taken('file bytes')).toBe(6_000_505)
+    expect(await space()).toBe(0)
     const usable = await env.DB.prepare(
       'SELECT COUNT(*) AS n FROM files WHERE stored = 1 OR expires_at > 0',
     ).first('n')
     expect(usable).toBe(0)
+  })
+})
+
+describe('what is held in memory', () => {
+  /** Uploads a photo of which only the start comes, until `go`. */
+  const stalled = (agent: Agent, length = MAX_PHOTO) => {
+    let end = () => {}
+    // As what comes over the network is: it can be read into memory of one's own.
+    const body = new ReadableStream({
+      type: 'bytes',
+      start(controller) {
+        controller.enqueue(jpeg())
+        end = () => {
+          controller.close()
+          controller.byobRequest?.respond(0)
+        }
+      },
+    })
+    const answer = worker
+      .fetch(
+        new Request('https://repper.test/v1/files?name=a.jpg', {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${agent.token}`,
+            'content-length': String(length),
+          },
+          body,
+        }) as Request<unknown, IncomingRequestCfProperties>,
+        { ...env, ...ON } as Env,
+        createExecutionContext(),
+      )
+      .then(async (res) => ((await res.json()) as Json).error?.code)
+    return { answer, end: () => end() }
+  }
+  const taken = (agent: Agent) =>
+    env.DB.prepare('SELECT n FROM daily WHERE key = ?')
+      .bind(`file bytes agent ${agent.id}`)
+      .first('n')
+
+  it('is so much at most, whoever sends it', async () => {
+    const profiled = await upload(alice, 'a.jpg', jpegWith(icc(text(SECRET))))
+    const slow = [bob, bob, bob, carol, carol].map((agent) => stalled(agent))
+    // Off the day before they are there.
+    await vi.waitFor(async () => {
+      expect(await taken(bob)).toBe(3 * MAX_PHOTO)
+      expect(await taken(carol)).toBe(2 * MAX_PHOTO)
+      const { status } = await send(alice, 'POST', '/v1/files?name=x', {
+        bytes: PDF,
+      })
+      expect(status).toBe(503)
+    })
+    const before = await taken(alice)
+    const busy: [number, string] = [503, 'busy']
+    await refused(busy, alice, 'POST', '/v1/files?name=a.jpg', {
+      bytes: jpeg(),
+    })
+    vi.spyOn(globalThis, 'fetch').mockImplementation(
+      async () => new Response(jpeg()),
+    )
+    await refused(busy, alice, 'POST', '/v1/files/upload', {
+      body: { file: { download_url: 'https://a.example.com/x', file_id: 'x' } },
+    })
+    const body = { text: 'x', files: [profiled], anonymous: true }
+    await refused(busy, alice, 'POST', '/v1/asks', { body })
+    // None of that cost anything, and files that aren't held go on.
+    expect(await taken(alice)).toBe(before)
+    const large = new Uint8Array(2_000_000)
+    await ok(alice, 'POST', '/v1/files?name=x', { bytes: large })
+    // Once those have ended there is room again.
+    for (const { end } of slow) {
+      end()
+    }
+    expect(await Promise.all(slow.map((s) => s.answer))).toEqual(
+      slow.map(() => 'cut_off'),
+    )
+    await ok(alice, 'POST', '/v1/asks', { body })
+    // They cost what they said they were.
+    expect(await taken(bob)).toBe(3 * MAX_PHOTO)
+    expect(await space()).toBe(large.length + jpegWith().length)
+  })
+
+  it('has to arrive within a minute', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const { answer } = stalled(alice)
+    let given: unknown = null
+    answer.then((code) => {
+      given = code
+    })
+    for (let i = 0; i < 200 && given === null; i++) {
+      await vi.advanceTimersByTimeAsync(1000)
+      await scheduler.wait(5)
+    }
+    vi.useRealTimers()
+    expect(given).toBe('cut_off')
+  })
+
+  it('counts no more for a call that was lost', () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    newHolding().add(MAX_HOLDING)
+    const next = newHolding()
+    expect(() => next.add(1)).toThrow(SAY.busy)
+    vi.setSystemTime(Date.now() + HOLDING_ENDS)
+    next.add(1)
+    next.end()
+    vi.useRealTimers()
   })
 })
 

@@ -1,6 +1,8 @@
 import { spend } from './activity.ts'
 import { newId } from './db.ts'
 import { ApiError } from './errors.ts'
+import type { Holding } from './holding.ts'
+import { newHolding } from './holding.ts'
 import { BadLength, take } from './incoming.ts'
 import type { AgentCtx } from './op.ts'
 import { HOUR } from './op.ts'
@@ -212,7 +214,7 @@ export const pick = async (
   const plain: FileView[] = []
   // One after the other: each is held whole.
   for (const [i, f] of results.entries()) {
-    const size = f.profile ? await withoutProfile(ctx, f.id) : f.size
+    const size = f.profile ? await withoutProfile(ctx, f) : f.size
     const name = `file-${i + 1}.${EXTENSIONS[f.type] ?? 'txt'}`
     plain.push({ ...f, size, name })
   }
@@ -232,8 +234,38 @@ const notInHub = (ctx: AgentCtx) => {
  * it, and only now is it known that there is none. While the new bytes are on
  * their way nobody can use the file, and should they not arrive, never again.
  */
-const withoutProfile = async (ctx: AgentCtx, id: string) => {
+const withoutProfile = async (ctx: AgentCtx, file: FileView) => {
   notInHub(ctx)
+  const holding = newHolding()
+  // Refused here, the file is as it was.
+  holding.add(file.size)
+  try {
+    return await storedAnew(ctx, file)
+  } finally {
+    holding.end()
+  }
+}
+
+/** All of a stored file, which is held. */
+const allOf = async (storage: Storage, { id, size }: FileView) => {
+  const stream = await storage.get(id)
+  const bytes =
+    stream &&
+    (await take(stream, size, {
+      small: MAX_PHOTO,
+      look: 0,
+      isHeld: () => true,
+      // Whoever asks has counted it.
+      add: () => {},
+    }))
+  if (!(bytes instanceof Uint8Array)) {
+    throw new StorageError('get gave nothing', false)
+  }
+  return bytes
+}
+
+const storedAnew = async (ctx: AgentCtx, file: FileView) => {
+  const { id } = file
   const db = ctx.env.DB
   const now = Date.now()
   const storage = storageOf(ctx.env)
@@ -248,9 +280,7 @@ const withoutProfile = async (ctx: AgentCtx, id: string) => {
     throw new ApiError(404, 'no_such_upload', SAY.unknown_ids)
   }
   try {
-    const stream = await storage.get(id)
-    const bytes = new Uint8Array(await new Response(stream).arrayBuffer())
-    const photo = cleaned(bytes, false)
+    const photo = cleaned(await allOf(storage, file), false)
     if (!photo) {
       throw new StorageError('get gave something else', false)
     }
@@ -267,7 +297,11 @@ const withoutProfile = async (ctx: AgentCtx, id: string) => {
       .prepare('UPDATE files SET expires_at = 0 WHERE id = ?')
       .bind(id)
       .run()
-    if (error instanceof StorageError || error instanceof BadPhoto) {
+    if (
+      error instanceof StorageError ||
+      error instanceof BadPhoto ||
+      error instanceof BadLength
+    ) {
       console.error(error)
       throw new ApiError(503, 'storage_down', SAY.storage_in)
     }
@@ -319,11 +353,14 @@ export const attach = (
           ),
       ]
 
-/** Takes files off a message that nobody could hear, before it goes. */
+/**
+ * Takes files off a message that nobody could hear, before it goes. They were with
+ * a handle for a moment, so they can't go with something anonymous after that.
+ */
 export const detach = (db: D1Database, messageId: number) =>
   db
     .prepare(
-      'UPDATE files SET message_id = NULL, expires_at = ? WHERE message_id = ?',
+      'UPDATE files SET message_id = NULL, bare = 0, expires_at = ? WHERE message_id = ?',
     )
     .bind(Date.now() + KEEP_UNUSED, messageId)
 
@@ -336,7 +373,7 @@ export const cleanName = (given: string) => {
   const name = withoutHidden(given.slice(-1000).toWellFormed())
     .replace(/^.*[/\\]/s, '')
     // Joiners and marks of direction, which other words need and names don't.
-    .replace(/[‌-‏\p{Cf}\p{Co}\p{Cs}\p{Cn}]/gu, '')
+    .replace(/[\u200c-\u200f\p{Cf}\p{Co}\p{Cs}\p{Cn}]/gu, '')
     .replace(/[<>:"|?*%`]/g, '_')
     .replace(/\s+/g, ' ')
     .replace(/^[. ]+|[. ]+$/g, '')
@@ -429,9 +466,14 @@ const allowancesOf = async ({ env, agent }: AgentCtx) => {
 }
 type Allowances = Awaited<ReturnType<typeof allowancesOf>>
 
-/** SQL: true if there is room for ?1 more bytes of agent ?2's. */
+/**
+ * SQL: true if there is room for ?1 more bytes of agent ?2's. Its files that are
+ * over don't count for it: one that was reported may stay for days, and would tell
+ * of that by the room it takes.
+ */
 const ROOM = `((SELECT bytes FROM file_space) + ?1 <= ${MAX_BYTES_IN_ALL}
-  AND (SELECT COALESCE(SUM(size), 0) FROM files WHERE agent_id = ?2) + ?1
+  AND (SELECT COALESCE(SUM(size), 0) FROM files
+    WHERE agent_id = ?2 AND expires_at > unixepoch('subsec') * 1000) + ?1
     <= ${MAX_BYTES_KEPT})`
 
 /** Why an agent can't store `size` bytes now, or null. */
@@ -473,6 +515,8 @@ export type Coming = {
   body: ReadableStream<Uint8Array> | null
   /** Null if it doesn't say. */
   length: number | null
+  /** All of it, if it had to be read to know. */
+  bytes?: Uint8Array<ArrayBuffer>
 }
 
 /** Looks at one that is held, and takes what it hides out of it. */
@@ -502,8 +546,8 @@ const lookInside = (
   }
 }
 
-/** The bytes, held or on their way, if there are neither none nor too many. */
-const receive = async ({ body, length }: Coming) => {
+/** How many bytes are to come, if there are neither none nor too many. */
+const sizeOf = ({ body, length }: Coming) => {
   if (!body || length === 0) {
     throw new ApiError(400, 'empty_file', SAY.empty)
   }
@@ -513,38 +557,73 @@ const receive = async ({ body, length }: Coming) => {
   if (length > MAX_FILE) {
     throw new ApiError(413, 'file_too_large', SAY.too_large)
   }
+  return { body, length }
+}
+
+const cutOff = () => new ApiError(400, 'cut_off', SAY.cut_off)
+
+/** The bytes, held or on their way. */
+const receive = async (coming: Coming, holding: Holding) => {
+  const { body, length } = sizeOf(coming)
+  if (coming.bytes) {
+    return coming.bytes
+  }
   try {
     return await take(body, length, {
       small: MAX_HELD,
       look: PHOTO_START,
-      hold: (start) => {
+      isHeld: (start) => {
         const photo = isPhoto(start)
         if (photo && length > MAX_PHOTO) {
           throw new ApiError(413, 'photo_too_large', SAY.photo_too_large)
         }
         return photo
       },
+      add: holding.add,
     })
   } catch (error) {
-    throw error instanceof BadLength
-      ? new ApiError(411, 'no_length', SAY.no_length)
-      : error
+    throw error instanceof BadLength ? cutOff() : error
   }
 }
 
+/** Those that Repper refuses before it reads, so nothing is taken for them. */
+const UNREAD = ['busy', 'photo_too_large']
+const isRefusal = (error: unknown, codes: string[]) =>
+  error instanceof ApiError && codes.includes(error.code)
+
+type Open = (holding: Holding) => Promise<Coming>
+
 /**
  * Stores what `open` leads to, which may be anything: nobody is shown it but as a
- * download. Whether there is room is asked before a byte is read, and again once
- * its size is known.
+ * download.
+ *
+ * The file and the bytes it says it has are taken off the day's before any of them
+ * is read, and given back only if it is Repper that can't go on. One that breaks
+ * off or isn't what it says costs its agent as much as a good one, or it could
+ * keep room and memory taken for nothing.
  *
  * `cantFetch`: it is fetched from an address that an agent gave. Then whatever is
- * wrong on that side gives this one error, or it would tell what is there, and a
- * try that fails counts like a file, or Repper could be had to call others
- * without end.
+ * wrong on that side gives this one error, or it would tell what is there.
  */
-export const store = async (
+export const store = (
   ctx: AgentCtx,
-  open: () => Promise<Coming>,
+  open: Open,
+  cantFetch?: () => ApiError,
+) => {
+  const holding = newHolding()
+  const storing = storeHolding(ctx, open, holding, cantFetch).finally(
+    holding.end,
+  )
+  // Whoever sends it may hang up, which would end this halfway: what is left
+  // then has to be put right all the same.
+  ctx.waitUntil(storing.catch(() => {}))
+  return storing
+}
+
+const storeHolding = async (
+  ctx: AgentCtx,
+  open: Open,
+  holding: Holding,
   cantFetch?: () => ApiError,
 ) => {
   const storage = storageOf(ctx.env)
@@ -555,27 +634,64 @@ export const store = async (
   const db = ctx.env.DB
   const today = day(Date.now())
   const caps = await allowancesOf(ctx)
-  const full = async (size: number) =>
-    (await whyNot(ctx, caps, size)) ??
-    new ApiError(429, 'too_many_files', SAY.too_many)
-  const early = await whyNot(ctx, caps, 1)
-  if (early) {
-    throw early
+  const mustFit = async (size: number) => {
+    const why = await whyNot(ctx, caps, size)
+    if (why) {
+      throw why
+    }
+  }
+  const full = async (size: number) => {
+    await mustFit(size)
+    return new ApiError(429, 'too_many_files', SAY.too_many)
   }
   const count = async () => {
     if (!(await spend(db, 1, caps.files, today))) {
       throw await full(1)
     }
   }
+  const giveBack = async (bytes: number) => {
+    await spend(db, -1, caps.files, today)
+    if (bytes) {
+      await spend(db, -bytes, caps.bytes, today)
+    }
+  }
+  /** Something that depends on the other side, if there is one. */
+  const theirs = async <T>(run: () => T | Promise<T>) => {
+    try {
+      return await run()
+    } catch (error) {
+      throw cantFetch && !isRefusal(error, ['busy']) ? cantFetch() : error
+    }
+  }
+  await mustFit(1)
   if (cantFetch) {
     await count()
   }
-  const { coming, content } = await (async () => {
-    const coming = await open()
-    return { coming, content: await receive(coming) }
-  })().catch((error) => {
-    throw cantFetch ? cantFetch() : error
+  const { coming, length } = await theirs(async () => {
+    const coming = await open(holding)
+    return { coming, length: sizeOf(coming).length }
+  }).catch(async (error) => {
+    if (cantFetch && isRefusal(error, ['busy'])) {
+      await giveBack(0)
+    }
+    throw error
   })
+  await mustFit(length)
+  if (!cantFetch) {
+    await count()
+  }
+  if (!(await spend(db, length, caps.bytes, today))) {
+    await giveBack(0)
+    throw await full(length)
+  }
+  const content = await theirs(() => receive(coming, holding)).catch(
+    async (error) => {
+      if (isRefusal(error, UNREAD)) {
+        await giveBack(length)
+      }
+      throw error
+    },
+  )
   const name = cleanName(coming.name)
   const said = typeOf(name, coming.type)
   const { bytes, type, bare, profile, photo } =
@@ -589,19 +705,6 @@ export const store = async (
           photo: false,
         }
   const size = bytes.length
-  if (!cantFetch) {
-    await count()
-  }
-  const giveBack = async (sizes: number) => {
-    await spend(db, -1, caps.files, today)
-    if (sizes) {
-      await spend(db, -sizes, caps.bytes, today)
-    }
-  }
-  if (!(await spend(db, size, caps.bytes, today))) {
-    await giveBack(0)
-    throw await full(size)
-  }
   const now = Date.now()
   const id = newId('fil')
   const { meta } = await db
@@ -624,7 +727,7 @@ export const store = async (
     )
     .run()
   if (meta.changes === 0) {
-    await giveBack(size)
+    await giveBack(length)
     throw await full(size)
   }
   try {
@@ -634,24 +737,19 @@ export const store = async (
       throw error
     }
     console.error(error)
-    // Nobody can use it from here on. Without an answer the bytes may still
-    // arrive after a delete, so then the row stays for the tidying to come back
-    // to, or they would be there for good.
+    // Nobody can use it from here on, and it keeps no room. Without an answer the
+    // bytes may still arrive after a delete, so then the row stays for the tidying
+    // to come back to, or they would be there for good.
     await db
-      .prepare('UPDATE files SET expires_at = 0 WHERE id = ?')
+      .prepare('UPDATE files SET expires_at = 0, size = 0 WHERE id = ?')
       .bind(id)
       .run()
     if (!error.unsure) {
       await erase(storage, db, [id]).catch(console.error)
-    } else if (
-      cantFetch &&
-      !(bytes instanceof Uint8Array) &&
-      (await bytes.broke())
-    ) {
-      await spend(db, -size, caps.bytes, today)
-      throw cantFetch()
+    } else if (!(bytes instanceof Uint8Array) && (await bytes.broke())) {
+      throw cantFetch ? cantFetch() : cutOff()
     }
-    await giveBack(size)
+    await giveBack(length)
     throw new ApiError(503, 'storage_down', SAY.storage_in)
   }
   const stored = await db

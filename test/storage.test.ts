@@ -141,8 +141,14 @@ describe('storage over S3', () => {
       vi.mocked(fetch).mockClear()
     }
     await givesUp(31_000, storage?.get('fil_1'))
+    await givesUp(61_000, storage?.put('fil_1', new Uint8Array(1)))
     // Longer with a large file on a slow line.
-    await givesUp(301_000, storage?.put('fil_1', new Uint8Array(1)))
+    const slow = {
+      stream: new ReadableStream<Uint8Array>(),
+      length: 1,
+      broke: async () => false,
+    }
+    await givesUp(301_000, storage?.put('fil_1', slow))
   })
 })
 

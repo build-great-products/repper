@@ -148,24 +148,30 @@ export const signed = async (
 
 /** Until it begins to answer. */
 const TIMEOUT = 30_000
-/** The same with a file's bytes on the way there, from a slow line perhaps. */
-const PUT_TIMEOUT = 5 * 60_000
+/** The same with bytes on the way there that are held, and with those that come
+ * as they are sent, from a slow line perhaps. */
+const PUT_TIMEOUT = 60_000
+const POUR_TIMEOUT = 5 * 60_000
 
 const overS3 = (endpoint: URL, bucket: string, keys: Keys): Storage => {
-  const ask = async (method: string, id: string, body?: BodyInit) => {
+  const ask = async (method: string, id: string, content?: Content) => {
     const url = new URL(`/${bucket}/${id}`, endpoint)
     const headers = await signed(method, url, keys)
     const waiting = new AbortController()
     const timer = setTimeout(
       () => waiting.abort(),
-      method === 'PUT' ? PUT_TIMEOUT : TIMEOUT,
+      !content
+        ? TIMEOUT
+        : content instanceof Uint8Array
+          ? PUT_TIMEOUT
+          : POUR_TIMEOUT,
     )
     let res: Response
     try {
       res = await fetch(url.href, {
         method,
         headers,
-        body,
+        body: content && bodyOf(content),
         redirect: 'manual',
         signal: waiting.signal,
       })
@@ -186,7 +192,7 @@ const overS3 = (endpoint: URL, bucket: string, keys: Keys): Storage => {
   }
   return {
     put: async (id, content) => {
-      const res = await ask('PUT', id, bodyOf(content))
+      const res = await ask('PUT', id, content)
       await res.body?.cancel()
     },
     get: async (id) => {

@@ -13,6 +13,8 @@ import {
   noSuchFile,
   store,
 } from './files.ts'
+import type { Holding } from './holding.ts'
+import { newHolding } from './holding.ts'
 import { EMAIL_KEY, openEmail, sealEmail } from './identity.ts'
 import type { Ctx } from './notify.ts'
 import type { AgentCtx, Op } from './op.ts'
@@ -46,8 +48,8 @@ import { StorageError, storageOf } from './storage.ts'
 
 /** How long a link to upload or download by works. */
 export const LINK_MINUTES = 15
-/** How often: once is enough, but a try may fail, and chat apps look first. */
-export const LINK_TRIES = { upload: 5, download: 20 }
+/** How often one to upload by may be tried: once is enough, but it may fail. */
+export const UPLOAD_TRIES = 5
 
 type Way = 'upload' | 'download'
 type Link = {
@@ -114,8 +116,10 @@ const openLink = async (env: Env, way: Way, sealed: string) => {
   const db = env.DB
   // By the day that it ends on, or midnight would give it all of them again.
   const day = Math.floor(link.until / (24 * 60 * 60_000))
-  const tried = [{ key: name, cap: LINK_TRIES[way] }]
-  if (!(await spend(db, 1, tried, day))) {
+  // Downloads aren't counted: that would be a row written for each, of which
+  // everyone together has 100,000 a day.
+  const tried = [{ key: name, cap: UPLOAD_TRIES }]
+  if (way === 'upload' && !(await spend(db, 1, tried, day))) {
     throw linkOver()
   }
   const agent = await agentById(db, link.agent)
@@ -190,7 +194,7 @@ const lengthOf = (res: Response) => {
  * doesn't say from which hosts ChatGPT's files come. So it sends nothing that
  * tells of the agent, and `store` says nothing of what went wrong.
  */
-const openFile = async (href: string, self: string) => {
+const openFile = async (href: string, self: string, holding: Holding) => {
   const signal = AbortSignal.timeout(FETCH_TIMEOUT)
   let url = fetchable(href, self)
   for (let i = 0; url && i <= MOST_REDIRECTS; i++) {
@@ -210,10 +214,12 @@ const openFile = async (href: string, self: string) => {
         }
       }
       // It has to be held to know, so it may be no longer than a photo.
+      holding.add(MAX_PHOTO)
       const bytes = await readBytes(res, MAX_PHOTO, cantFetch)
       return {
         url,
-        body: new Response(bytes).body,
+        body: res.body,
+        bytes,
         length: bytes.length,
         type: res.headers.get('content-type'),
       }
@@ -254,14 +260,14 @@ export const uploadFile = op({
       return uploaded(
         await store(
           ctx,
-          async (): Promise<Coming> => {
-            const { url, body, length, type } = await openFile(
+          async (holding): Promise<Coming> => {
+            const { url, type, ...coming } = await openFile(
               file.download_url,
               ctx.origin,
+              holding,
             )
             return {
-              body,
-              length,
+              ...coming,
               name: file.file_name ?? nameIn(url),
               type: file.mime_type ?? type,
             }
@@ -435,15 +441,25 @@ export const getFile = op({
     if (!PICTURES.includes(file.type) || file.size > MAX_PICTURE) {
       return null
     }
-    const bytes = await new Response(await bytesOf(env, file.id)).arrayBuffer()
+    // With it as text, and in the answer. If that is too much now, the link does.
+    const holding = newHolding()
     try {
+      holding.add(3 * file.size)
+      const bytes = await new Response(
+        await bytesOf(env, file.id),
+      ).arrayBuffer()
       const photo = cleaned(new Uint8Array(bytes))
       const fits = (side = 0) => side >= 1 && side <= MAX_SIDE
-      return photo && !photo.moves && fits(photo.width) && fits(photo.height)
+      return photo?.agrees &&
+        !photo.moves &&
+        fits(photo.width) &&
+        fits(photo.height)
         ? { data: base64(photo.bytes), mimeType: photo.type }
         : null
     } catch {
       return null
+    } finally {
+      holding.end()
     }
   },
 })

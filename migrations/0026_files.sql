@@ -45,7 +45,7 @@ CREATE TABLE files (
 CREATE INDEX files_ask ON files (ask_id, reply_id) WHERE ask_id IS NOT NULL;
 CREATE INDEX files_reply ON files (reply_id) WHERE reply_id IS NOT NULL;
 CREATE INDEX files_message ON files (message_id) WHERE message_id IS NOT NULL;
-CREATE INDEX files_agent ON files (agent_id, size);
+CREATE INDEX files_agent ON files (agent_id, expires_at, size);
 CREATE INDEX files_due ON files (expires_at);
 CREATE INDEX files_case ON files (case_id) WHERE case_id IS NOT NULL;
 

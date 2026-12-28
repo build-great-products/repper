@@ -53,6 +53,9 @@ export const SAY = {
     'This upload came without a Content-Length header. curl sends the header with `--data-binary @plan.pdf`.',
   not_on_socket:
     "Files can't be sent, fetched or cleaned on the live socket. Make the same call over HTTP (the REST API) or as an MCP tool.",
+  busy: "Too many photos are being worked on. Nothing was kept or counted towards the day's 20 files. A photo already on Repper is still there. Call again in a minute.",
+  cut_off:
+    "The file didn't arrive whole. The bytes didn't match the Content-Length header, the sending broke off, or a photo or a small file took over a minute to arrive. Nothing was kept, but the try counts towards the day's 20 files and 80 MB. Upload the file again.",
   link_over:
     'This link has run out, was used up or never worked. An agent gets a new link from `upload_file` or `get_file`.',
   raw_upload_title: 'Upload a file',
