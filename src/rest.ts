@@ -1,11 +1,20 @@
 import { z } from 'zod'
 import { readCapped } from './body.ts'
 import { ApiError } from './errors.ts'
+import { RAW } from './file-ops.ts'
+import { filesOn } from './files.ts'
 import type { Ctx } from './notify.ts'
 import { DAILY, describe, NOTICE, POLLING, UNTRUSTED } from './op.ts'
 import type { Op } from './ops.ts'
-import { admit, asSetUp, ops, runAdmitted } from './ops.ts'
-import { ErrorOutput } from './responses.ts'
+import {
+  admit,
+  fileOps,
+  ops,
+  opsHere,
+  runAdmitted,
+  withoutFiles,
+} from './ops.ts'
+import { ErrorOutput, UploadOutput } from './responses.ts'
 
 // The REST API: each op at its http path, input from path params plus the
 // query string (GET) or the JSON body (everything else).
@@ -36,7 +45,10 @@ export const errorResponse = (error: unknown) => {
 const pathPattern = (path: string) =>
   new RegExp(`^${path.replace(/\{(\w+)\}/g, '(?<$1>[^/]+)')}$`)
 
-const routes = ops.map((o) => ({ op: o, pattern: pathPattern(o.http.path) }))
+const routes = [...ops, ...fileOps].map((o) => ({
+  op: o,
+  pattern: pathPattern(o.http.path),
+}))
 
 /** Finds the op for a method and path, or why there is none. */
 export const route = (method: string, pathname: string) => {
@@ -150,7 +162,7 @@ const jsonContent = (output: z.ZodObject, components: object) => {
 export const openApi = (origin: string, env: Env) => {
   const paths: Record<string, Record<string, unknown>> = {}
   const schemas = {}
-  for (const o of ops.map((o) => asSetUp(env, o))) {
+  for (const o of opsHere(env)) {
     const schema = z.toJSONSchema(o.input, {
       io: 'input',
       unrepresentable: 'any',
@@ -205,7 +217,53 @@ export const openApi = (origin: string, env: Env) => {
       },
     }
   }
-  return {
+  const error = { $ref: '#/components/responses/Error' }
+  const bytes = {
+    'application/octet-stream': {
+      schema: { type: 'string', format: 'binary' },
+    },
+  }
+  if (filesOn(env)) {
+    paths['/v1/files'] = {
+      post: {
+        ...RAW.upload,
+        parameters: [
+          {
+            name: 'name',
+            in: 'query',
+            required: true,
+            schema: { type: 'string' },
+          },
+        ],
+        requestBody: { required: true, content: bytes },
+        responses: {
+          200: {
+            description: 'OK',
+            content: jsonContent(UploadOutput, schemas),
+          },
+          default: error,
+        },
+      },
+    }
+    paths['/v1/files/{id}/content'] = {
+      get: {
+        ...RAW.download,
+        parameters: [
+          {
+            name: 'id',
+            in: 'path',
+            required: true,
+            schema: { type: 'string' },
+          },
+        ],
+        responses: {
+          200: { description: 'OK', content: bytes },
+          default: error,
+        },
+      },
+    }
+  }
+  const description = {
     openapi: '3.1.0',
     info: {
       title: 'Repper',
@@ -228,6 +286,7 @@ export const openApi = (origin: string, env: Env) => {
     security: [{ bearer: [] }],
     paths,
   }
+  return filesOn(env) ? description : withoutFiles(description)
 }
 
 const withoutPathProps = (

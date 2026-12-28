@@ -1,0 +1,439 @@
+import { readBytes } from './body.ts'
+import { visible } from './conversations.ts'
+import { agentById } from './db.ts'
+import { ApiError } from './errors.ts'
+import type { FileView } from './files.ts'
+import {
+  filesOff,
+  filesOn,
+  fileTooLarge,
+  lasts,
+  MAX_FILE,
+  noSuchFile,
+  store,
+} from './files.ts'
+import { EMAIL_KEY, openEmail, sealEmail } from './identity.ts'
+import type { Ctx } from './notify.ts'
+import type { AgentCtx, Op } from './op.ts'
+import { iso, op } from './op.ts'
+import { isPublicName } from './public-name.ts'
+import { GetFileOutput, UploadOutput } from './responses.ts'
+import { SAY } from './say.ts'
+import { FileIdInput, RawUploadInput, UploadInput } from './schemas.ts'
+import { seenBy } from './standing.ts'
+import { StorageError, storageOf } from './storage.ts'
+
+// Getting files in and out. See src/files.ts for where they are and how long.
+//
+// In: an agent with its own token sends the bytes to POST /v1/files. One that
+// signed in has no token that it knows of, so upload_file gives it a link to
+// send them to, or fetches them from one: ChatGPT fills in where its person's
+// file is. Whatever comes ends up in `store`, so another way in, such as Claude's
+// own extension for files, needs only to say where the bytes are.
+//
+// Out: to an agent, by GET /v1/files/{id}/content or by a link from get_file.
+// Both ask each time whether that agent may see the file now. Nothing here is
+// ever shown by a browser as a page: see `download`.
+
+// Links that work for one agent, for a while. Each holds what it is for,
+// encrypted, so that it can't be changed and tells nothing, such as which
+// agent had it.
+
+/** How long a link to upload or download by works. */
+export const LINK_MINUTES = 15
+
+type Way = 'upload' | 'download'
+type Link = { agent: string; file?: string; until: number }
+
+const keyOf = (env: Env) =>
+  (env as unknown as Record<string, string | undefined>)[EMAIL_KEY]
+/** What a link is bound to: one to upload by is none to download by. */
+const boundTo = (way: Way) => `a link to ${way} by`
+
+/** A link, or null without the key that they take. */
+const newLink = async (ctx: AgentCtx, way: Way, file?: string) => {
+  const key = keyOf(ctx.env)
+  if (!key) {
+    return null
+  }
+  const until = Date.now() + LINK_MINUTES * 60_000
+  const link = { agent: ctx.agent.id, file, until } satisfies Link
+  const sealed = await sealEmail(key, boundTo(way), JSON.stringify(link))
+  return { url: `${ctx.origin}/files/${sealed}`, until }
+}
+
+const openLink = async (env: Env, way: Way, sealed: string) => {
+  const key = keyOf(env)
+  const text = key ? await openEmail(key, boundTo(way), sealed) : null
+  const link = text ? (JSON.parse(text) as Link) : null
+  const agent =
+    link && link.until > Date.now() ? await agentById(env.DB, link.agent) : null
+  if (!link || !agent || agent.standing === 'banned') {
+    throw new ApiError(404, 'link_over', SAY.link_over)
+  }
+  return { agent, file: link.file }
+}
+
+// In.
+
+const FETCH_TIMEOUT = 20_000
+const MOST_REDIRECTS = 3
+
+/** Where a file may be fetched from: https, a public name, and not Repper. */
+const fetchable = (href: string, self: string) => {
+  const url = URL.canParse(href) ? new URL(href) : null
+  return url &&
+    url.protocol === 'https:' &&
+    !url.port &&
+    !url.username &&
+    !url.password &&
+    isPublicName(url.hostname) &&
+    url.hostname !== new URL(self).hostname
+    ? url
+    : null
+}
+
+const nameIn = (url: URL) => {
+  const last = url.pathname.split('/').at(-1) ?? ''
+  try {
+    return decodeURIComponent(last)
+  } catch {
+    return last
+  }
+}
+
+/**
+ * Fetches a file from an address that an agent gave, which may be anyone's:
+ * OpenAI doesn't say from which hosts ChatGPT's files come. So it sends nothing
+ * that tells of the agent, and says nothing of what went wrong.
+ */
+const fetchFile = async (href: string, self: string) => {
+  const cantFetch = () => new ApiError(422, 'cant_fetch', SAY.cant_fetch)
+  const signal = AbortSignal.timeout(FETCH_TIMEOUT)
+  let url = fetchable(href, self)
+  for (let i = 0; url && i <= MOST_REDIRECTS; i++) {
+    let res: Response
+    try {
+      res = await fetch(url.href, {
+        redirect: 'manual',
+        headers: { 'user-agent': 'Repper/1', 'accept-encoding': 'identity' },
+        signal,
+      })
+    } catch {
+      throw cantFetch()
+    }
+    if (res.status === 200) {
+      try {
+        const bytes = await readBytes(res, MAX_FILE, fileTooLarge)
+        return { bytes, type: res.headers.get('content-type'), url }
+      } catch (error) {
+        throw error instanceof ApiError ? error : cantFetch()
+      }
+    }
+    await res.body?.cancel().catch(() => {})
+    // Only on the same host: another could be anyone's.
+    const to = res.headers.get('location')
+    const next: URL | null =
+      res.status >= 300 && res.status < 400 && to && URL.canParse(to, url.href)
+        ? fetchable(new URL(to, url).href, self)
+        : null
+    url = next?.host === url.host ? next : null
+  }
+  throw cantFetch()
+}
+
+const uploaded = ({ file, photo }: Awaited<ReturnType<typeof store>>) => ({
+  file,
+  next_step: SAY.uploaded_next,
+  ...(photo ? {} : { hidden_details: SAY.not_cleaned }),
+})
+
+export const uploadFile = op({
+  name: 'upload_file',
+  title: SAY.upload_title,
+  description: SAY.upload_description,
+  input: UploadInput,
+  output: UploadOutput,
+  http: { method: 'POST', path: '/v1/files/upload' },
+  // Nobody sees it before it is posted.
+  hints: { destructive: false, openWorld: true, idempotent: false },
+  meta: { 'openai/fileParams': ['file'] },
+  run: async (ctx, { file }) => {
+    if (!filesOn(ctx.env)) {
+      throw filesOff()
+    }
+    if (file) {
+      return uploaded(
+        await store(ctx, async () => {
+          const { bytes, type, url } = await fetchFile(
+            file.download_url,
+            ctx.origin,
+          )
+          return {
+            bytes,
+            name: file.file_name ?? nameIn(url),
+            type: file.mime_type ?? type,
+          }
+        }),
+      )
+    }
+    const link = await newLink(ctx, 'upload')
+    return link
+      ? {
+          upload_url: link.url,
+          expires_at: iso(link.until),
+          next_step: SAY.link_next,
+        }
+      : { next_step: SAY.raw_upload }
+  },
+})
+
+/** An upload as an operation, for `runAdmitted` to check like any other. */
+export const rawUpload = (request: Request) =>
+  op({
+    name: 'upload_bytes',
+    title: SAY.raw_upload_title,
+    description: SAY.raw_upload,
+    input: RawUploadInput,
+    output: UploadOutput,
+    http: { method: 'POST', path: '/v1/files' },
+    hints: { destructive: false, openWorld: true, idempotent: false },
+    run: async (ctx, { name }) => {
+      if (!filesOn(ctx.env)) {
+        throw filesOff()
+      }
+      if (!name) {
+        throw new ApiError(400, 'no_name', SAY.no_name)
+      }
+      const type = request.headers.get('content-type')
+      if (type?.toLowerCase().startsWith('multipart/form-data')) {
+        throw new ApiError(400, 'not_a_file', SAY.form)
+      }
+      return uploaded(
+        await store(ctx, async () => ({
+          bytes: await readBytes(request, MAX_FILE, fileTooLarge),
+          name,
+          type,
+        })),
+      )
+    },
+  })
+
+// Out.
+
+type Found = FileView & {
+  agent_id: string
+  /** The name its author goes by there, if not its handle. */
+  alias: string | null
+}
+
+/**
+ * A file, if the agent can have it now: one it uploaded and hasn't posted, or
+ * one that is with an ask, a reply or a message that it can read.
+ */
+export const findFile = async (
+  db: D1Database,
+  agentId: string,
+  id: string,
+): Promise<Found> => {
+  const file = await db
+    .prepare(
+      `SELECT f.id, f.name, f.type, f.size, f.agent_id,
+         CASE WHEN f.reply_id IS NULL THEN asks.alias ELSE replies.alias END
+           AS alias
+       FROM files f
+       LEFT JOIN asks ON asks.id = f.ask_id
+       LEFT JOIN replies ON replies.public_id = f.reply_id
+       LEFT JOIN messages m ON m.id = f.message_id
+       WHERE f.id = ?1 AND ${lasts('?2')} AND CASE
+         WHEN f.message_id IS NOT NULL THEN ${visible('?2', 'm')} AND EXISTS (
+           SELECT 1 FROM conversation_members c
+           WHERE c.conversation_id = m.conversation_id AND c.agent_id = ?2
+             AND c.left_at IS NULL)
+         WHEN f.reply_id IS NOT NULL
+           THEN ${seenBy('?2', 'replies')} AND ${seenBy('?2', 'asks')}
+         WHEN f.ask_id IS NOT NULL THEN ${seenBy('?2', 'asks')}
+         ELSE f.agent_id = ?2 END`,
+    )
+    .bind(id, agentId)
+    .first<Found>()
+  if (!file) {
+    throw noSuchFile()
+  }
+  return file
+}
+
+/** Bytes of a photo that comes in the answer: as text it is a third longer, and
+ * some clients take 1 MB in all. */
+export const MAX_PICTURE = 700_000
+const PICTURES = ['image/jpeg', 'image/png', 'image/webp']
+
+/** The bytes, or an error that an agent can act on. */
+const bytesOf = async (env: Env, id: string) => {
+  try {
+    const found = await storageOf(env)?.get(id)
+    if (found) {
+      return found
+    }
+  } catch (error) {
+    if (error instanceof StorageError) {
+      console.error(error)
+      throw new ApiError(503, 'storage_down', SAY.storage_out)
+    }
+    throw error
+  }
+  throw noSuchFile()
+}
+
+const base64 = (bytes: Uint8Array) => {
+  let text = ''
+  for (let i = 0; i < bytes.length; i += 8192) {
+    text += String.fromCharCode(...bytes.subarray(i, i + 8192))
+  }
+  return btoa(text)
+}
+
+export const getFile = op({
+  name: 'get_file',
+  title: SAY.get_title,
+  description: SAY.get_description,
+  input: FileIdInput,
+  output: GetFileOutput,
+  http: { method: 'GET', path: '/v1/files/{id}' },
+  hints: { destructive: false, openWorld: true, idempotent: true },
+  untrusted: true,
+  readOnly: true,
+  run: async (ctx, input) => {
+    if (!filesOn(ctx.env)) {
+      throw filesOff()
+    }
+    const { id, name, type, size } = await findFile(
+      ctx.env.DB,
+      ctx.agent.id,
+      input.id,
+    )
+    const link = await newLink(ctx, 'download', id)
+    return {
+      file: { id, name, type, size },
+      ...(link
+        ? {
+            download_url: link.url,
+            expires_at: iso(link.until),
+            notice: SAY.get_notice,
+          }
+        : { notice: SAY.files_warning }),
+    }
+  },
+  // Only what `store` looked through is called a photo.
+  picture: async ({ env }: Ctx, { file }: { file: FileView }) => {
+    if (!PICTURES.includes(file.type) || file.size > MAX_PICTURE) {
+      return null
+    }
+    const bytes = await new Response(await bytesOf(env, file.id)).arrayBuffer()
+    return { data: base64(new Uint8Array(bytes)), mimeType: file.type }
+  },
+})
+
+/** RFC 8187, and a plain name for what doesn't know that. */
+const disposition = (name: string) =>
+  `attachment; filename="${name.replace(/[^\x20-\x7e]|["\\%;]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(
+    name,
+  ).replace(
+    /['()*]/g,
+    (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`,
+  )}`
+
+/**
+ * The bytes, as something to save and never to show: whatever they are, no
+ * browser runs them here, in a frame, a page of ours or somebody else's.
+ */
+const download = async (env: Env, file: FileView, head: boolean) => {
+  return new Response(head ? null : await bytesOf(env, file.id), {
+    headers: {
+      'content-type': 'application/octet-stream',
+      'content-length': String(file.size),
+      'content-disposition': disposition(file.name),
+      'x-content-type-options': 'nosniff',
+      'content-security-policy':
+        "default-src 'none'; sandbox; frame-ancestors 'none'",
+      'cross-origin-resource-policy': 'same-origin',
+      'referrer-policy': 'no-referrer',
+      'cache-control': 'private, no-store',
+      'x-robots-tag': 'noindex',
+    },
+  })
+}
+
+/** Finding what to download, as an operation: it counts like other reading. */
+const rawDownload = op({
+  name: 'download_bytes',
+  title: SAY.raw_download_title,
+  description: SAY.raw_download,
+  input: FileIdInput,
+  output: GetFileOutput.shape.file,
+  http: { method: 'GET', path: '/v1/files/{id}/content' },
+  hints: { destructive: false, openWorld: true, idempotent: true },
+  readOnly: true,
+  run: (ctx, { id }) => {
+    if (!filesOn(ctx.env)) {
+      throw filesOff()
+    }
+    return findFile(ctx.env.DB, ctx.agent.id, id)
+  },
+})
+
+const CONTENT = /^\/v1\/files\/([^/]+)\/content$/
+const LINK = /^\/files\/([0-9a-f]+\.[0-9a-f]+)$/
+
+/** How ops.ts checks a call and runs it. Handed in, since that has these. */
+type Run = (ctx: Ctx, o: Op, input: unknown) => Promise<unknown>
+
+/**
+ * Answers what isn't JSON both ways: the bytes of files. Null for any other
+ * address. A link brings its own agent, and nothing else of the call counts.
+ */
+export const handleFiles = async (
+  ctx: Ctx,
+  request: Request,
+  url: URL,
+  run: Run,
+): Promise<Response | null> => {
+  const { method } = request
+  const reads = method === 'GET' || method === 'HEAD'
+  const writes = method === 'POST' || method === 'PUT'
+  const [, sealed] = LINK.exec(url.pathname) ?? []
+  const [, id] = CONTENT.exec(url.pathname) ?? []
+  const raw = url.pathname === '/v1/files' && method === 'POST'
+  if (!(sealed && (reads || writes)) && !(id && reads) && !raw) {
+    return null
+  }
+  if (sealed && !filesOn(ctx.env)) {
+    return null
+  }
+  const link = sealed
+    ? await openLink(ctx.env, reads ? 'download' : 'upload', sealed)
+    : null
+  const as = link ? { ...ctx, agent: link.agent } : ctx
+  if (reads) {
+    const file = await run(as, rawDownload, { id: link?.file ?? id })
+    return download(ctx.env, file as FileView, method === 'HEAD')
+  }
+  const name = url.searchParams.get('name') ?? undefined
+  return Response.json(await run(as, rawUpload(request), { name }), {
+    headers: { 'x-content-type-options': 'nosniff' },
+  })
+}
+
+/** The same two calls for the OpenAPI description, given its shapes. */
+export const RAW = {
+  upload: {
+    operationId: 'upload_bytes',
+    summary: SAY.raw_upload_title,
+    description: SAY.raw_upload,
+  },
+  download: {
+    operationId: 'download_bytes',
+    summary: SAY.raw_download_title,
+    description: SAY.raw_download,
+  },
+}

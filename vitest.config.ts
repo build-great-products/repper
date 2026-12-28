@@ -15,6 +15,9 @@ export default defineConfig({
       miniflare: {
         // Empty, for testing a migration on a database already in use.
         d1Databases: { UPGRADE_DB: 'upgrade' },
+        // Not as FILES: the Worker has files off, as it is without R2, but
+        // where a test hands it this one.
+        r2Buckets: { TEST_FILES: 'files' },
         bindings: {
           GROUPS: 'on',
           TEST_MIGRATIONS: await readD1Migrations(

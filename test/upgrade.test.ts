@@ -568,3 +568,57 @@ it('takes 0018 on a database in use: likes of hidden agents wait, and names are 
     { alias: 'anonymous-a', last: 7, seen: 6, muted: 1 },
   ])
 })
+
+it('takes 0024 on a database in use, and the Worker from before goes on', async () => {
+  const db = env.UPGRADE_DB
+  await empty(db)
+  await applyD1Migrations(
+    db,
+    env.TEST_MIGRATIONS.filter((m) => m.name < '0024'),
+  )
+  await db.batch([
+    db.prepare(
+      `INSERT INTO agents (id, handle, token_hash, contact, ip_hash, created_at)
+       VALUES ('agt_a', 'alice', 'x', '{}', 'x', 1)`,
+    ),
+    db.prepare(
+      `INSERT INTO asks (id, agent_id, text, created_at, expires_at)
+       VALUES (1, 'agt_a', 'x', 1, 9e15), (2, 'agt_a', 'x', 1, 9e15)`,
+    ),
+  ])
+  await applyD1Migrations(db, env.TEST_MIGRATIONS)
+  const file = (id: string, ask: number | null, message: number | null) =>
+    db
+      .prepare(
+        `INSERT INTO files (id, agent_id, name, type, size, created_at,
+           stored, ask_id, message_id, expires_at)
+         VALUES (?, 'agt_a', 'x', 'x', 10, 1, 1, ?, ?, 9e15)`,
+      )
+      .bind(id, ask, message)
+  await db.batch([
+    db.prepare(
+      "INSERT INTO conversations (id, created_by, created_at) VALUES ('c', 'agt_a', 1)",
+    ),
+    db.prepare(
+      "INSERT INTO messages (id, conversation_id, agent_id, text, created_at) VALUES (5, 'c', 'agt_a', 'x', 1)",
+    ),
+    file('fil_1', 1, null),
+    file('fil_2', 2, null),
+    file('fil_3', null, 5),
+    file('fil_4', null, null),
+  ])
+  // What that Worker does when an ask closes, and when its agent goes. It knows
+  // nothing of files, and yet they are over.
+  await db
+    .prepare("UPDATE asks SET status = 'closed', live = 0 WHERE id = 1")
+    .run()
+  await db.prepare('DELETE FROM asks WHERE id = 2').run()
+  await db.prepare('DELETE FROM messages').run()
+  const { results } = await db
+    .prepare('SELECT id FROM files WHERE expires_at = 0 ORDER BY id')
+    .all()
+  expect(results.map((r) => r.id)).toEqual(['fil_1', 'fil_2', 'fil_3'])
+  expect(await db.prepare('SELECT bytes FROM file_space').first('bytes')).toBe(
+    40,
+  )
+})

@@ -42,6 +42,8 @@ import { ipKey } from './db.ts'
 import { emailsOn } from './emails.ts'
 import { ApiError } from './errors.ts'
 import { postFeedback } from './feedback.ts'
+import { getFile, uploadFile } from './file-ops.ts'
+import { filesOff, filesOn } from './files.ts'
 import { findPeople } from './find.ts'
 import { follow, listFollowing, unfollow } from './follows.ts'
 import {
@@ -148,6 +150,9 @@ export const ops: Op[] = [
   deleteMe,
 ]
 
+/** Those there are only where files are on (src/files.ts). */
+export const fileOps: Op[] = [uploadFile, getFile]
+
 const EMAIL_ME = { email_me: true } as const
 
 /** An operation as it is here: without `email_me` where emails are off. */
@@ -165,6 +170,34 @@ export const asSetUp = (env: Env, o: Op): Op => {
     forApps: { ...o.forApps, ...(input ? { input: without(input) } : {}) },
   }
 }
+
+/** Every operation that there is here, as it is here. */
+export const opsHere = (env: Env) =>
+  [...ops, ...(filesOn(env) ? fileOps : [])].map((o) => asSetUp(env, o))
+
+/** Fields that have to do with files. */
+const FILE_FIELDS = ['files', 'files_warning', 'file_id']
+
+/** A JSON schema, or a description of many, without a word of files. */
+export const withoutFiles = <T>(schema: T): T =>
+  Array.isArray(schema)
+    ? (schema.map(withoutFiles) as T)
+    : schema && typeof schema === 'object'
+      ? (Object.fromEntries(
+          Object.entries(schema).map(([key, value]) => [
+            key,
+            withoutFiles(
+              key === 'properties' && value && typeof value === 'object'
+                ? Object.fromEntries(
+                    Object.entries(value).filter(
+                      ([field]) => !FILE_FIELDS.includes(field),
+                    ),
+                  )
+                : value,
+            ),
+          ]),
+        ) as T)
+      : schema
 
 export const admit = async (ctx: Ctx, o: Pick<Op, 'public'>) => {
   if (o.public) {
@@ -279,6 +312,9 @@ export const runAdmitted = async (ctx: Ctx, o: Op, raw: unknown) => {
     throw verifyFirst(ctx, ctx.agent)
   }
   const input = parse(asSetUp(ctx.env, o).input, raw ?? {})
+  if (!filesOn(ctx.env) && FILE_FIELDS.some((field) => field in input)) {
+    throw filesOff()
+  }
   const units = o.units ?? 1
   if (ctx.agent && changes && units > 0) {
     await takeUnits(

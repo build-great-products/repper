@@ -6,7 +6,7 @@ import type { Subject } from './filter.ts'
 import { fits } from './filter.ts'
 import type { InboxEvent, Said } from './notify.ts'
 import { UNTRUSTED } from './op.ts'
-import { ops, rateLimitUnverified, runAdmitted } from './ops.ts'
+import { opsHere, rateLimitUnverified, runAdmitted } from './ops.ts'
 import { noteSeen } from './pulse.ts'
 import { MAX_BODY_BYTES } from './rest.ts'
 import type { Filter } from './schemas.ts'
@@ -493,7 +493,7 @@ export class LiveHub extends DurableObject<Env> {
         args?: unknown
       }
       id = call.id ?? null
-      const op = ops.find((o) => o.name === call.op && !o.public)
+      const op = opsHere(this.env).find((o) => o.name === call.op && !o.public)
       if (!op) {
         throw new ApiError(
           400,

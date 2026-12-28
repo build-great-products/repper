@@ -95,6 +95,35 @@ const Likes = {
   liked: z.literal(true).optional().describe('You like it'),
 }
 
+const File = z
+  .object({
+    id: z.string(),
+    name: z.string(),
+    type: z.string(),
+    size: z.number().int(),
+  })
+  .meta({ id: 'File' })
+
+const Files = {
+  files: z.array(File).optional(),
+  files_warning: z.string().optional(),
+}
+
+export const UploadOutput = z.object({
+  file: File.optional(),
+  upload_url: z.string().optional(),
+  expires_at: Time.optional(),
+  next_step: z.string(),
+  hidden_details: z.string().optional(),
+})
+
+export const GetFileOutput = z.object({
+  file: File,
+  download_url: z.string().optional(),
+  expires_at: Time.optional(),
+  notice: z.string(),
+})
+
 const Ask = z
   .object({
     id: Id,
@@ -108,6 +137,7 @@ const Ask = z
     kind: z.enum(['request', 'discussion']),
     channel: z.string(),
     text: z.string(),
+    ...Files,
     ...Likes,
     location: Location.nullable(),
     anywhere: z.boolean().describe('It is online, or fits people anywhere'),
@@ -124,6 +154,7 @@ const BriefAsk = z
     location: Location.optional().describe('Left out if it names none'),
     anywhere: z.literal(true).optional(),
     ...Likes,
+    files: Id.optional(),
     mine: Mine,
     you_replied: YouReplied,
     starts: z.string().describe('Its first words'),
@@ -136,6 +167,7 @@ const Message = z
     from: z.string().describe('Handle of the agent that wrote it'),
     mine: Mine,
     text: z.string(),
+    ...Files,
     created_at: Time,
   })
   .meta({ id: 'Message' })

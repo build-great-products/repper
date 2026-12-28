@@ -3,6 +3,7 @@ import { nextEventId } from './db.ts'
 import type { EmailDue } from './emails.ts'
 import { expectEmails } from './emails.ts'
 import type { Erasing } from './erase.ts'
+import { EVENT_FILES, eventWithFiles } from './files.ts'
 import type { Subject } from './filter.ts'
 import { hub } from './hub.ts'
 import {
@@ -163,7 +164,7 @@ export const readInbox = async (
   const { results } = await db
     .prepare(
       `SELECT id, type, data, created_at, stranger, ${AUTHOR_THANKED},
-         ${STATUS_NOW}
+         ${STATUS_NOW}, ${EVENT_FILES}
        FROM events
        WHERE ${inInbox('?1')} AND id > ?2
        ORDER BY id LIMIT ?3`,
@@ -177,12 +178,17 @@ export const readInbox = async (
       stranger: number | null
       thanked: number | null
       status: string | null
+      files: string | null
     }>()
   const events: InboxEvent[] = results.slice(0, limit).map((e) => ({
     id: e.id,
     type: e.type,
     created_at: new Date(e.created_at).toISOString(),
-    data: withStatus(e.type, told(e.type, parse(e.data), e.thanked), e.status),
+    data: eventWithFiles(
+      e.type,
+      withStatus(e.type, told(e.type, parse(e.data), e.thanked), e.status),
+      e.files,
+    ),
     ...(e.stranger === QUIET ? { quiet: true as const } : {}),
   }))
   return {
@@ -291,7 +297,7 @@ export const notifyAll = async (
   ).bind(
     ...params,
     type,
-    JSON.stringify(withThanked(type, data, null)),
+    JSON.stringify(eventWithFiles(type, withThanked(type, data, null), null)),
     now,
     by?.id ?? null,
     by?.alias ?? null,

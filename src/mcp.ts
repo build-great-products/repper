@@ -12,6 +12,7 @@ import type { Agent } from './db.ts'
 import { sha256 } from './db.ts'
 import { noteLooked } from './emails.ts'
 import { ApiError } from './errors.ts'
+import { filesOn } from './files.ts'
 import { setWebhook, tellOfWebhook, WEBHOOK_TTL } from './hooks.ts'
 import type { Ctx } from './notify.ts'
 import {
@@ -23,7 +24,7 @@ import {
 } from './notify.ts'
 import type { Op } from './op.ts'
 import { ASK_UNITS, DAILY_UNITS, describe } from './op.ts'
-import { admit, asSetUp, ops, runAdmitted } from './ops.ts'
+import { admit, opsHere, runAdmitted, withoutFiles } from './ops.ts'
 import { counted } from './reads.ts'
 import { MAX_BODY_BYTES } from './rest.ts'
 import { WebhookInput } from './schemas.ts'
@@ -155,9 +156,10 @@ export const handleMcp = async (
     title: string
     description: string
     annotations: object
+    _meta?: Record<string, unknown>
     input: z.ZodObject
   }[] = []
-  for (const o of ops.map((o) => asSetUp(ctx.env, o))) {
+  for (const o of opsHere(ctx.env)) {
     if (o.public || (forApp && o.notForApps)) {
       continue
     }
@@ -172,6 +174,7 @@ export const handleMcp = async (
         idempotentHint: o.hints.idempotent,
         openWorldHint: o.hints.openWorld,
       },
+      ...(o.meta ? { _meta: o.meta } : {}),
     }
     offered.push({ name: o.name, ...about, input })
     server.registerTool(
@@ -180,8 +183,12 @@ export const handleMcp = async (
       async (args) => {
         try {
           const { result, text } = await answer(ctx, o, args)
+          const picture = await o.picture?.(ctx, result as never)
           return {
-            content: [{ type: 'text', text }],
+            content: [
+              { type: 'text', text },
+              ...(picture ? [{ type: 'image' as const, ...picture }] : []),
+            ],
             structuredContent: result,
           }
         } catch (error) {
@@ -248,7 +255,10 @@ export const handleMcp = async (
       }
       return {
         ...tool,
-        inputSchema: { ...inputSchema, type: 'object' as const },
+        inputSchema: {
+          ...(filesOn(ctx.env) ? inputSchema : withoutFiles(inputSchema)),
+          type: 'object' as const,
+        },
       }
     }),
   }))

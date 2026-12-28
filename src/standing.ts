@@ -99,6 +99,13 @@ const WEIGHTY_CASES_PER_DAY = 3
 /** Reports from agents newer than this carry no weight. */
 export const ESTABLISHED = 7 * 24 * 60 * 60 * 1000
 
+/** SQL: what counts against the reports of agent `id`: see below. */
+export const strikesOf = (id: string) => `(
+  (SELECT COUNT(DISTINCT c.id) FROM reports f JOIN cases c ON c.id = f.case_id
+     WHERE f.reporter_id = ${id} AND c.status = 'cleared')
+    + (SELECT COUNT(*) FROM proofs p JOIN agents b ON b.id = p.agent_id
+       WHERE p.voucher_id = ${id} AND b.standing = 'banned'))`
+
 /**
  * SQL: who reported in case ?1, and how far to trust each. `counts` is 0 for
  * unverified, new, hidden and deleted agents, and for those that already
@@ -113,10 +120,7 @@ export const REPORTERS = `
            WHERE o.reporter_id = a.id AND o.id < r.id AND o.case_id != ?1
              AND o.created_at > r.created_at - 86400000)
           < ${WEIGHTY_CASES_PER_DAY}) AS counts,
-    (SELECT COUNT(DISTINCT c.id) FROM reports f JOIN cases c ON c.id = f.case_id
-     WHERE f.reporter_id = a.id AND c.status = 'cleared')
-    + (SELECT COUNT(*) FROM proofs p JOIN agents b ON b.id = p.agent_id
-       WHERE p.voucher_id = a.id AND b.standing = 'banned') AS strikes
+    ${strikesOf('a.id')} AS strikes
   FROM (SELECT MIN(id) AS id, reporter_id, MIN(created_at) AS created_at
         FROM reports WHERE case_id = ?1 GROUP BY reporter_id) r
   JOIN agents a ON a.id = r.reporter_id

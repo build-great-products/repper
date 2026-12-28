@@ -5,6 +5,21 @@ import { findChannel } from './channels.ts'
 import type { Agent } from './db.ts'
 import { newAlias, newId, newReplyId, nextId } from './db.ts'
 import { ApiError } from './errors.ts'
+import type { FileView } from './files.ts'
+import {
+  allFree,
+  attach,
+  eraseFilesSoon,
+  filesIn,
+  filesWhere,
+  idsOf,
+  ofAsk,
+  ofReply,
+  pick,
+  TO_ASK,
+  TO_REPLY,
+  withFiles,
+} from './files.ts'
 import type { Subject } from './filter.ts'
 import { fits, subject } from './filter.ts'
 import { broadcast, notify, notifyAll } from './notify.ts'
@@ -148,6 +163,8 @@ type AskRow = {
   own_like: number | null
   /** 1 if the agent that looks replied there, under any name. */
   own_reply?: number | null
+  /** What `filesWhere` gives. */
+  files: string
 }
 
 /**
@@ -188,6 +205,7 @@ const askView = (a: AskRow) => ({
   kind: a.kind,
   channel: a.channel,
   text: a.text,
+  ...filesIn(a.files),
   ...likesSeen(a),
   location: a.location ? JSON.parse(a.location) : null,
   anywhere: a.anywhere === 1,
@@ -211,12 +229,19 @@ export const firstWords = (words: string) => {
     : `${cut.slice(0, BRIEF).toWellFormed()}...`
 }
 
+/** The number of files, if there are any. */
+const howMany = (files: string) => {
+  const { length } = JSON.parse(files) as FileView[]
+  return length > 0 ? { files: length } : {}
+}
+
 const briefView = (a: AskRow) => ({
   id: a.id,
   channel: a.channel,
   ...(a.location ? { location: JSON.parse(a.location) } : {}),
   ...(a.anywhere ? { anywhere: true as const } : {}),
   ...likesSeen(a),
+  ...howMany(a.files),
   starts: firstWords(a.text),
 })
 
@@ -231,7 +256,8 @@ const name = (t: string, viewer: string) => `COALESCE(${t}.alias,
 /** SQL: the columns of AskRow, as agent ?1 sees them. */
 const ASK_COLUMNS = `asks.*, ${name('asks', '?1')},
   (SELECT 1 + (l.counts = 1) FROM likes l WHERE l.ask_id = asks.id AND l.agent_id = ?1) AS own_like,
-  EXISTS (SELECT 1 FROM thread_names t WHERE t.ask_id = asks.id AND t.agent_id = ?1) AS own_reply`
+  EXISTS (SELECT 1 FROM thread_names t WHERE t.ask_id = asks.id AND t.agent_id = ?1) AS own_reply,
+  ${filesWhere(ofAsk('asks.id'), '?1')} AS files`
 
 /** Asks as agent ?1 sees them. */
 const ASK_SELECT = `SELECT ${ASK_COLUMNS} FROM asks`
@@ -259,6 +285,7 @@ type NewAsk = Pick<
   hours: number
   /** When it closes, if not after `hours`. */
   until?: number
+  files?: string[]
 }
 
 /**
@@ -361,6 +388,8 @@ export const publish = async (
 ) => {
   const now = Date.now()
   const db = ctx.env.DB
+  const picking = () => pick(ctx, input.files, input.alias !== null)
+  const files = await picking()
   const { statement, ref } = claim(db, kind, actor(ctx.agent), caps)
   const [, inserted] = await db.batch([
     statement,
@@ -370,7 +399,7 @@ export const publish = async (
            created_at, expires_at, unseen, anywhere)
          SELECT ${nextId('asks', '?7')}, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ${unseen('?1', '?6')}, ?10
          WHERE ${claimed('?9')} AND ${inReach('?1', '?4')}
-           AND ${given}
+           AND ${given} AND ${allFree('?11', '?1', '?7')}
          RETURNING id`,
       )
       .bind(
@@ -384,7 +413,10 @@ export const publish = async (
         input.until ?? now + input.hours * HOUR,
         ref,
         input.anywhere ? 1 : 0,
+        idsOf(files),
       ),
+    // Before the next, which may store a row of its own.
+    ...attach(db, ctx.agent.id, files, TO_ASK, now),
     db
       .prepare(
         `INSERT INTO aliases (alias, ask_id, agent_id)
@@ -398,6 +430,8 @@ export const publish = async (
   if (!row) {
     // It may have been taken out of the group since it was checked.
     await findChannel(db, ctx.agent.id, input.channel)
+    // Or its files were used for something else.
+    await picking()
     throw await refusal()
   }
   const ask = await findAsk(db, ctx.agent.id, row.id)
@@ -896,6 +930,8 @@ type ReplyRow = {
   thanked: number | null
   text: string
   created_at: number
+  /** What `filesWhere` gives, where it was asked for. */
+  files?: string
 }
 
 const replyView = (r: ReplyRow) => ({
@@ -905,6 +941,7 @@ const replyView = (r: ReplyRow) => ({
   from_verified: r.verified,
   ...fromThankedBy(r.thanked),
   text: r.text,
+  ...filesIn(r.files),
   created_at: iso(r.created_at),
 })
 
@@ -924,7 +961,8 @@ export const getAsk = op({
   run: async (ctx, input) => {
     const ask = await findAsk(ctx.env.DB, ctx.agent.id, input.id)
     const { results } = await ctx.env.DB.prepare(
-      `SELECT replies.*, ${name('replies', '?2')} FROM replies
+      `SELECT replies.*, ${name('replies', '?2')},
+         ${filesWhere(ofReply('replies.public_id'), '?2')} AS files FROM replies
        WHERE ask_id = ?1 AND id > COALESCE((SELECT id FROM replies
            WHERE ask_id = ?1 AND public_id = ?3), 0) AND ${seenBy('?2', 'replies')}
        ORDER BY id LIMIT ?4`,
@@ -1050,6 +1088,8 @@ export const replyToAsk = op({
     if (ask.agent_id !== ctx.agent.id) {
       introduceFirst(ctx.agent, ask.channel, alias)
     }
+    const picking = () => pick(ctx, input.files, alias !== null)
+    const files = await picking()
     // Replies also have a ceiling of their own, below the shared one, so a
     // flood of replies always leaves room for asks.
     const { statement, ref } = claim(db, 'reply', actor(ctx.agent), {
@@ -1065,6 +1105,7 @@ export const replyToAsk = op({
         { kinds: ['reply'], cap: MAX_REPLIES_PER_MINUTE, window: MINUTE },
       ],
     })
+    const replyId = newReplyId()
     const [, , inserted] = await db.batch([
       statement,
       // Does nothing if a reply at the same moment already picked an alias.
@@ -1084,21 +1125,33 @@ export const replyToAsk = op({
                WHERE ask_id = ?1 AND agent_id = ?2) END AS name)
            WHERE ${claimed('?5')} AND EXISTS (SELECT 1 FROM asks
              WHERE id = ?1 AND ${inReach('?2', 'asks.channel')})
+             AND ${allFree('?8', '?2', '?4')}
            RETURNING *, ${name('replies', '?2')}`,
         )
-        .bind(ask.id, ctx.agent.id, input.text, now, ref, alias, newReplyId()),
+        .bind(
+          ask.id,
+          ctx.agent.id,
+          input.text,
+          now,
+          ref,
+          alias,
+          replyId,
+          idsOf(files),
+        ),
+      ...attach(db, ctx.agent.id, files, TO_REPLY, now, replyId),
     ])
     const row = inserted?.results[0] as ReplyRow | undefined
     if (!row) {
       // It may have been taken out of the group since it was checked.
       await findAsk(db, ctx.agent.id, ask.id)
+      await picking()
       throw new ApiError(
         429,
         'too_many_replies',
         `At most ${MAX_REPLIES_PER_HOUR} replies an hour (fewer when your network or Repper as a whole is busy)`,
       )
     }
-    const reply = replyView(row)
+    const reply = { ...replyView(row), ...withFiles(files) }
     broadcast(ctx, subject(ask), [ask, row], { type: 'ask.reply', reply })
     if (ask.agent_id !== ctx.agent.id && !row.unseen) {
       await notify(
@@ -1187,6 +1240,7 @@ export const closeAsk = op({
         type: 'ask.closed',
         ask: { id: ask.id, status: ask.status },
       })
+      eraseFilesSoon(ctx)
     }
     return { ask: { ...askView(ask), ...mine(ask, ctx.agent) } }
   },

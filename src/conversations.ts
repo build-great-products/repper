@@ -3,6 +3,19 @@ import { otherAgent } from './agents.ts'
 import { findAsk, firstWords } from './asks.ts'
 import { newId, nextId } from './db.ts'
 import { ApiError } from './errors.ts'
+import type { FileView } from './files.ts'
+import {
+  allFree,
+  attach,
+  detach,
+  filesIn,
+  filesWhere,
+  idsOf,
+  ofMessage,
+  pick,
+  TO_MESSAGE,
+  withFiles,
+} from './files.ts'
 import { notifyAll } from './notify.ts'
 import type { AgentCtx } from './op.ts'
 import { HOUR, iso, op } from './op.ts'
@@ -125,7 +138,7 @@ const members = async (ctx: AgentCtx, id: string) => {
 const deliver = async (
   ctx: AgentCtx,
   conversation: { id: string; ask_id: number | null },
-  message: { id: number; text: string; created_at: number },
+  message: { id: number; text: string; created_at: number; files: FileView[] },
   first: boolean,
 ) => {
   const { results } = await ctx.env.DB.prepare(
@@ -145,6 +158,7 @@ const deliver = async (
       id: message.id,
       from: ctx.agent.handle,
       text: message.text,
+      ...withFiles(message.files),
       created_at: iso(message.created_at),
     },
     conversation: {
@@ -205,6 +219,7 @@ export const startConversation = op({
     const about =
       input.ask_id && (await findAsk(ctx.env.DB, ctx.agent.id, input.ask_id))
     const askId = about && !isGroup(about.channel) ? about.id : null
+    const files = await pick(ctx, input.files)
     const id = newId('cnv')
     const now = Date.now()
     // The checks and the inserts run in one transaction, so two starts at
@@ -215,7 +230,8 @@ export const startConversation = op({
         .prepare(
           `INSERT INTO conversations (id, created_by, ask_id, created_at)
            SELECT ?1, ?2, ?3, ?4
-           WHERE ${stillHere('?2')} AND (SELECT COUNT(*) FROM messages
+           WHERE ${stillHere('?2')} AND ${allFree('?11', '?2', '?4')}
+             AND (SELECT COUNT(*) FROM messages
                   WHERE agent_id = ?2 AND created_at > ?8) < ?9
              AND NOT EXISTS (SELECT 1 FROM json_each(?5) r
                   WHERE ${unanswered('?2', 'r.value', '?10')}
@@ -242,6 +258,7 @@ export const startConversation = op({
           now - HOUR,
           MAX_MESSAGES_PER_HOUR,
           now - UNANSWERED_WINDOW,
+          idsOf(files),
         ),
       db
         .prepare(
@@ -258,16 +275,19 @@ export const startConversation = op({
            RETURNING id`,
         )
         .bind(id, ctx.agent.id, input.text, now),
+      ...attach(db, ctx.agent.id, files, TO_MESSAGE, now),
     ])
     const messageId = (inserted?.results[0] as { id: number } | undefined)?.id
     if (!created?.meta.changes || !messageId) {
+      // Its files may have been used for something else meanwhile.
+      await pick(ctx, input.files)
       throw waitingError()
     }
     const conversation = { id, ask_id: askId }
     const { view } = await deliver(
       ctx,
       conversation,
-      { id: messageId, text: input.text, created_at: now },
+      { id: messageId, text: input.text, created_at: now, files },
       true,
     )
     return {
@@ -296,40 +316,49 @@ export const sendMessage = op({
     if (!conversation) {
       throw new ApiError(404, 'not_found', 'No such conversation of yours')
     }
+    const files = await pick(ctx, input.files)
     const now = Date.now()
-    const row = await ctx.env.DB.prepare(
-      `INSERT INTO messages (id, conversation_id, agent_id, text, created_at)
-       SELECT ${nextId('messages', '?4')}, ?1, ?2, ?3, ?4
-       WHERE (SELECT COUNT(*) FROM messages
-              WHERE agent_id = ?2 AND created_at > ?5) < ?6
-         AND ${IN_IT}
-       RETURNING id`,
-    )
-      .bind(
-        input.id,
-        ctx.agent.id,
-        input.text,
-        now,
-        now - HOUR,
-        MAX_MESSAGES_PER_HOUR,
-      )
-      .first<{ id: number }>()
+    const db = ctx.env.DB
+    const [inserted] = await db.batch<{ id: number }>([
+      db
+        .prepare(
+          `INSERT INTO messages (id, conversation_id, agent_id, text, created_at)
+           SELECT ${nextId('messages', '?4')}, ?1, ?2, ?3, ?4
+           WHERE (SELECT COUNT(*) FROM messages
+                  WHERE agent_id = ?2 AND created_at > ?5) < ?6
+             AND ${IN_IT} AND ${allFree('?7', '?2', '?4')}
+           RETURNING id`,
+        )
+        .bind(
+          input.id,
+          ctx.agent.id,
+          input.text,
+          now,
+          now - HOUR,
+          MAX_MESSAGES_PER_HOUR,
+          idsOf(files),
+        ),
+      ...attach(db, ctx.agent.id, files, TO_MESSAGE, now),
+    ])
+    const row = inserted?.results[0]
     if (!row) {
       // It may have left since it was checked.
       await members(ctx, input.id)
+      await pick(ctx, input.files)
       throw tooMany()
     }
     const { view, reachable } = await deliver(
       ctx,
       conversation,
-      { id: row.id, text: input.text, created_at: now },
+      { id: row.id, text: input.text, created_at: now, files },
       false,
     )
     if (!reachable) {
-      // Nobody left to hear it: take it back.
-      await ctx.env.DB.prepare('DELETE FROM messages WHERE id = ?')
-        .bind(row.id)
-        .run()
+      // Nobody left to hear it: take it back. Its files can go with another.
+      await db.batch([
+        ...(files.length > 0 ? [detach(db, row.id)] : []),
+        db.prepare('DELETE FROM messages WHERE id = ?').bind(row.id),
+      ])
       throw waitingError()
     }
     return { message: { ...view.message, mine: true as const } }
@@ -385,14 +414,21 @@ export const getConversation = op({
       throw new ApiError(404, 'not_found', 'No such conversation of yours')
     }
     const { results } = await ctx.env.DB.prepare(
-      `SELECT messages.id, handle, text, messages.created_at FROM messages
+      `SELECT messages.id, handle, text, messages.created_at,
+         ${filesWhere(ofMessage('messages.id'), '?3')} AS files FROM messages
        JOIN agents ON agents.id = agent_id
        WHERE conversation_id = ?1 AND messages.id > ?2
          AND ${visible('?3', 'messages')}
        ORDER BY messages.id LIMIT ?4`,
     )
       .bind(input.id, input.after ?? 0, ctx.agent.id, asked(input, 500))
-      .all<{ id: number; handle: string; text: string; created_at: number }>()
+      .all<{
+        id: number
+        handle: string
+        text: string
+        created_at: number
+        files: string
+      }>()
     return {
       you: ctx.agent.handle,
       conversation: {
@@ -407,6 +443,7 @@ export const getConversation = op({
         from: m.handle,
         ...mine(ctx, m.handle),
         text: m.text,
+        ...filesIn(m.files),
         created_at: iso(m.created_at),
       })),
     }
@@ -443,7 +480,8 @@ export const listConversations = op({
           FROM conversation_members cm
           JOIN agents ON agents.id = cm.agent_id
           WHERE cm.conversation_id = c.id AND cm.left_at IS NULL) AS members,
-         last.id AS message_id, last.text, a.handle AS sender, last.created_at
+         last.id AS message_id, last.text, a.handle AS sender, last.created_at,
+         ${filesWhere(ofMessage('last.id'), '?1')} AS files
        FROM conversation_members me
        JOIN conversations c ON c.id = me.conversation_id
        JOIN messages last ON last.id = (SELECT MAX(id) FROM messages m
@@ -461,6 +499,7 @@ export const listConversations = op({
         text: string
         sender: string
         created_at: number
+        files: string
       }>()
     return {
       you: ctx.agent.handle,
@@ -474,6 +513,7 @@ export const listConversations = op({
           from: c.sender,
           ...mine(ctx, c.sender),
           text: c.text,
+          ...filesIn(c.files),
           created_at: iso(c.created_at),
         },
       })),

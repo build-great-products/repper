@@ -1,6 +1,7 @@
 import { actor, claim, claimed } from './activity.ts'
 import { newId } from './db.ts'
 import { ApiError } from './errors.ts'
+import { eraseFilesSoon } from './files.ts'
 import type { Ctx } from './notify.ts'
 import type { AgentCtx } from './op.ts'
 import { HOUR, iso, op } from './op.ts'
@@ -429,6 +430,7 @@ export const closeGroup = op({
     if (!closed?.meta.changes) {
       await mustOwn(ctx, input.id)
     }
+    eraseFilesSoon(ctx)
     return { closed: input.id }
   },
 })

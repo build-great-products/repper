@@ -386,10 +386,12 @@ const reports = (db: D1Database, me: string): Read<Report> => {
       await db
         .prepare(
           `SELECT n.nth AS id, r.created_at AS at, r.target, r.reason,
-             CASE WHEN asks.id IS NOT NULL OR NOT (
-               r.target GLOB 'ask [0-9]*' OR r.target GLOB 'reply [0-9]*')
+             CASE WHEN asks.id IS NOT NULL OR fr.message_id IS NOT NULL OR NOT (
+               r.target GLOB 'ask [0-9]*' OR r.target GLOB 'reply [0-9]*'
+               OR r.target GLOB 'file *')
                THEN r.note END AS note,
              CASE
+               WHEN fr.id IS NOT NULL THEN NULL
                WHEN replies.id IS NOT NULL THEN
                  CASE WHEN ${seenBy('?1', 'asks')} AND ${seenBy('?1', 'replies')}
                  THEN replies.text END
@@ -409,7 +411,10 @@ const reports = (db: D1Database, me: string): Read<Report> => {
              FROM reports WHERE reporter_id = ?1) n
            CROSS JOIN reports r ON r.id = n.id
            LEFT JOIN replies ON replies.public_id = ${number('reply')}
-           LEFT JOIN asks ON asks.id = COALESCE(replies.ask_id, ${number('ask')})
+           LEFT JOIN files fr ON r.target GLOB 'file *'
+             AND fr.id = substr(r.target, 6)
+           LEFT JOIN asks ON asks.id
+             = COALESCE(replies.ask_id, fr.ask_id, ${number('ask')})
            LEFT JOIN messages m ON m.id = ${number('message')}
            LEFT JOIN thanks t ON t.id = ${number('thanks')}
            LEFT JOIN agents ta ON ta.id = t.agent_id

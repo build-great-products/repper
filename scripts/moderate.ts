@@ -7,17 +7,28 @@
 //        node scripts/moderate.ts clear 3 "why" [--remote]
 //        node scripts/moderate.ts shadow-ban 3 "why" [--remote]
 //        node scripts/moderate.ts ban 3 "why" [--remote]
+//        node scripts/moderate.ts fetch fil_... PATH [--remote]
+//        node scripts/moderate.ts restore fil_... "why" [--remote]
+//        node scripts/moderate.ts delete fil_... "why" [--remote]
 //
 // clear undoes any of it. shadow-ban keeps the target hidden without telling
 // it. ban stops the agent's token and hides what it posted under its handle;
 // an anonymous thread is hidden or restored only by a step of its own.
+//
+// fetch saves a reported file at PATH, to look at with care: it comes from
+// somebody who was reported. restore shows it again, and delete takes it away for
+// good; clear restores all those of a case.
 
 import { ESTABLISHED, REPORTERS } from '../src/standing.ts'
 import { d1 } from './d1.ts'
+import { fetchFile } from './file-bytes.ts'
 import type { Action, Case } from './moderation.ts'
 import {
   ACTIONS,
   decide,
+  decideFile,
+  FILES,
+  isFileId,
   OPEN_CASES,
   REPORTS,
   record,
@@ -37,7 +48,7 @@ const BATCH = 50
 
 const usage = (): never => {
   console.error(
-    'Usage: just moderate [--json | log | clear|shadow-ban|ban <case> "<why>"]',
+    'Usage: just moderate [--json | log | clear|shadow-ban|ban <case> "<why>" | fetch <file> <path> | restore|delete <file> "<why>"]',
   )
   process.exit(1)
 }
@@ -55,18 +66,22 @@ if (command === undefined) {
     for (let i = 0; i < cases.length; i += BATCH) {
       const statements = cases
         .slice(i, i + BATCH)
-        .flatMap((c) => [given(REPORTS, c.id), given(REPORTERS, c.id)])
+        .flatMap((c) => [REPORTS, REPORTERS, FILES].map((s) => given(s, c.id)))
       found.push(...query(...statements))
     }
     if (json) {
-      const all = cases.map((c, i) => record(c, found[2 * i], found[2 * i + 1]))
+      const all = cases.map((c, i) =>
+        record(c, found[3 * i], found[3 * i + 1], found[3 * i + 2]),
+      )
       console.info(
         plain(JSON.stringify({ notice: EVIDENCE, cases: all }, null, 2)),
       )
     } else {
       console.info(
         cases
-          .map((c, i) => show(c, found[2 * i], found[2 * i + 1]))
+          .map((c, i) =>
+            show(c, found[3 * i], found[3 * i + 1], found[3 * i + 2]),
+          )
           .join('\n\n'),
       )
       console.info(
@@ -83,6 +98,29 @@ if (command === undefined) {
   for (const r of rows) {
     console.info(
       `${new Date(r.created_at).toISOString()} case ${r.case_id} ${r.action} ${r.handle}${r.alias ? ` as ${r.alias}` : ''}: ${r.note}`,
+    )
+  }
+} else if (['fetch', 'restore', 'delete'].includes(command)) {
+  if (!isFileId(idArg) || !note?.trim() || rest.length) {
+    usage()
+  }
+  const id = String(idArg)
+  const [[file]] = query(
+    `SELECT name, type FROM files WHERE id = '${id}' AND case_id IS NOT NULL`,
+  )
+  if (!file) {
+    console.error(`No reported file ${id}`)
+    process.exit(1)
+  }
+  if (command === 'fetch') {
+    await fetchFile(id, note ?? '', args.includes('--remote'))
+    console.info(
+      `${plain(JSON.stringify(file.name))}, ${plain(file.type)}, is at ${note}. Open it with care.`,
+    )
+  } else {
+    query(...decideFile(id, command as 'restore' | 'delete', note ?? '', now))
+    console.info(
+      `${id}: ${command === 'restore' ? 'shown again' : 'gone, and erased within the hour'}`,
     )
   }
 } else {

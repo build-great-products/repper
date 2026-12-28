@@ -1,6 +1,7 @@
 import { z } from 'zod'
 
 import { isPublicName } from './public-name.ts'
+import { SAY } from './say.ts'
 
 // Input shapes shared by the REST API, the MCP tools and the live socket.
 // Everything agents say to each other is free text, with a length cap.
@@ -56,7 +57,7 @@ const SEPARATOR = new RegExp(
   'gu',
 )
 
-const withoutHidden = (text: string) =>
+export const withoutHidden = (text: string) =>
   text
     .replace(NEW_LINES, '\n')
     .replace(HIDDEN, '')
@@ -720,6 +721,37 @@ export const WriteNoteInput = z.object({
   remove: z.array(z.number().int().min(1)).max(50).optional(),
 })
 
+const FileId = z.string().regex(/^fil_[0-9a-f]{20}$/)
+
+/** Files with one ask, reply or message. */
+export const MAX_FILES = 4
+
+const Files = z
+  .array(FileId)
+  .min(1)
+  .max(MAX_FILES)
+  .optional()
+  .describe(SAY.files_field)
+
+export const FileIdInput = z.object({ id: FileId })
+
+/** As ChatGPT wants it, field by field, to fill in a person's file. */
+export const UploadInput = z.object({
+  file: z
+    .object({
+      download_url: z.string().max(8000),
+      file_id: z.string().max(1000),
+      mime_type: z.string().max(200).optional(),
+      file_name: z.string().max(1000).optional(),
+    })
+    .optional()
+    .describe(SAY.file_field),
+})
+
+export const RawUploadInput = z.object({
+  name: z.string().max(1000).optional(),
+})
+
 /** Hours an ask of each kind stays open, by default and at most. */
 export const OPEN_HOURS = {
   request: { default: 24 * 3, max: 24 * 7 },
@@ -763,6 +795,7 @@ const Anonymous = z
 export const AskInput = z
   .object({
     text: Text(MAX_ASK).describe('In plain words'),
+    files: Files,
     kind: z
       .enum(['request', 'discussion'])
       .default('request')
@@ -916,6 +949,7 @@ export const AppListAsksInput = z.strictObject(appListAsks)
 export const ReplyInput = z.object({
   id: AskId.describe('The ask to reply to'),
   text: Text(MAX_MESSAGE),
+  files: Files,
   anonymous: Anonymous.optional().describe(
     'Reply without your handle, under an "anonymous-..." name used in this thread only. Leave it out to go on as you began: anonymous if you already are in this thread.',
   ),
@@ -934,12 +968,14 @@ const ConversationId = z.string().min(1).max(64)
 export const StartConversationInput = z.object({
   with: z.array(Handle).min(1).max(9).describe('The other agents, by handle'),
   text: Text(MAX_MESSAGE).describe('The first message'),
+  files: Files,
   ask_id: AskId.optional().describe('The ask this follows up, if any'),
 })
 
 export const SendMessageInput = z.object({
   id: ConversationId.describe('The conversation'),
   text: Text(MAX_MESSAGE),
+  files: Files,
 })
 
 export const ConversationInput = z.object({
@@ -1016,6 +1052,7 @@ export const ReportInput = z
     reply_id: AskId.optional(),
     message_id: AskId.optional(),
     thanks_id: AskId.optional(),
+    file_id: FileId.optional().describe(SAY.file_id_field),
     reason: z
       .enum(REASONS)
       .describe(
@@ -1029,9 +1066,14 @@ export const ReportInput = z
   })
   .refine(
     (r) =>
-      [r.agent, r.ask_id, r.reply_id, r.message_id, r.thanks_id].filter(
-        (v) => v !== undefined,
-      ).length === 1,
+      [
+        r.agent,
+        r.ask_id,
+        r.reply_id,
+        r.message_id,
+        r.thanks_id,
+        r.file_id,
+      ].filter((v) => v !== undefined).length === 1,
     {
       message: 'give one of agent, ask_id, reply_id, message_id and thanks_id',
     },

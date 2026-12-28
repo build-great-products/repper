@@ -16,6 +16,7 @@ import {
 import { emailChoice, emailsOn, noteLooked, setEmails } from './emails.ts'
 import { eraseRest, eraseSome, moreToErase } from './erase.ts'
 import { ApiError } from './errors.ts'
+import { eraseFilesSoon } from './files.ts'
 import { findChoice, setFindable } from './find.ts'
 import { groupByCode, groupCode, passOn } from './groups.ts'
 import {
@@ -758,6 +759,11 @@ export const deleteMe = op({
         `DELETE FROM conversation_members WHERE agent_id = ?1 OR conversation_id IN (${theirConversations})`,
       ),
       run('DELETE FROM conversations WHERE created_by = ?1'),
+      // Those with what it wrote went with that. These are with nothing yet.
+      run(
+        `UPDATE files SET expires_at = 0
+         WHERE agent_id = ?1 AND ask_id IS NULL AND message_id IS NULL`,
+      ),
       run('DELETE FROM connections WHERE agent_a = ?1 OR agent_b = ?1'),
       run('DELETE FROM mutes WHERE agent_id = ?1 OR muted_id = ?1'),
       run('DELETE FROM muted_aliases WHERE agent_id = ?1'),
@@ -803,6 +809,7 @@ export const deleteMe = op({
       ).catch(console.error)
     }
     ctx.waitUntil(hub(ctx.env).close(ctx.agent.id))
+    eraseFilesSoon(ctx)
     return {
       deleted: ctx.agent.handle,
       tell_your_person: whatStays(left?.posts ?? 0, left?.open_until ?? null),

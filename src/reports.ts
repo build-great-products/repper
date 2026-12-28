@@ -2,6 +2,8 @@ import type { z } from 'zod'
 import { actor, claim, claimed } from './activity.ts'
 import { authorNamed } from './agents.ts'
 import { ApiError } from './errors.ts'
+import { findFile } from './file-ops.ts'
+import { filesOn, hideFiles, ofAsk, ofMessage, ofReply } from './files.ts'
 import type { AgentCtx } from './op.ts'
 import { HOUR, op } from './op.ts'
 import { ReportOutput } from './responses.ts'
@@ -46,6 +48,18 @@ const findTarget = async (
   }
   const db = ctx.env.DB
   const me = ctx.agent.id
+  if (input.file_id) {
+    const file = await findFile(db, me, input.file_id)
+    if (file.agent_id === me) {
+      throw new ApiError(400, 'invalid_input', 'That is yours')
+    }
+    return {
+      id: file.agent_id,
+      alias: file.alias,
+      what: `file ${file.id}`,
+      text: `${file.name} (${file.type}, ${file.size} bytes)`,
+    }
+  }
   const [kind, id, query] = input.ask_id
     ? [
         'ask',
@@ -105,6 +119,20 @@ const findTarget = async (
     text: row.text,
   }
 }
+
+/** SQL: the files `f` that a report is about, and the id (?1) they go by. */
+const filesOf = (
+  input: z.output<typeof ReportInput>,
+): [which: string, id: string | number] | null =>
+  input.file_id
+    ? ['f.id = ?1', input.file_id]
+    : input.ask_id
+      ? [ofAsk('?1'), input.ask_id]
+      : input.reply_id
+        ? [ofReply('?1'), input.reply_id]
+        : input.message_id
+          ? [ofMessage('?1'), input.message_id]
+          : null
 
 /** Hides an unverified agent if the reports in its case weigh enough. */
 const limitIfDue = async (db: D1Database, caseId: number, agentId: string) => {
@@ -190,6 +218,10 @@ export const report = op({
       )
     }
     const caseId = (found?.results[0] as { id: number } | undefined)?.id
+    const files = filesOf(input)
+    if (caseId && files && filesOn(ctx.env)) {
+      await hideFiles(ctx, caseId, ...files)
+    }
     // Anonymous words are never hidden by reports alone: only verified
     // agents can write them.
     if (caseId && !target.alias) {

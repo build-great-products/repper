@@ -5,6 +5,7 @@ declare global {
     interface Env {
       TEST_MIGRATIONS: D1Migration[]
       UPGRADE_DB: D1Database
+      TEST_FILES: R2Bucket
     }
   }
 }

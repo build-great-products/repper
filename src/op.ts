@@ -63,6 +63,13 @@ export type Op = {
   /** Has a field `email_me`, for where Repper sends emails (`asSetUp` in
    * src/ops.ts). */
   emails?: boolean
+  /** What else MCP clients are told of it, by their own names for things. */
+  meta?: Record<string, unknown>
+  /** A picture that goes with its answer over MCP. */
+  picture?: (
+    ctx: Ctx,
+    result: never,
+  ) => Promise<{ data: string; mimeType: string } | null>
   /** What is different for an app that signed in: it isn't asked for what it
    * needn't know, nor given it. */
   forApps?: {

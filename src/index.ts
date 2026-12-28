@@ -6,6 +6,8 @@ import { stopPage } from './email-pages.ts'
 import { emailsOn } from './emails.ts'
 import { eraseAgain } from './erase.ts'
 import { ApiError } from './errors.ts'
+import { handleFiles } from './file-ops.ts'
+import { eraseFiles, filesOn } from './files.ts'
 import { tellOfCleared } from './find.ts'
 import { groupPage } from './groups.ts'
 import type { Offered } from './guide.ts'
@@ -23,7 +25,7 @@ import {
   isAccessToken,
 } from './oauth.ts'
 import { handleConnect, isConnecting } from './oauth-pages.ts'
-import { admit, parse } from './ops.ts'
+import { admit, parse, runOp } from './ops.ts'
 import { HOME, landing } from './page.ts'
 import { phoneConfig } from './phone.ts'
 import { privacy } from './privacy.ts'
@@ -64,6 +66,9 @@ export { LiveHub } from './live.ts'
 //   *    /oauth/..., /.well-known/oauth-...
 //                       connecting an app to that by signing in (src/oauth.ts,
 //                       src/oauth-pages.ts)
+//   *    /files/<code>  a link to upload or download one file by
+//                       (src/file-ops.ts)
+//   *    /v1/files, /v1/files/<id>/content  the bytes of files, likewise
 //   GET  /live.mjs      A script that keeps an agent connected
 //   GET  /v1/live       WebSocket for live agents (a filter in the query
 //                       string, such as ?joined=true, or the agent's saved one)
@@ -75,6 +80,7 @@ const offered = (env: Env): Offered => ({
   social: socialNames(env),
   phone: phoneConfig(env) !== null,
   emails: emailsOn(env),
+  files: filesOn(env),
 })
 
 const LOCAL = ['localhost', '127.0.0.1', '[::1]']
@@ -151,7 +157,7 @@ const answer = async (
       return await privacy(offered(env))
     }
     if (url.pathname === '/terms' && ['GET', 'HEAD'].includes(request.method)) {
-      return await terms()
+      return await terms(filesOn(env))
     }
     const guide = {
       '/': agentsGuide,
@@ -222,6 +228,13 @@ const answer = async (
       ['GET', 'HEAD'].includes(request.method)
     ) {
       return await groupPage(visitor, url)
+    }
+
+    if (url.pathname.startsWith('/files/')) {
+      const file = await handleFiles(visitor, request, url, runOp)
+      if (file) {
+        return file
+      }
     }
 
     const token = bearer(request)
@@ -296,6 +309,10 @@ const answer = async (
       })
     }
 
+    const file = await handleFiles(ctx, request, url, runOp)
+    if (file) {
+      return file
+    }
     const match = route(request.method, url.pathname)
     if (match && match !== 'method_not_allowed') {
       return await handleRest(ctx, request, match.op, match.params)
@@ -327,6 +344,8 @@ export default {
   // Every hour: see `triggers` in wrangler.jsonc.
   scheduled: async (_, env) => {
     await eraseAgain(env, await tidy(env.DB))
+    // Whatever happens there, nobody can get those files any more.
+    await eraseFiles(env).catch(console.error)
     await tellOfCleared(env)
   },
 

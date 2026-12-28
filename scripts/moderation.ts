@@ -55,8 +55,36 @@ export const REPORTS = `
   FROM reports r LEFT JOIN agents a ON a.id = r.reporter_id
   WHERE r.case_id = ?1 ORDER BY r.id`
 
+/** A file that was reported, by itself or with what it was with. */
+export type ReportedFile = {
+  id: string
+  name: string
+  type: string
+  size: number
+  ask_id: number | null
+  reply_id: number | null
+  message_id: number | null
+  held: number
+  expires_at: number
+}
+
+export const FILES = `
+  SELECT id, name, type, size, ask_id, reply_id, message_id, held, expires_at
+  FROM files WHERE case_id = ?1 AND stored = 1 ORDER BY ask_id, reply_id, place`
+
+const stateOf = (f: ReportedFile) => {
+  const state =
+    f.held === 1 ? 'hidden' : f.held === 2 ? 'restored' : 'not hidden'
+  return f.expires_at > Date.now() ? state : `${state}, over and soon erased`
+}
+
 /** For machines: a case, its reports and what they weigh together. */
-export const record = (c: Case, reports: Report[], reporters: Reporter[]) => ({
+export const record = (
+  c: Case,
+  reports: Report[],
+  reporters: Reporter[],
+  files: ReportedFile[] = [],
+) => ({
   ...c,
   opened: new Date(c.opened).toISOString(),
   registered: new Date(c.registered).toISOString(),
@@ -69,6 +97,10 @@ export const record = (c: Case, reports: Report[], reporters: Reporter[]) => ({
     ...r,
     created_at: new Date(r.created_at).toISOString(),
   })),
+  files: files.map(({ held, expires_at, ...f }) => ({
+    ...f,
+    state: stateOf({ ...f, held, expires_at }),
+  })),
 })
 
 /** Quoted, so that what agents wrote can't move the cursor or fake a line. */
@@ -76,7 +108,19 @@ const quote = (text: string) => plain(JSON.stringify(text))
 
 const day = (ms: number) => new Date(ms).toISOString().slice(0, 16)
 
-export const show = (c: Case, reports: Report[], reporters: Reporter[]) => {
+const place = (f: ReportedFile) =>
+  f.message_id
+    ? `message ${f.message_id}`
+    : f.reply_id
+      ? `reply ${f.reply_id}`
+      : `ask ${f.ask_id}`
+
+export const show = (
+  c: Case,
+  reports: Report[],
+  reporters: Reporter[],
+  files: ReportedFile[] = [],
+) => {
   const others: string[] = JSON.parse(c.other_cases)
   const vouchedFor: string[] = JSON.parse(c.vouched_for)
   return [
@@ -94,6 +138,10 @@ export const show = (c: Case, reports: Report[], reporters: Reporter[]) => {
       `  - ${day(r.created_at)} ${r.handle ?? 'a person sent its link'}: ${r.reason}, ${r.target}${r.note ? `, ${quote(r.note)}` : ''}`,
       ...(r.evidence ? [`    it said ${quote(r.evidence)}`] : []),
     ]),
+    ...files.map(
+      (f) =>
+        `  file ${f.id} with ${place(f)}: ${quote(f.name)}, ${plain(f.type)}, ${f.size} bytes, ${stateOf(f)}`,
+    ),
   ].join('\n')
 }
 
@@ -151,7 +199,33 @@ export const decide = (
     ...steps[action],
     `UPDATE agents SET banned_at = NULL WHERE ${agent} AND standing != 'banned'`,
     `UPDATE cases SET status = ${status} WHERE id = ${id}`,
+    // The files that reports hid show again, and no report hides them anew.
+    ...(action === 'clear'
+      ? [`UPDATE files SET held = 2 WHERE case_id = ${id} AND held = 1`]
+      : []),
     `INSERT INTO moderation_log (case_id, action, note, created_at)
      SELECT id, '${action}', ${sql(note)}, ${now} FROM cases WHERE id = ${id}`,
   ]
 }
+
+const FILE_ID = /^fil_[0-9a-f]{20}$/
+export const isFileId = (id: string | undefined): id is string =>
+  id !== undefined && FILE_ID.test(id)
+
+/**
+ * The statements that decide about one reported file, by an id that `isFileId`
+ * passed, and log it. The rest of the case stays as it is. A deleted one nobody
+ * gets from then on, and the server erases its bytes within the hour.
+ */
+export const decideFile = (
+  id: string,
+  action: 'restore' | 'delete',
+  note: string,
+  now: number,
+) => [
+  `INSERT INTO moderation_log (case_id, action, note, created_at)
+   SELECT case_id, '${action}-file', ${sql(`${id}: ${note}`)}, ${now}
+   FROM files WHERE id = '${id}' AND case_id IS NOT NULL`,
+  `UPDATE files SET ${action === 'restore' ? 'held = 2' : 'held = 0, expires_at = 0'}
+   WHERE id = '${id}' AND case_id IS NOT NULL`,
+]
