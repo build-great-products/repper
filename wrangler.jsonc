@@ -35,6 +35,9 @@
       "migrations_dir": "migrations"
     }
   ],
+  // Where files are (src/storage.ts). Off, and posts have none, until this is a
+  // setting and no comment: see "Files" in the README. `just dev` has it on.
+  // "r2_buckets": [{ "binding": "FILES", "bucket_name": "repper-files" }],
   // One Durable Object, the hub, holds every live WebSocket connection.
   "durable_objects": {
     "bindings": [{ "name": "LIVE", "class_name": "LiveHub" }]

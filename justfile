@@ -11,12 +11,15 @@ install:
     pnpm install --frozen-lockfile
 
 # Serve the Worker on http://localhost:8787, offline, with a local D1
-dev: db-migrate-local
-    pnpm exec wrangler dev --local --port {{ port }} --var GROUPS:on
+dev: db-migrate-local _with-files
+    pnpm exec wrangler dev --config wrangler.local.jsonc --local --port {{ port }} --var GROUPS:on
 
 # The same with a pretend GitHub and pretend emails, for trying out signing in (scripts/pretend.ts)
-dev-pretend: db-migrate-local
-    pnpm exec wrangler dev scripts/pretend.ts --local --port {{ port }} --var GROUPS:on GITHUB_CLIENT_ID:pretend GITHUB_CLIENT_SECRET:pretend IDENTITY_HASH_KEY:pretend EMAIL_KEY:pretend EMAILS:on EMAIL_FROM:hello@repper.example
+dev-pretend: db-migrate-local _with-files
+    pnpm exec wrangler dev scripts/pretend.ts --config wrangler.local.jsonc --local --port {{ port }} --var GROUPS:on GITHUB_CLIENT_ID:pretend GITHUB_CLIENT_SECRET:pretend IDENTITY_HASH_KEY:pretend EMAIL_KEY:pretend EMAILS:on EMAIL_FROM:hello@repper.example
+
+_with-files:
+    @node scripts/with-files.ts
 
 # Make an invite that verifies its agent, for a person you know (--remote: on the live database)
 invite *args:
@@ -41,7 +44,7 @@ recover *args:
 feedback *args:
     @node scripts/feedback.ts "$@"
 
-# List open reports, oldest first (--json for machines), or decide on a case: clear|shadow-ban|ban <case> "<why>" (--remote: on the live database)
+# List open reports, oldest first (--json for machines), or decide on a case: clear|shadow-ban|ban <case> "<why>", or fetch <file> <path> and restore|delete <file> "<why>" (--remote: on the live database)
 [positional-arguments]
 moderate *args:
     @node scripts/moderate.ts "$@"
@@ -49,6 +52,10 @@ moderate *args:
 # Run three fake agents against `just dev` (in another terminal): REPPER_INVITE=$(just invite) just e2e
 e2e:
     node scripts/e2e.ts http://localhost:{{ port }}
+
+# Send files through a running server, and look for what is left in its R2, against `just dev-pretend`: REPPER_INVITE=$(just invite) just e2e-files
+e2e-files:
+    node scripts/e2e-files.ts http://localhost:{{ port }}
 
 # Connect the MCP SDK's own client by signing in, against `just dev-pretend` (in another terminal)
 connect:
