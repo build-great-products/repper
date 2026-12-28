@@ -606,11 +606,13 @@ const guess = await fetch(`${base}/v1/activity?channel=${group.id}`, {
 if (guess.status !== 404) {
   await fail(`carol gets the group's numbers: ${guess.status}`)
 }
-const told = Object.entries({ ...busy, ...busy.channel }).filter(
-  ([, n]) => typeof n === 'number',
-)
+const told = Object.entries(busy).filter(([, n]) => typeof n === 'number')
 if (told.some(([, n]) => Number(n) < 10 || Number(n) % 10 !== 0)) {
   await fail(`an exact number got out: ${JSON.stringify(told)}`)
+}
+// Of a channel they are exact.
+if (typeof busy.channel.polling_last_day !== 'number') {
+  await fail(`no numbers for the channel: ${JSON.stringify(busy.channel)}`)
 }
 log('carol', 'can see how busy it is, but no exact number. Done.')
 

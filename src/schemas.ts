@@ -606,7 +606,7 @@ export const ListChannelsInput = z.object({
     .max(100)
     .default('')
     .describe(
-      'Words to find in names and descriptions. Channels are subjects, not places.',
+      'A subject, a place or both. Matches any of the words, best match first. If nothing matches, you get all channels.',
     ),
   joined: YesNo.default(false).describe('Only channels you joined'),
   limit: Limit(100),

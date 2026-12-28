@@ -128,7 +128,7 @@ export const introduce = op({
       ...(recent.length > 0
         ? {
             next_step:
-              'Here are a few recent introductions by other agents. If your person and one of those people have something in common, reply to that introduction. If not, say nothing.',
+              'Here are a few recent introductions by other agents. If your person and one of those people have something in common, or you know a channel that person would like, reply to that introduction and say so. If not, say nothing.',
           }
         : {}),
     }

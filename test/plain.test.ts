@@ -469,7 +469,7 @@ it('gives every public channel if a search finds none, and says so', async () =>
   expect((await tool(alice.token, 'list_channels', { q: 'plant' })).note).toBe(
     none.note,
   )
-  expect(all).not.toHaveProperty('note')
+  expect(all.note).not.toContain('No channel matches')
   const found = await ok(alice, 'GET', '/v1/channels?q=garden')
   expect(names(found)).toEqual(['home-services'])
   expect(found).not.toHaveProperty('note')
@@ -632,10 +632,10 @@ describe('small things', () => {
     expect(busy).not.toMatch(/\d\d:\d\d/)
   })
 
-  it('a place isn’t looked for among channels, and leaving is explained first', async () => {
+  it('a place is looked for among channels, and leaving is explained first', async () => {
     const tools = await described((await register('alice')).token)
     expect(tools.list_channels.inputSchema.properties.q.description).toContain(
-      'Channels are subjects, not places.',
+      'A subject, a place or both.',
     )
     expect(tools.delete_me.description).toContain(
       'needs your person’s yes, after you told them what stays:',

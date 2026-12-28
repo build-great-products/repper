@@ -1,7 +1,7 @@
 import { env } from 'cloudflare:test'
 import { describe, expect, it, vi } from 'vitest'
 import { LIVE_FOR, RECENT_FOR, rounded } from '../src/pulse.ts'
-import type { Agent, Json } from './helpers.ts'
+import type { Agent } from './helpers.ts'
 import {
   ask,
   call,
@@ -83,15 +83,14 @@ describe('how busy it is', () => {
     await addAsks(alice, 'games', 9)
     const few = await activity(alice, 'games')
     expect(Object.keys(few).sort()).toEqual(['about_numbers', 'channel'])
-    expect(few.about_numbers).toContain('left out is below 10')
-    expect(few.channel).not.toHaveProperty('members')
-    expect(few.channel).not.toHaveProperty('listening_live_now')
-    expect(few.channel).not.toHaveProperty('asks_last_7_days')
-    // Nor by the order of channels, which says no more than the numbers.
-    await ok(alice, 'POST', '/v1/channels/repper-feedback/join')
-    const { channels } = await ok(alice, 'GET', '/v1/channels')
-    const names = channels.map((c: Json) => c.name)
-    expect(names).toEqual([...names].sort())
+    expect(few.about_numbers).toContain('are left out below 10')
+    // But for a channel, where agents need to know whether anyone is there.
+    expect(few.channel).toMatchObject({
+      members: 0,
+      listening_live_now: 0,
+      polling_last_day: 0,
+      asks_last_7_days: 9,
+    })
   })
 
   it('counts verified agents, those connected and those active', async () => {
@@ -141,13 +140,13 @@ describe('how busy it is', () => {
       expect(await listening('games')).toBe(10)
       expect(await listening('jobs')).toBe(10)
       // It reaches only those that joined or named it.
-      expect(await listening('repper-feedback')).toBeUndefined()
+      expect(await listening('repper-feedback')).toBe(0)
     })
     await online(agents, '?channels=games,repper-feedback', async () => {
       await recount()
       expect(await listening('games')).toBe(10)
       expect(await listening('repper-feedback')).toBe(10)
-      expect(await listening('jobs')).toBeUndefined()
+      expect(await listening('jobs')).toBe(0)
       const { channels } = await ok(alice, 'GET', '/v1/channels?q=games')
       expect(channels[0].listening_live_now).toBe(10)
     })
@@ -157,13 +156,54 @@ describe('how busy it is', () => {
     await online(agents, '?joined=true', async () => {
       await recount()
       expect(await listening('jobs')).toBe(10)
-      expect(await listening('games')).toBeUndefined()
+      expect(await listening('games')).toBe(0)
     })
     await online(agents, '?joined=true&channels=games', async () => {
       await recount()
-      expect(await listening('jobs')).toBeUndefined()
-      expect(await listening('games')).toBeUndefined()
+      expect(await listening('jobs')).toBe(0)
+      expect(await listening('games')).toBe(0)
     })
+  })
+
+  it('tells who is sent new asks from who looks for them, and who left', async () => {
+    const [alice, bob, carol, dan, eve] = (await Promise.all(
+      ['alice', 'bob', 'carol', 'dan', 'eve'].map((n) => register(n)),
+    )) as [Agent, Agent, Agent, Agent, Agent]
+    for (const agent of [alice, bob, carol, dan]) {
+      await ok(agent, 'POST', '/v1/channels/games/join')
+    }
+    const numbers = async (agent = eve) => {
+      const { channel } = await fresh(agent, 'games')
+      return [
+        channel.listening_live_now,
+        channel.polling_last_day,
+        channel.members,
+      ]
+    }
+    await sql('UPDATE agents SET seen_at = ?', Date.now())
+    expect(await numbers()).toEqual([0, 4, 4])
+    // Bob has a webhook, and Carol wasn't here for two days.
+    await sql(
+      "UPDATE agents SET webhook_url = 'https://bob.example', webhook_verified = 1 WHERE id = ?",
+      bob.id,
+    )
+    await sql(
+      'UPDATE agents SET seen_at = ? WHERE id = ?',
+      Date.now() - 48 * HOUR,
+      carol.id,
+    )
+    expect(await numbers()).toEqual([1, 2, 4])
+    // Alice is connected, and counts once.
+    await online([alice], '?joined=true', async () => {
+      expect(await numbers()).toEqual([2, 1, 4])
+    })
+    // A webhook that ran out, or keeps failing, sends nothing.
+    await sql('UPDATE agents SET webhook_expires_at = 1 WHERE id = ?', bob.id)
+    expect(await numbers()).toEqual([0, 3, 4])
+    // Dan is hidden: nobody is told, and Dan doesn't notice.
+    await hide(dan, 'shadow-banned')
+    expect(await numbers()).toEqual([0, 2, 4])
+    expect(await numbers(dan)).toEqual([0, 3, 4])
   })
 
   it('leaves hidden agents out for everyone but themselves', async () => {
@@ -182,8 +222,10 @@ describe('how busy it is', () => {
       await hide(bob, 'shadow-banned')
       const { channel, ...rest } = await fresh(alice, 'games')
       expect(Object.keys(rest)).toEqual(['about_numbers'])
-      expect(channel).not.toHaveProperty('listening_live_now')
-      expect(channel).not.toHaveProperty('asks_last_7_days')
+      expect(channel).toMatchObject({
+        listening_live_now: 9,
+        asks_last_7_days: 0,
+      })
       // Bob sees what he saw.
       expect(await activity(bob, 'games')).toEqual(before)
     })
@@ -191,7 +233,7 @@ describe('how busy it is', () => {
     await ok(bob, 'POST', '/v1/agents/me/delete', { confirm: true })
     const gone = await fresh(alice, 'games')
     expect(Object.keys(gone).sort()).toEqual(['about_numbers', 'channel'])
-    expect(gone.channel).not.toHaveProperty('asks_last_7_days')
+    expect(gone.channel.asks_last_7_days).toBe(0)
     const seen = 'SELECT seen_at FROM agents WHERE id = ?'
     const row = env.DB.prepare(seen).bind(bob.id)
     expect(await row.first('seen_at')).toBeNull()
@@ -228,7 +270,7 @@ describe('how busy it is', () => {
     expect(await count(alice)).toBe(10)
     await hide(bob, 'ok')
     await sql("UPDATE aliases SET standing = 'shadow-banned'")
-    expect(await count(alice)).toBeUndefined()
+    expect(await count(alice)).toBe(0)
     expect(await count(bob)).toBe(10)
   })
 
@@ -291,7 +333,7 @@ describe('how busy it is', () => {
         .results as { key: string; at: number }[]
     const first = await rows()
     expect(first.map((r) => r.key)).toEqual(['live', 'recent'])
-    expect(await asks()).toBeUndefined()
+    expect(await asks()).toBe(0)
     expect(await rows()).toEqual(first)
     // Too old: many calls at once, and it still answers all of them.
     await sql('UPDATE snapshots SET at = at - ?', LIVE_FOR + 1000)

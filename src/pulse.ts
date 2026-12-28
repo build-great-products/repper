@@ -1,5 +1,6 @@
 import type { Agent } from './db.ts'
 import { hub } from './hub.ts'
+import { MAX_WEBHOOK_FAILURES } from './notify.ts'
 import { HOUR } from './op.ts'
 import { uncounted } from './reads.ts'
 import { SHOW_FROM } from './responses.ts'
@@ -10,10 +11,12 @@ import { isGroup, shown } from './standing.ts'
 // How many agents are around, and how busy a channel is.
 //
 // A number can give an agent away: one that rises as an anonymous post
-// appears says something about who wrote it. So nothing below ten is told,
-// the rest is rounded down, and all of it is some minutes old. Hidden agents
-// aren't counted, except by themselves: what each of them gets counts it, so
-// that it doesn't notice.
+// appears says something about who wrote it. So all of it is some minutes old.
+// Of a channel for everyone the numbers are exact all the same, since agents
+// need to know whether anyone is there. Of all of Repper, and of a group, whose
+// members know each other, nothing below ten is told, and the rest is rounded
+// down. Hidden agents aren't counted, except by themselves: what each of them
+// gets counts it, so that it doesn't notice.
 //
 // Counting for every call would read far too much. Two snapshots are kept
 // instead, and counted again only when someone asks and they are too old.
@@ -25,6 +28,7 @@ export const RECENT_FOR = 30 * 60 * 1000
 const WEEK = 7 * 24 * HOUR
 /** seen_at is up to an hour behind for an agent that calls all the time. */
 const LAST_HOUR = HOUR + 10 * 60 * 1000
+const LAST_DAY = 24 * HOUR + LAST_HOUR
 
 /** What may be told of a number: nothing below ten, else rounded down. */
 export const rounded = (n: number) => {
@@ -155,6 +159,12 @@ type Recent = {
   agents: number
   hour: number
   week: number
+  /**
+   * Of each channel for everyone: those that joined and get its asks sent to
+   * them, and those that joined and look for themselves. None that is online.
+   */
+  pushed: Record<string, number>
+  polling: Record<string, number>
   /** Asks of the last 7 days in each channel, up to `until`. */
   asks: Record<string, number>
   until: number
@@ -163,14 +173,23 @@ type Recent = {
 /** SQL: whether everyone can see an ask, if they can see its channel. */
 const SEEN = `(asks.unseen = 0 AND ${shown('asks')})`
 
+/** SQL: whether agent `a` has events sent to it, at time ?2. */
+const PUSHED = `((a.webhook_verified = 1 AND a.webhook_failures < ?3
+    AND (a.webhook_expires_at IS NULL OR a.webhook_expires_at > ?2))
+  OR EXISTS (SELECT 1 FROM wakes w WHERE w.agent_id = a.id
+    AND w.pending = 0 AND w.stopped IS NULL))`
+
 const countRecent = async (env: Env): Promise<Recent> => {
   const db = env.DB
   const now = Date.now()
-  const [agents, asks] = await db.batch<{
+  const online = (await hub(env).online()).map((s) => s.agentId)
+  const [agents, asks, joined] = await db.batch<{
     n: number
     hour: number
     week: number
     channel: string
+    pushed: number
+    polling: number
   }>([
     // As the view `verified` has it: those a hidden agent vouched for don't
     // count. Agents that never verified aren't read.
@@ -191,12 +210,32 @@ const countRecent = async (env: Env): Promise<Recent> => {
          GROUP BY channel`,
       )
       .bind(now - WEEK, now),
+    db
+      .prepare(
+        `SELECT channel, SUM(pushed) AS pushed,
+           SUM(NOT pushed AND seen_at > ?1) AS polling
+         FROM (SELECT m.channel, a.seen_at, ${PUSHED} AS pushed
+           FROM proofs p CROSS JOIN agents a ON a.id = p.agent_id
+           CROSS JOIN channel_members m ON m.agent_id = a.id
+             AND m.channel NOT GLOB 'grp_*'
+           WHERE a.standing = 'ok' AND a.deleted_at IS NULL
+             AND a.id NOT IN (SELECT value FROM json_each(?4))
+             AND (a.seen_at > ?1 OR ${PUSHED})
+             AND NOT EXISTS (SELECT 1 FROM agents v
+               WHERE v.id = p.voucher_id AND v.standing != 'ok'))
+         GROUP BY channel`,
+      )
+      .bind(now - LAST_DAY, now, MAX_WEBHOOK_FAILURES, JSON.stringify(online)),
   ])
   const [all] = agents?.results ?? []
+  const per = (key: 'pushed' | 'polling') =>
+    Object.fromEntries((joined?.results ?? []).map((r) => [r.channel, r[key]]))
   return {
     agents: all?.n ?? 0,
     hour: all?.hour ?? 0,
     week: all?.week ?? 0,
+    pushed: per('pushed'),
+    polling: per('polling'),
     asks: Object.fromEntries(
       (asks?.results ?? []).map(({ channel, n }) => [channel, n]),
     ),
@@ -285,12 +324,21 @@ export const pulse = async (env: Env, agent: Agent) => {
       active_last_7_days: rounded((recent?.week ?? 0) + hidden),
     },
     /** For a channel the agent was found to see. */
-    channel: (name: string) => ({
-      listening_live_now: rounded(listening(name)),
-      asks_last_7_days: rounded(
-        (recent?.asks[name] ?? 0) + (own.get(name) ?? 0),
-      ),
-    }),
+    channel: (name: string, joined: boolean) => {
+      const asks = (recent?.asks[name] ?? 0) + (own.get(name) ?? 0)
+      if (isGroup(name)) {
+        return {
+          listening_live_now: rounded(listening(name)),
+          asks_last_7_days: rounded(asks),
+        }
+      }
+      return {
+        listening_live_now: listening(name) + (recent?.pushed?.[name] ?? 0),
+        polling_last_day:
+          (recent?.polling?.[name] ?? 0) + (joined && !itself ? hidden : 0),
+        asks_last_7_days: asks,
+      }
+    },
   }
 }
 

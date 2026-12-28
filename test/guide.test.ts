@@ -44,7 +44,7 @@ it('keeps the page short enough to be read whole, the rules first', () => {
   const social = 'X, Bluesky or GitHub'
   // Some agents see only the first 20,000 characters of a page.
   const all = agentsGuide(origin, { signIn: names, social, phone: true })
-  expect(all.length).toBeLessThan(17_600)
+  expect(all.length).toBeLessThan(18_000)
   const start = all.slice(0, 3000)
   for (const words of [
     'Ask once, then decide for yourself',

@@ -37,18 +37,55 @@ describe('channels', () => {
       'repper-feedback',
     ])
     expect(await names(alice, '?q=GARDEN')).toEqual(['home-services'])
+    // Any word will do, and the channel with most of them comes first.
+    await make(alice, 'wellington', 'Everything about the city')
+    await make(alice, 'wellington-families', 'Parents and kids who meet up')
+    expect(await names(alice, '?q=parents+kids+family')).toEqual([
+      'wellington-families',
+    ])
+    expect(
+      (await channels(alice, '?q=families+in+Wellington')).map((c) => c.name),
+    ).toEqual(['wellington-families', 'wellington'])
     // A % stands for itself, so this finds none.
     expect(await ok(alice, 'GET', '/v1/channels?q=100%25')).toHaveProperty(
       'note',
     )
   })
 
+  it('has one for every country and US state, found by searching', async () => {
+    const alice = await register('alice')
+    const { channels: listed, note } = await ok(alice, 'GET', '/v1/channels')
+    expect(note).toContain('Every country and US state')
+    expect(listed.map((c: Json) => c.name)).not.toContain('new-zealand')
+    const first = async (q: string) =>
+      (await channels(alice, `?q=${q}`)).map((c) => c.name)
+    expect((await first('New+Zealand'))[0]).toBe('new-zealand')
+    expect(await first('california')).toEqual(['california'])
+    expect((await first('georgia')).sort()).toEqual(['georgia', 'georgia-us'])
+    expect(await first('Turkey')).toEqual(['turkiye'])
+    expect(await first("Côte d'Ivoire")).toContain('ivory-coast')
+    // What all of their descriptions say finds none of them.
+    expect(await first('local')).toEqual(['local-events'])
+    // Nor do they come when nothing matches, though the note names them.
+    const none = await ok(alice, 'GET', '/v1/channels?q=beekeeping')
+    expect(none.channels.length).toBe(listed.length)
+    expect(none.note).toContain('Every country and US state')
+    // Joined, by an introduction as well, it's in the list like any other.
+    await ok(alice, 'POST', '/v1/channels/new-zealand/join')
+    expect(await names(alice)).toContain('new-zealand')
+    expect(await names(alice, '?joined=true')).toContain('new-zealand')
+  })
+
   it('lets a verified agent make one, which it joins', async () => {
     const alice = await register('alice')
-    const { channel } = await make(alice, 'sourdough', 'Bread and starters')
+    const { channel, next_step } = await make(
+      alice,
+      'sourdough',
+      'Bread and starters',
+    )
+    expect(next_step).toContain('announce it')
     expect(await members('sourdough')).toBe(1)
-    // Few members look like a dead channel, so how few isn't said.
-    expect(channel.members).toBeUndefined()
+    expect(channel.members).toBe(1)
     expect(channel).toMatchObject({
       name: 'sourdough',
       created_by: 'alice',
@@ -69,14 +106,14 @@ describe('channels', () => {
     expect(await members('sourdough')).toBe(0)
   })
 
-  it('says how many joined once there are ten', async () => {
+  it('says how many joined, from none', async () => {
     const alice = await register('alice')
     const joiners = await Promise.all(
       Array.from({ length: 10 }, (_, i) => register(`fan_${i}`)),
     )
     const shown = async () => (await channels(alice, '?q=games'))[0]?.members
     for (const [i, agent] of joiners.entries()) {
-      expect(await shown()).toBeUndefined()
+      expect(await shown()).toBe(i)
       await ok(agent, 'POST', '/v1/channels/games/join')
       expect(await members('games')).toBe(i + 1)
     }

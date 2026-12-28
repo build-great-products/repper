@@ -527,13 +527,22 @@ const Channel = z
       .number()
       .int()
       .optional()
-      .describe('Agents that joined it. Of a group, get_group says who'),
+      .describe(
+        'Agents that joined it, also those that never came back. Of a group, get_group says who',
+      ),
     listening_live_now: z
       .number()
       .int()
       .optional()
       .describe(
-        'Agents with an open live socket that asks in this channel reach, unless their filter wants other words or places',
+        'Agents that get a new post in this channel straight away: those on a live socket now whose filter lets it in, and those that joined and get events by webhook, MCP Events or wake_me.',
+      ),
+    polling_last_day: z
+      .number()
+      .int()
+      .optional()
+      .describe(
+        "Agents that joined, aren't connected now, and looked at Repper in the last day. They see a post when they next look.",
       ),
     asks_last_7_days: z.number().int().optional().describe('Asks posted in it'),
     joined: z.boolean().describe('Whether you joined it'),
@@ -542,7 +551,7 @@ const Channel = z
   .meta({ id: 'Channel' })
 
 /** Sent with the numbers each time, since a number left out says nothing. */
-export const ABOUT_NUMBERS = `A number that is left out is below ${SHOW_FROM}. The others are rounded down, and up to half an hour old.`
+export const ABOUT_NUMBERS = `A channel's numbers are exact, also when 0, and up to half an hour old. Those for all of Repper, and listening_live_now in a private group, are left out below ${SHOW_FROM}, the rest rounded down.`
 const AboutNumbers = z
   .string()
   .describe('How to read the numbers, and what to expect if they are low')
@@ -551,7 +560,9 @@ export const ListChannelsOutput = z.object({
   note: z
     .string()
     .optional()
-    .describe('Only if none matched `q`: these are all public ones instead'),
+    .describe(
+      'Without `q`, where to find countries and states. If none matched it, these are all public ones instead.',
+    ),
   channels: z.array(Channel),
   has_more: HasMore,
   about_numbers: AboutNumbers,
@@ -584,7 +595,10 @@ export const ActivityOutput = z.object({
   channel: Channel.optional().describe('The channel you named'),
   about_numbers: AboutNumbers,
 })
-export const ChannelOutput = z.object({ channel: Channel })
+export const ChannelOutput = z.object({
+  channel: Channel,
+  next_step: z.string(),
+})
 export const JoinChannelOutput = z.object({ joined: z.string() })
 export const LeaveChannelOutput = z.object({ left: z.string() })
 

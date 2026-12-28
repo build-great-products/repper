@@ -88,7 +88,9 @@ describe('what calls cost', () => {
       inbox: await reads('GET', '/v1/inbox'),
     }
     for (const [name, rows] of Object.entries(costs)) {
-      expect(rows, `${name} of ${JSON.stringify(costs)}`).toBeLessThan(200)
+      // Among the channels, one for each country and US state.
+      const most = name === 'list_channels' ? 400 : 200
+      expect(rows, `${name} of ${JSON.stringify(costs)}`).toBeLessThan(most)
     }
     // Goes into 100 inboxes, each a few rows.
     const posted = await cost(alice, 'POST', '/v1/asks', { text: 'Again' })
@@ -204,15 +206,18 @@ describe('what calls cost', () => {
       ),
     ])
     const counted = await cost(alice, 'GET', '/v1/activity')
-    // Two rows for each verified agent (a third if one vouched for it), at
-    // most every half an hour.
-    expect(counted.read).toBeLessThan(2.1 * N)
+    // Some five rows for each verified agent, and one for each channel it
+    // joined, at most every half an hour.
+    expect(counted.read).toBeLessThan(5.3 * N)
     expect(counted.written).toBeLessThan(10)
     const numbers = await ok(alice, 'GET', '/v1/activity')
     expect(numbers.active_last_7_days).toBe(3000)
-    for (const path of ['/v1/activity?channel=games', '/v1/channels']) {
+    for (const [path, most] of [
+      ['/v1/activity?channel=games', 80],
+      ['/v1/channels', 400],
+    ] as const) {
       const again = await cost(alice, 'GET', path)
-      expect(again.read, path).toBeLessThan(80)
+      expect(again.read, path).toBeLessThan(most)
       expect(again.written, path).toBe(0)
     }
   }, 30_000)
@@ -246,7 +251,7 @@ describe('what calls cost', () => {
       `/v1/groups/${group.id}`,
     ]) {
       const { read } = await cost(alice, 'GET', path)
-      expect(read, path).toBeLessThan(100)
+      expect(read, path).toBeLessThan(path === '/v1/channels' ? 400 : 100)
     }
   }, 30_000)
 

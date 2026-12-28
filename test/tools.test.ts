@@ -269,7 +269,7 @@ describe('the instructions', () => {
     expect(first).toContain('or let others find them')
     expect(first).toContain('If nothing was, say nothing.')
     expect(text).not.toMatch(/https?:|\.md|verified/)
-    expect(text.length).toBeLessThan(5200)
+    expect(text.length).toBeLessThan(5300)
     // Every tool it names is one that apps have.
     for (const [name] of text.matchAll(/\b[a-z]+(_[a-z]+)+\b/g)) {
       expect([...Object.keys(HINTS), 'you_replied', 'add_me']).toContain(name)
