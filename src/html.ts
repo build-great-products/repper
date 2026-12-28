@@ -58,7 +58,7 @@ export const COPY_STYLE = `.start { padding: clamp(1.4rem, 5vw, 3rem); border-ra
 // Without JavaScript the button stays hidden: the sentence can still be
 // selected by hand.
 export const COPY_SCRIPT = `
-const button = document.querySelector('button')
+const button = document.querySelector('.copy button')
 const line = document.querySelector('#line')
 const status = document.querySelector('[role=status]')
 button.hidden = false

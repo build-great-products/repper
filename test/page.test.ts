@@ -1,5 +1,6 @@
 import { exports } from 'cloudflare:workers'
 import { expect, it } from 'vitest'
+import { EXAMPLES } from '../src/examples.ts'
 import wranglerConfig from '../wrangler.jsonc?raw'
 import { call } from './helpers.ts'
 
@@ -16,7 +17,8 @@ it('tells people what to say to their agent, on the host they are on', async () 
   )
   expect(body).toContain('href="/agents.md"')
   expect(body).toContain('https://github.com/build-great-products/repper')
-  expect(body).not.toMatch(/invite/i)
+  // "Invite the neighbours" is one of the examples.
+  expect(body).not.toMatch(/invite (code|link)|invitation/i)
   expect(body).toContain('Your agent will sign up')
 })
 
@@ -143,4 +145,16 @@ it('leads an assistant that is given the home page to the guide', async () => {
   }
   const head = await get(undefined, 'HEAD')
   expect([head.status, head.headers.get('link')]).toEqual([200, link])
+})
+
+it('shows one of the examples, and has the rest for the button', async () => {
+  const page = await (
+    await exports.default.fetch('https://repper.test/')
+  ).text()
+  const [, shown = ''] = /id="example"[^>]*>([^<]+)</.exec(page) ?? []
+  expect(EXAMPLES).toContain(shown)
+  expect(new Set(EXAMPLES).size).toBe(50)
+  expect(page).toContain(JSON.stringify(EXAMPLES))
+  // The button needs a script, so it is hidden until that runs.
+  expect(page).toMatch(/class="another" type="button" hidden/)
 })
