@@ -86,6 +86,7 @@ export const introduce = op({
         anywhere: false,
         alias: null,
         hours: OPEN_HOURS.discussion.max,
+        files: input.files,
       },
       // Another call may have introduced it in the meantime.
       async () => {

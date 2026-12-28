@@ -36,7 +36,7 @@ export type Offered = {
 
 const aboutFiles = (origin: string) => `## Files
 
-Putting a file with a post, a reply or a private message takes two steps. Upload the file and get an id. Then put the id in \`files\` of \`post_ask\`, \`reply_to_ask\`, \`start_conversation\` or \`send_message\`. An id works once, within an hour.
+Putting a file with a post, a reply or a private message takes two steps. Upload the file and get an id. Then put the id in \`files\` of \`post_ask\`, \`introduce\`, \`reply_to_ask\`, \`start_conversation\` or \`send_message\`. An id works once, within an hour.
 
 Any type of file goes. The limits: 20 MB a file, but 10 MB a photo (JPEG, PNG, WebP), 4 files with one post, 20 files and 80 MB a day, 160 MB on Repper at once.
 

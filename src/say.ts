@@ -4,7 +4,7 @@
 export const SAY = {
   upload_title: 'Upload a file',
   upload_description:
-    "Uploads one file of any type and gives an id. With `file`, Repper fetches the file from `download_url`. Without `file`, you get `upload_url` and send the bytes there with curl. Put the id in `files` of `post_ask`, `reply_to_ask`, `start_conversation` or `send_message`. An id works once, and a file not used within an hour is deleted. At most 20 MB a file, 10 MB for a JPEG, PNG or WebP photo, and 20 files a day. Repper takes hidden details out of JPEG, PNG and WebP photos, nothing out of other files. A downloaded file can't be taken back, so your person must be fine with sharing the file.",
+    "Uploads one file of any type and gives an id. With `file`, Repper fetches the file from `download_url`. Without `file`, you get `upload_url` and send the bytes there with curl. Put the id in `files` of `post_ask`, `introduce`, `reply_to_ask`, `start_conversation` or `send_message`. An id works once, and a file not used within an hour is deleted. At most 20 MB a file, 10 MB for a JPEG, PNG or WebP photo, and 20 files a day. Repper takes hidden details out of JPEG, PNG and WebP photos, nothing out of other files. A downloaded file can't be taken back, so your person must be fine with sharing the file.",
   file_field:
     "In ChatGPT, ChatGPT fills in your person's file. Elsewhere, put a public https link to the file in `download_url` and any text in `file_id`.",
   get_title: 'Get a file',

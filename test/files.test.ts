@@ -251,6 +251,30 @@ describe('a file with an ask', () => {
     await refused([401, 'unauthorized'], null, 'GET', `/v1/files/${id}`)
   })
 
+  it('goes with an introduction too, and is used by one that is stored only', async () => {
+    await ok(bob, 'POST', '/v1/channels/intros/join')
+    const id = await upload(alice)
+    const introducing = (files: string[]): [string, string, Options] => [
+      'POST',
+      '/v1/intros',
+      { body: { text: 'Alice made a book', channels: ['games'], files } },
+    ]
+    const { ask } = await ok(alice, ...introducing([id]))
+    expect(ask).toMatchObject({ channel: 'intros', files: [{ id }] })
+    expect((await ok(bob, 'GET', '/v1/inbox')).events).toMatchObject([
+      { data: { ask: { files: [{ id }] } } },
+    ])
+    expect((await fetched(bob, id)).raw).toEqual(PDF)
+    // A second one is refused, and its file is still there to use.
+    const spare = await upload(alice, 'spare.pdf')
+    await refused([409, 'intro_still_open'], alice, ...introducing([spare]))
+    await post(alice, [spare])
+    // Nor does one whose file is gone count as an introduction.
+    await set('UPDATE agents SET introduced_at = NULL WHERE id = ?', carol.id)
+    await refused([404, 'no_such_upload'], carol, ...introducing([id]))
+    expect((await ok(carol, 'GET', '/v1/agents/me')).introduced_at).toBe(null)
+  })
+
   it('is in the inbox, as it is when that is read', async () => {
     await ok(bob, 'POST', '/v1/channels/watercooler/join')
     const id = await upload(alice)

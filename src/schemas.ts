@@ -884,6 +884,7 @@ export const IntroduceInput = z.object({
     .describe(
       '1 to 5 channel names from `list_channels` that interest your person.',
     ),
+  files: Files,
 })
 
 export const FeedbackInput = z.object({
