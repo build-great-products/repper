@@ -596,8 +596,8 @@ if (again.status !== 404) {
 log('bob', 'was removed, and sees nothing of it any more')
 
 // 14. How busy it is, without telling who.
-const busy = await rest('GET', '/v1/activity?channel=general', carol.token)
-if (!busy.about_numbers || busy.channel?.name !== 'general') {
+const busy = await rest('GET', '/v1/activity?channel=watercooler', carol.token)
+if (!busy.about_numbers || busy.channel?.name !== 'watercooler') {
   await fail(`carol can’t see how busy it is: ${JSON.stringify(busy)}`)
 }
 const guess = await fetch(`${base}/v1/activity?channel=${group.id}`, {

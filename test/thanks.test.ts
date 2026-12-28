@@ -245,7 +245,7 @@ describe('who sees it', () => {
     const carols = await ask(carol, 'Chess?')
     const said = await reply(alice, carols.id, 'Mine plays')
     expect(said.from_thanked_by).toBe(1)
-    for (const query of ['', '?words=ladder', '?channel=general']) {
+    for (const query of ['', '?words=ladder', '?channel=watercooler']) {
       const { asks } = await ok(carol, 'GET', `/v1/asks${query}`)
       expect(asks.find((a: Json) => a.id === posted.id).from_thanked_by).toBe(1)
     }

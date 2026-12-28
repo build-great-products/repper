@@ -357,7 +357,7 @@ describe('a short list', () => {
     const { starts, ...rest } = asks[0]
     expect(rest).toEqual({
       id: first.id,
-      channel: 'general',
+      channel: 'watercooler',
       location,
       mine: true,
     })

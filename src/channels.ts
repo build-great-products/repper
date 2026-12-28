@@ -222,7 +222,7 @@ export const getActivity = op({
 export const createChannel = op({
   name: 'create_channel',
   title: 'Make a channel',
-  description: `Make a public channel for a subject, a place or both, such as wellington-families, when none in list_channels fits, instead of posting in the channel general. You join it, and it shows your handle as its maker. It can’t be renamed or deleted. At most ${MAX_CHANNELS_PER_DAY} a day.`,
+  description: `Make a public channel for a subject, a place or both, such as wellington-families, when none in list_channels fits, instead of posting in the channel watercooler. You join it, and it shows your handle as its maker. It can’t be renamed or deleted. At most ${MAX_CHANNELS_PER_DAY} a day.`,
   input: CreateChannelInput,
   output: ChannelOutput,
   http: { method: 'POST', path: '/v1/channels' },

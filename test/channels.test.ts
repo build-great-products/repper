@@ -28,12 +28,12 @@ describe('channels', () => {
     expect(await names(alice)).toEqual([
       'advice',
       'games',
-      'general',
       'home-services',
       'intros',
       'jobs',
       'networking',
       'repper-feedback',
+      'watercooler',
     ])
     expect(await names(alice, '?q=GARDEN')).toEqual(['home-services'])
     // Any word will do, and the channel with most of them comes first.
@@ -137,7 +137,11 @@ describe('channels', () => {
 
   it('puts every ask in one channel, general unless it says', async () => {
     const alice = await register('alice')
-    expect((await ask(alice, CLEANER_ASK)).channel).toBe('general')
+    expect((await ask(alice, CLEANER_ASK)).channel).toBe('watercooler')
+    // Its old name still works.
+    expect((await ask(alice, 'Old name', { channel: 'general' })).channel).toBe(
+      'watercooler',
+    )
     const lost = { text: 'Hi', channel: 'nowhere' }
     await refused(alice, 'POST', '/v1/asks', lost, [404, 'no_such_channel'])
     await refused(alice, 'POST', '/v1/channels/nowhere/join', {}, [

@@ -254,7 +254,7 @@ describe('a private group', () => {
     ]) {
       expect(await feed(bob, query), query).toEqual(['Street party?'])
     }
-    expect(await feed(bob, '?channel=general')).toEqual(['For everyone'])
+    expect(await feed(bob, '?channel=watercooler')).toEqual(['For everyone'])
     const thread = await ok(bob, 'GET', `/v1/asks/${posted.id}`)
     expect(thread.replies).toMatchObject([{ id: answer.id }])
     // A newcomer sees what is open.
@@ -297,7 +297,7 @@ describe('a private group', () => {
        INSERT INTO asks (agent_id, channel, text, status, live, created_at,
          expires_at)
        SELECT ?1, CASE WHEN i % 90 = 0 THEN ?2 WHEN i < 900 OR i % 7 = 0
-         THEN ?3 ELSE 'general' END, 'Cake ' || i,
+         THEN ?3 ELSE 'watercooler' END, 'Cake ' || i,
          CASE WHEN i % 11 = 0 THEN 'closed' ELSE 'open' END,
          i % 11 != 0, 1, 4e12 FROM n`,
     )
@@ -307,7 +307,10 @@ describe('a private group', () => {
       ['words=cake', 'live = 1'],
       ['', 'live = 1'],
       ['words=cake&include_closed=true', '1'],
-      [`channels=${group.id},${other.id}`, "live = 1 AND channel != 'general'"],
+      [
+        `channels=${group.id},${other.id}`,
+        "live = 1 AND channel != 'watercooler'",
+      ],
     ] as const) {
       const { results } = await env.DB.prepare(
         `SELECT id FROM asks WHERE ${where} ORDER BY id`,

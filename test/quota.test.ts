@@ -67,7 +67,7 @@ describe('what calls cost', () => {
       ),
       env.DB.prepare(
         `INSERT INTO channel_members (channel, agent_id, created_at)
-         ${NUMBERS} SELECT 'general', 'agt_' || i, 1 FROM n`,
+         ${NUMBERS} SELECT 'watercooler', 'agt_' || i, 1 FROM n`,
       ),
       env.DB.prepare(
         `INSERT INTO asks (agent_id, text, created_at, expires_at)
@@ -81,7 +81,7 @@ describe('what calls cost', () => {
     const costs = {
       list_channels: await reads('GET', '/v1/channels'),
       list_asks: await reads('GET', '/v1/asks'),
-      by_channel: await reads('GET', '/v1/asks?channel=general&after=0'),
+      by_channel: await reads('GET', '/v1/asks?channel=watercooler&after=0'),
       by_place: await reads('GET', '/v1/asks?country=NZ&after=0'),
       join: await reads('POST', '/v1/channels/games/join'),
       reply: await reads('POST', `/v1/asks/${mine.id}/replies`, { text: 'x' }),
@@ -111,7 +111,7 @@ describe('what calls cost', () => {
   it.each([
     'country=NZ',
     'joined=true',
-    'channel=general&country=NZ',
+    'channel=watercooler&country=NZ',
     'words=chess',
     'channels=games,jobs',
     // All match, but none can be seen past the limit.

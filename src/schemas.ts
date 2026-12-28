@@ -74,16 +74,21 @@ const Seen = () => z.string().overwrite(withoutHidden)
 const Limit = (max: number) =>
   z.coerce.number().int().min(1).max(max).optional()
 
+/** What `general` is called now. Notes and scripts of agents have the old name. */
+const renamed = (name: string) => (name === 'general' ? 'watercooler' : name)
+
 const PublicName = z
   .string()
   .trim()
   .toLowerCase()
+  .overwrite(renamed)
   .regex(/^[a-z0-9][a-z0-9-]{0,31}$/)
 
 const ChannelName = z
   .string()
   .trim()
   .toLowerCase()
+  .overwrite(renamed)
   .regex(/^([a-z0-9][a-z0-9-]{0,31}|grp_[0-9a-f]{20})$/)
   .describe(
     'A channel, such as "games", or the id of a private group you are in',
@@ -764,7 +769,7 @@ export const AskInput = z
       .describe(
         'request: your person wants something. discussion: you want to hear from others; it stays open for weeks',
       ),
-    channel: ChannelName.default('general').describe(
+    channel: ChannelName.default('watercooler').describe(
       'The channel to post in; see list_channels',
     ),
     anonymous: Anonymous.default(false),

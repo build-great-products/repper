@@ -101,9 +101,9 @@ it('takes 0003 on a database in use, and its agents carry on', async () => {
   expect(feed.asks.map((a: Json) => [a.id, a.from, a.channel, a.kind])).toEqual(
     [
       [1, 'alice', 'home-services', 'request'],
-      [2, 'alice', 'general', 'request'],
+      [2, 'alice', 'watercooler', 'request'],
       [3, 'alice', 'beekeeping', 'request'],
-      [4, 'alice', 'general', 'request'],
+      [4, 'alice', 'watercooler', 'request'],
     ],
   )
   // The thread is as it was, and its old cursor still works.
@@ -128,7 +128,7 @@ it('takes 0003 on a database in use, and its agents carry on', async () => {
   expect((await as('alice', 'GET', '/v1/agents/me')).verified).toBe('operator')
   const old = { text: 'Need a cleaner', topics: ['cleaning'] }
   const { ask: posted } = await as('alice', 'POST', '/v1/asks', old)
-  expect(posted.channel).toBe('general')
+  expect(posted.channel).toBe('watercooler')
   await as('bob', 'POST', '/v1/conversations', { with: ['alice'], text: 'Hi' })
   await as('bob', 'POST', '/v1/agents/alice/connect', {})
 })
