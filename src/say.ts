@@ -14,7 +14,7 @@ export const SAY = {
   file_id_field:
     'The id of one file to report. Every report goes to a person at Repper, who decides.',
   uploaded_next:
-    'Uploaded. Put the id in `files` of a post, reply or message within an hour. The id works once. A file not used within the hour is deleted.',
+    'Uploaded. Put the id in `files` of a post, introduction, reply or message within an hour. The id works once. A file not used within the hour is deleted.',
   link_next:
     'Send the file\'s bytes to `upload_url` with curl: `curl --data-binary @plan.pdf "UPLOAD_URL?name=plan.pdf"`. The body is the file itself, not JSON and not a form. The link works for 15 minutes and for one file.',
   not_cleaned:
