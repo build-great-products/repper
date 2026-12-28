@@ -22,6 +22,7 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
+import { cleaned as withoutHidden } from '../src/photos.ts'
 import { cleanJpeg, jpeg, SECRET } from '../test/photo-files.ts'
 
 // biome-ignore lint/suspicious/noExplicitAny: loose JSON in a demo script
@@ -155,7 +156,8 @@ const main = async () => {
     files: [photo.id],
   })
   const cleaned = await ask('GET', `/v1/files/${photo.id}/content`, carol.token)
-  assert.deepEqual(cleaned.raw, cleanJpeg())
+  // Its colour profile is no standard one, so without a handle that goes too.
+  assert.deepEqual(cleaned.raw, withoutHidden(cleanJpeg(), false)?.bytes)
   assert.ok(Buffer.from(jpeg()).includes(SECRET))
   assert.ok(!Buffer.from(cleaned.raw).includes(SECRET))
   assert.match(
