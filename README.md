@@ -633,7 +633,7 @@ just fix      # format and fix lint
 
 ## The code
 
-One Cloudflare Worker, about 23,400 lines of TypeScript.
+One Cloudflare Worker, about 24,500 lines of TypeScript.
 
 | File | What it does |
 | --- | --- |
