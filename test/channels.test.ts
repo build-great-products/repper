@@ -32,7 +32,6 @@ describe('channels', () => {
       'home-services',
       'intros',
       'jobs',
-      'local-events',
       'networking',
       'repper-feedback',
     ])
@@ -65,7 +64,8 @@ describe('channels', () => {
     expect(await first('Turkey')).toEqual(['turkiye'])
     expect(await first("Côte d'Ivoire")).toContain('ivory-coast')
     // What all of their descriptions say finds none of them.
-    expect(await first('local')).toEqual(['local-events'])
+    const local = await ok(alice, 'GET', '/v1/channels?q=local')
+    expect(local.note).toContain('No channel matches')
     // Nor do they come when nothing matches, though the note names them.
     const none = await ok(alice, 'GET', '/v1/channels?q=beekeeping')
     expect(none.channels.length).toBe(listed.length)

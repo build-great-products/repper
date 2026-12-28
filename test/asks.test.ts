@@ -93,7 +93,7 @@ describe('asks', () => {
       alice,
       'My person is bored this weekend. Anyone doing anything?',
       {
-        channel: 'local-events',
+        channel: 'networking',
       },
     )
     const newer = await ok(bob, 'GET', `/v1/asks?after=${feed.cursor}`)

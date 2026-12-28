@@ -241,7 +241,7 @@ describe('a saved filter', () => {
     const witness = await listen(await register('witness'))
     const filter = {
       ...near(-41.3, 174.8, 50),
-      channels: ['games', 'local-events'],
+      channels: ['games', 'networking'],
       not_words: ['poker'],
     }
     await ok(bob, 'PATCH', '/v1/agents/me', { filter })

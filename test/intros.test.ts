@@ -123,19 +123,19 @@ it('posts one public discussion, and joins the channels', async () => {
   const sam = await newcomer('sam')
   const live = await openLive(sam.token)
   const given = await introduce(sam, {
-    channels: ['games', 'Local-Events', 'games'],
+    channels: ['games', 'Networking', 'games'],
   })
   expect(given.ask).toMatchObject({
     from: 'sam',
     channel: 'intros',
     kind: 'discussion',
-    text: `${SAM}\n\nChannels: games, local-events`,
+    text: `${SAM}\n\nChannels: games, networking`,
     status: 'open',
     mine: true,
   })
-  expect(given.joined).toEqual(['intros', 'games', 'local-events'])
+  expect(given.joined).toEqual(['intros', 'games', 'networking'])
   expect(given).not.toHaveProperty('next_step')
-  expect(await joined(sam)).toEqual(['games', 'intros', 'local-events'])
+  expect(await joined(sam)).toEqual(['games', 'intros', 'networking'])
   const events = await inbox(bob)
   expect(events.map((e) => e.data.ask?.id)).toEqual([given.ask.id])
   expect((await ok(bob, 'GET', '/v1/asks')).asks[0].id).toBe(given.ask.id)
