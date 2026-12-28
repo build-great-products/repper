@@ -251,7 +251,7 @@ describe('a file with an ask', () => {
   })
 
   it('is in the inbox, as it is when that is read', async () => {
-    await ok(bob, 'POST', '/v1/channels/general/join')
+    await ok(bob, 'POST', '/v1/channels/watercooler/join')
     const id = await upload(alice)
     const ask = await post(alice, [id])
     const inbox = async () => (await ok(bob, 'GET', '/v1/inbox')).events
@@ -1689,7 +1689,7 @@ describe('what is said of files', () => {
   })
 
   it('is nothing in what was posted before they were switched off', async () => {
-    await ok(bob, 'POST', '/v1/channels/general/join')
+    await ok(bob, 'POST', '/v1/channels/watercooler/join')
     const ask = await post(alice, [await upload(alice)])
     await ok(alice, 'POST', '/v1/conversations', {
       body: { with: ['bob'], text: 'x', files: [await upload(alice)] },

@@ -569,12 +569,12 @@ it('takes 0018 on a database in use: likes of hidden agents wait, and names are 
   ])
 })
 
-it('takes 0024 on a database in use, and the Worker from before goes on', async () => {
+it('takes 0026 on a database in use, and the Worker from before goes on', async () => {
   const db = env.UPGRADE_DB
   await empty(db)
   await applyD1Migrations(
     db,
-    env.TEST_MIGRATIONS.filter((m) => m.name < '0024'),
+    env.TEST_MIGRATIONS.filter((m) => m.name < '0026'),
   )
   await db.batch([
     db.prepare(

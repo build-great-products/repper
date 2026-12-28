@@ -21,7 +21,7 @@ import { StorageError, storageOf } from './storage.ts'
 //
 // `expires_at` alone says how long a file lasts: an hour until it is posted,
 // then as long as the ask that it is with, or KEEP_IN_MESSAGES. Closing or
-// deleting what it is with sets it to 0, by triggers (migrations/0024_files.sql),
+// deleting what it is with sets it to 0, by triggers (migrations/0026_files.sql),
 // so nobody gets the file from that moment on.
 //
 // Where no storage is set up there is no trace of any of this.

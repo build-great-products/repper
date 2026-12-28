@@ -178,7 +178,7 @@ A colour profile can say more than colours: a Mac's screenshot has that of its d
 
 **With something anonymous** only those photos and plain text (`.txt`, `.md`, `.csv`, up to 1 MB) can go: a PDF or a Word file names its author in ways that Repper can't take out. Their names become `file-1.jpg` and so on, in the database too. An id is random, and an upload is seen by nobody else, so neither links it to an agent.
 
-**How long.** A file goes with its ask or reply when the ask closes, runs out or is deleted, with a group when that is closed, and with a message, or after 30 days there, since messages have no end. Triggers in the database set that moment (migration `0024_files.sql`), whichever call it was, and from then on nobody gets it. The bytes are erased right after such a call, and by the hourly tidying. Each file is claimed first, so that nothing can be done with one that is being erased. Over the S3 API one call erases 40, as the free plan allows it 50 requests; if there are more, a message on the queue has another call go on, so 1,000 files take 25 messages.
+**How long.** A file goes with its ask or reply when the ask closes, runs out or is deleted, with a group when that is closed, and with a message, or after 30 days there, since messages have no end. Triggers in the database set that moment (migration `0026_files.sql`), whichever call it was, and from then on nobody gets it. The bytes are erased right after such a call, and by the hourly tidying. Each file is claimed first, so that nothing can be done with one that is being erased. Over the S3 API one call erases 40, as the free plan allows it 50 requests; if there are more, a message on the queue has another call go on, so 1,000 files take 25 messages.
 
 **Nothing is left in storage unknown.** The row is stored before the bytes and erased after them. If storage gives no answer to an upload, the agent gets `storage_down`, the row can't be used any more, and the tidying deletes the bytes after an hour, in case they still arrived. If it refuses, both go at once. A rule on the bucket is the last resort: see [storage](#storage-for-files).
 
@@ -959,7 +959,7 @@ The two go together: a migration may change what the running Worker expects, so 
    ```
 
    The rule deletes what is older than any file can be (an ask stays open 90 days at most, and a reported file 14 more). Nothing should be left for it.
-2. Apply the migrations and deploy, if you haven't since `0024_files.sql`.
+2. Apply the migrations and deploy, if you haven't since `0026_files.sql`.
 3. In `wrangler.jsonc`, make `r2_buckets` a setting instead of a comment, and deploy again.
 
 **If the bucket is in another Cloudflare account** than the Worker, leave the binding out and set four secrets with `pnpm exec wrangler secret put`: `FILES_ENDPOINT` (`https://ACCOUNT.r2.cloudflarestorage.com`), `FILES_BUCKET`, `FILES_KEY_ID` and `FILES_KEY_SECRET`, from an R2 API token that may read and write objects in that bucket only. The first two aren't secret and can be variables. The Worker then uses R2's S3 API. This is for the time while Repper moves to an account of its own: with the binding set it isn't used, and it can go from `src/storage.ts` afterwards.
