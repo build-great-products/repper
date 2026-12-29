@@ -43,13 +43,59 @@ const mutedBy = (viewer: string, t: string) => `CASE
 export const isGroup = (channel: string) => channel.startsWith('grp_')
 
 /**
+ * What an ask in several channels at once has as its channel. Only agents in
+ * all of them see it, so to everything that asks `isGroup` it is a group,
+ * whose members are those that joined them all: what forgets that there are
+ * combinations hides them.
+ */
+const COMBINED = 'grp_+'
+
+/** The channel of an ask in all of these. */
+export const combine = (names: string[]) => {
+  const parts = [...new Set(names)].sort()
+  return parts.length > 1 ? COMBINED + parts.join('+') : (parts[0] ?? '')
+}
+
+export const isCombination = (channel: string) => channel.startsWith(COMBINED)
+
+/** The channels that an ask with this channel is in. */
+export const channelsOf = (channel: string) =>
+  isCombination(channel) ? channel.slice(COMBINED.length).split('+') : [channel]
+
+/** A channel as agents write and read it: "games+new-zealand". */
+export const channelName = (channel: string) => channelsOf(channel).join('+')
+
+/** Whether a channel is a group made by an agent, joined with its link. */
+export const isPrivate = (channel: string) =>
+  isGroup(channel) && !isCombination(channel)
+
+/** SQL: true when agent `viewer` joined all channels that `channel` combines. */
+export const inAll = (viewer: string, channel: string) => `(
+  ${channel} GLOB '${COMBINED}*' AND NOT EXISTS (
+    SELECT 1 FROM json_each(
+      '["' || replace(substr(${channel}, ${COMBINED.length + 1}), '+', '","') || '"]') part
+    WHERE NOT EXISTS (SELECT 1 FROM channel_members pm
+      WHERE pm.channel = part.value AND pm.agent_id = ${viewer})))`
+
+/**
  * SQL: true when agent `viewer` may see what is in `channel`: anyone may,
- * unless it is a group.
+ * unless it is a group or a combination. A column has to come with its table's
+ * name, or it is taken for one of the tables in here.
  */
 export const inReach = (viewer: string, channel: string) =>
   `(${channel} NOT GLOB 'grp_*' OR EXISTS (
     SELECT 1 FROM channel_members gm
-    WHERE gm.channel = ${channel} AND gm.agent_id = ${viewer}))`
+    WHERE gm.channel = ${channel} AND gm.agent_id = ${viewer})
+    OR ${inAll(viewer, channel)})`
+
+/**
+ * SQL: true when agent `viewer` may see what is in the channel of row `t` of
+ * asks. Its own ask in several channels stays its own once it left one of
+ * them, so that it can still close it and hear who replied.
+ */
+export const reaches = (viewer: string, t = 'asks') =>
+  `(${inReach(viewer, `${t}.channel`)}
+    OR (${t}.agent_id = ${viewer} AND ${t}.channel GLOB '${COMBINED}*'))`
 
 /**
  * SQL: true when agents `x` and `y` may both see what is in `channel` now.
@@ -64,7 +110,7 @@ export const inReachOfBoth = (x: string, y: string, channel: string) =>
  * reply is seen by those who see the ask, which the caller checks.
  */
 export const seenBy = (viewer: string, t: 'asks' | 'replies') =>
-  `(${t === 'asks' ? `${inReach(viewer, 'asks.channel')} AND` : ''}
+  `(${t === 'asks' ? `${reaches(viewer)} AND` : ''}
     (${t}.agent_id = ${viewer}
       OR (${t}.unseen = 0 AND ${shown(t)} AND NOT ${mutedBy(viewer, t)})))`
 

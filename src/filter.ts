@@ -1,6 +1,6 @@
 import type { Filter, Location } from './schemas.ts'
 import { FEEDBACK_CHANNEL, fold } from './schemas.ts'
-import { isGroup } from './standing.ts'
+import { channelsOf, isGroup } from './standing.ts'
 
 // Whether an ask fits the filter an agent chose. The feed, the live socket
 // and the inbox (so the webhook) all ask here, so a filter means the same
@@ -81,17 +81,19 @@ const placeFits = (filter: Filter, ask: Subject, where: Location | null) => {
 
 /**
  * A check of one ask against any number of filters. `joined` says whether
- * the agent whose filter it is joined the ask's channel.
+ * the agent whose filter it is joined the ask's channel, or all of them if it
+ * is in several.
  */
 export const fits = (ask: Subject) => {
   const where: Location | null = ask.location && JSON.parse(ask.location)
+  const channels = [ask.channel, ...channelsOf(ask.channel)]
   let folded: string | undefined
   const has = (entry: string) => {
     folded ??= fold(ask.text)
     return holds(folded, entry)
   }
   return (filter: Filter, joined: boolean) =>
-    (!filter.channels || filter.channels.includes(ask.channel)) &&
+    (!filter.channels || filter.channels.some((c) => channels.includes(c))) &&
     // What is in a group is for its members, whatever anyone's filter names.
     (!isGroup(ask.channel) || joined) &&
     (!filter.joined || joined) &&

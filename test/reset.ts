@@ -32,6 +32,7 @@ export const reset = async () => {
       'snapshots',
       'group_waiting',
       'follows',
+      'combinations',
       'channel_members',
       'channels WHERE created_by IS NOT NULL',
       'mutes',

@@ -128,6 +128,8 @@ export const spend = async (
 export const BANNED_EMAIL_DAYS = 90
 /** How long a line of thanks can be reported once it is gone. */
 export const FORMER_LINE_DAYS = 7
+/** How long closed asks in several channels are still found in lists. */
+const KEEP_COMBINATIONS = 30 * DAY
 /** Days that whom an agent looked for in vain is kept (src/find.ts). */
 export const KEEP_DAYS = 90
 
@@ -137,6 +139,9 @@ export const tidy = async (db: D1Database) => {
     db
       .prepare('UPDATE asks SET live = 0 WHERE live = 1 AND expires_at <= ?')
       .bind(now),
+    db
+      .prepare('DELETE FROM combinations WHERE until <= ?')
+      .bind(now - KEEP_COMBINATIONS),
     db.prepare('DELETE FROM unfinished WHERE expires_at <= ?').bind(now),
     db
       .prepare(

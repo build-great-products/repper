@@ -291,10 +291,10 @@ describe('what calls cost', () => {
   it('is bounded for a member of many busy groups', async () => {
     const { alice } = await busyGroups()
     for (const [query, most] of [
-      ['words=zzz', 2500],
-      ['words=here', 2500],
-      ['following=true', 2500],
-      ['include_closed=true&words=zzz', 2500],
+      ['words=zzz', 2550],
+      ['words=here', 2550],
+      ['following=true', 2550],
+      ['include_closed=true&words=zzz', 2550],
       ['', 2000],
     ] as const) {
       for (const from of ['', '&after=0']) {

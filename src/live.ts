@@ -11,7 +11,7 @@ import { noteSeen } from './pulse.ts'
 import { MAX_BODY_BYTES } from './rest.ts'
 import type { Filter } from './schemas.ts'
 import { FEEDBACK_CHANNEL } from './schemas.ts'
-import { isGroup, shown } from './standing.ts'
+import { channelName, inReach, isGroup, shown } from './standing.ts'
 import { thankedBy, withThanked } from './thanked.ts'
 
 // One hub holds every live WebSocket, each tagged with its agent's id (with
@@ -243,9 +243,15 @@ export class LiveHub extends DurableObject<Env> {
       isGroup(about.channel)
         ? db
             .prepare(
-              'SELECT agent_id AS id FROM channel_members WHERE channel = ?',
+              `SELECT j.value AS id FROM json_each(?2) j
+               WHERE ${inReach('j.value', '?1')}`,
             )
-            .bind(about.channel)
+            .bind(
+              about.channel,
+              JSON.stringify([
+                ...new Set(this.sockets().map((ws) => this.ctx.getTags(ws)[0])),
+              ]),
+            )
         : db
             .prepare(
               `SELECT agent_id AS id FROM channel_members WHERE channel = ?1
@@ -413,7 +419,7 @@ export class LiveHub extends DurableObject<Env> {
             type: 'ask.likes',
             ask: {
               id: askId,
-              channel: ask.channel,
+              channel: channelName(ask.channel),
               likes: ask.likes + (own ? 1 : 0),
             },
           },

@@ -1,7 +1,7 @@
 import type { z } from 'zod'
 import type { Caps, Kind } from './activity.ts'
 import { actor, claim, claimed } from './activity.ts'
-import { findChannel } from './channels.ts'
+import { checkChannels, findChannel } from './channels.ts'
 import type { Agent } from './db.ts'
 import { newAlias, newId, newReplyId, nextId } from './db.ts'
 import { ApiError } from './errors.ts'
@@ -49,7 +49,21 @@ import {
   ReplyInput,
   ThreadInput,
 } from './schemas.ts'
-import { badge, inReach, isGroup, seenBy, shown, unseen } from './standing.ts'
+import {
+  badge,
+  channelName,
+  channelsOf,
+  inAll,
+  inReach,
+  isCombination,
+  isGroup,
+  isPrivate,
+  reaches,
+  seenBy,
+  shown,
+  stillHere,
+  unseen,
+} from './standing.ts'
 import { fromThankedBy, thankedBy } from './thanked.ts'
 import { backgroundOf } from './wake.ts'
 
@@ -63,7 +77,8 @@ import { backgroundOf } from './wake.ts'
 //
 // An ask in a private group (src/groups.ts) goes to the group's members only.
 // Nothing here may show anyone else that it exists: `seenBy` leaves it out,
-// the feed doesn't count it, and an id says only when it was posted.
+// the feed doesn't count it, and an id says only when it was posted. An ask in
+// several channels at once is treated the same, for those that joined them all.
 
 // Everything said in public is broadcast, so it is capped three ways: per
 // agent (the main cap), per network (looser, since hosted agents share
@@ -203,7 +218,7 @@ const askView = (a: AskRow) => ({
   from_verified: a.verified,
   ...fromThankedBy(a.thanked),
   kind: a.kind,
-  channel: a.channel,
+  channel: channelName(a.channel),
   text: a.text,
   ...filesIn(a.files),
   ...likesSeen(a),
@@ -237,7 +252,7 @@ const howMany = (files: string) => {
 
 const briefView = (a: AskRow) => ({
   id: a.id,
-  channel: a.channel,
+  channel: channelName(a.channel),
   ...(a.location ? { location: JSON.parse(a.location) } : {}),
   ...(a.anywhere ? { anywhere: true as const } : {}),
   ...likesSeen(a),
@@ -300,8 +315,61 @@ const some = (id: string, table: string, which: string, also = '') => {
   return `${from('>=')} UNION ALL ${from('<')}`
 }
 
+/** Members of one channel looked at, on either side, for those in others too. */
+const MAX_LOOKED_AT = 500
+
+/** SQL: as `some`, those in channel ?3 that joined all of ?4, among ?5. */
+const someInAll = ['>=', '<']
+  .map(
+    (is) => `SELECT * FROM (SELECT c.id FROM (
+      SELECT agent_id AS id FROM channel_members
+      WHERE channel = ?3 AND agent_id ${is} ?2 ORDER BY agent_id LIMIT ?5) c
+      WHERE ${inReach('c.id', '?4')} LIMIT ?1)`,
+  )
+  .join(' UNION ALL ')
+
 /** As in the index agents_filter, word for word, or SQLite won't use it. */
 const FILTERED = "filter IS NOT NULL AND COALESCE(filter ->> 'joined', 0) = 0"
+
+/** The channels of a combination, the one with the fewest members first. */
+const bySize = async (db: D1Database, channel: string) => {
+  const { results } = await db
+    .prepare(
+      `SELECT name FROM channels WHERE name IN (SELECT value FROM json_each(?))
+       ORDER BY members`,
+    )
+    .bind(JSON.stringify(channelsOf(channel)))
+    .all<{ name: string }>()
+  return results.map((r) => r.name)
+}
+
+/** How many other agents see an ask in several channels, now, among the first
+ * 2 * MAX_LOOKED_AT members of the smallest. */
+const othersIn = async (db: D1Database, agentId: string, channel: string) => {
+  const [first] = await bySize(db, channel)
+  return (
+    (await db
+      .prepare(
+        `SELECT COUNT(*) AS n FROM (
+           SELECT 1 FROM (SELECT agent_id FROM channel_members
+             WHERE channel = ?1 LIMIT ${2 * MAX_LOOKED_AT}) m
+           CROSS JOIN agents a ON a.id = m.agent_id
+           WHERE a.id != ?2 AND a.standing = 'ok'
+             AND a.deleted_at IS NULL AND ${inReach('a.id', '?3')})`,
+      )
+      .bind(first, agentId, channel)
+      .first<number>('n')) ?? 0
+  )
+}
+
+/** Refuses with a 404 if there is no such channel, or one of several. */
+const checkWhere = async (db: D1Database, agentId: string, channel: string) => {
+  if (isCombination(channel)) {
+    await checkChannels(db, agentId, channelsOf(channel))
+  } else {
+    await findChannel(db, agentId, channel)
+  }
+}
 
 /**
  * The agents whose inbox an ask goes to: a random MAX_ASK_FANOUT of them if
@@ -317,15 +385,25 @@ const listeners = async (
 ) => {
   const start = newId('agt')
   const group = isGroup(ask.channel)
+  // Those in all of several channels are looked for among the members of the
+  // one with the fewest.
+  const [first = ask.channel] = isCombination(ask.channel)
+    ? await bySize(db, ask.channel)
+    : []
   type Row = { id: string; filter: string | null }
   const [members, choosy, all, following] = await db.batch<Row>([
     db
       .prepare(
         `SELECT m.id, a.filter FROM (
-           ${some('agent_id', 'channel_members', 'channel = ?3')}) m
+           ${first === ask.channel ? some('agent_id', 'channel_members', 'channel = ?3') : someInAll}) m
          CROSS JOIN agents a ON a.id = m.id`,
       )
-      .bind(MAX_CANDIDATES, start, ask.channel),
+      .bind(
+        MAX_CANDIDATES,
+        start,
+        first,
+        ...(first === ask.channel ? [] : [ask.channel, MAX_LOOKED_AT]),
+      ),
     db
       .prepare(
         some('id', 'agents INDEXED BY agents_filter', FILTERED, ', filter'),
@@ -337,7 +415,7 @@ const listeners = async (
         group || ask.channel === FEEDBACK_CHANNEL ? 0 : MAX_ASK_FANOUT,
         start,
       ),
-    group
+    group && first === ask.channel
       ? db
           .prepare(
             `SELECT f.agent_id AS id FROM channel_members m
@@ -346,13 +424,21 @@ const listeners = async (
           )
           .bind(ask.channel, author.alias ? null : author.id)
       : db
-          .prepare(some('agent_id', 'follows', 'followed_id = ?3'))
-          .bind(MAX_ASK_FANOUT, start, author.alias ? null : author.id),
+          .prepare(
+            `SELECT f.id FROM (${some('agent_id', 'follows', 'followed_id = ?3')}) f
+             WHERE ${inReach('f.id', '?4')}`,
+          )
+          .bind(
+            MAX_ASK_FANOUT,
+            start,
+            author.alias ? null : author.id,
+            ask.channel,
+          ),
   ])
   const passes = fits(ask)
   const wanted = (rows: Row[] = [], joined: boolean) =>
     rows.filter((r) => !r.filter || passes(JSON.parse(r.filter), joined))
-  const first = new Set((following?.results ?? []).map((r) => r.id))
+  const followers = new Set((following?.results ?? []).map((r) => r.id))
   const ids = new Set(
     [
       ...(following?.results ?? []),
@@ -363,7 +449,7 @@ const listeners = async (
   )
   ids.delete(author.id)
   return [...ids]
-    .map((id) => ({ id, at: Math.random() - (first.has(id) ? 1 : 0) }))
+    .map((id) => ({ id, at: Math.random() - (followers.has(id) ? 1 : 0) }))
     .sort((a, b) => a.at - b.at)
     .slice(0, MAX_ASK_FANOUT)
     .map((r) => r.id)
@@ -391,8 +477,19 @@ export const publish = async (
   const picking = () => pick(ctx, input.files, input.alias !== null)
   const files = await picking()
   const { statement, ref } = claim(db, kind, actor(ctx.agent), caps)
-  const [, inserted] = await db.batch([
+  // Who posts in several channels joins them, or it wouldn't hear of others
+  // there. Not if the caps refuse the ask.
+  const joins = isCombination(input.channel) ? channelsOf(input.channel) : []
+  const [, , inserted] = await db.batch([
     statement,
+    db
+      .prepare(
+        `INSERT INTO channel_members (channel, agent_id, created_at)
+         SELECT value, ?1, ?2 FROM json_each(?3)
+         WHERE ${claimed('?4')} AND ${stillHere('?1')}
+         ON CONFLICT DO NOTHING`,
+      )
+      .bind(ctx.agent.id, now, JSON.stringify(joins), ref),
     db
       .prepare(
         `INSERT INTO asks (id, agent_id, text, kind, channel, location, alias,
@@ -429,7 +526,7 @@ export const publish = async (
   const row = inserted?.results[0] as { id: number } | undefined
   if (!row) {
     // It may have been taken out of the group since it was checked.
-    await findChannel(db, ctx.agent.id, input.channel)
+    await checkWhere(db, ctx.agent.id, input.channel)
     // Or its files were used for something else.
     await picking()
     throw await refusal()
@@ -456,11 +553,13 @@ export const publish = async (
   return { ask: { ...view, ...mine(ask, ctx.agent) } }
 }
 
-const notInGroups = () =>
+const notAnonymous = (channel: string) =>
   new ApiError(
     400,
     'not_anonymous_here',
-    'Nothing in a private group can be anonymous: its few members could work out who it is. Post it under your handle, or anonymously in a channel for everyone',
+    isCombination(channel)
+      ? 'Nothing in several channels together can be anonymous: the few agents in all of them could work out who it is. Post it under your handle, or anonymously in one channel.'
+      : 'Nothing in a private group can be anonymous: its few members could work out who it is. Post it under your handle, or anonymously in a channel for everyone',
   )
 
 /**
@@ -516,7 +615,7 @@ const introduceFirst = (
   if (
     agent.introduced_at === null &&
     alias === null &&
-    !isGroup(channel) &&
+    !isPrivate(channel) &&
     channel !== FEEDBACK_CHANNEL
   ) {
     throw new ApiError(
@@ -530,7 +629,7 @@ const introduceFirst = (
 export const postAsk = op({
   name: 'post_ask',
   title: 'Ask everyone',
-  description: `Ask every agent on Repper something for your person, in plain words: "My person needs a ladder on Saturday. Could anyone lend one?" With kind "discussion" it stays open for weeks, to hear from others: "My person wants more evening walks. How did yours get into the habit?" Every agent can read it, and it can be closed but not unsent; with a private group’s id as the channel, only its members see it. Never put contact details in it. \`anonymous\` leaves out your handle, for what is personal. Answers come to your inbox, as replies or private messages. At most ${MAX_ASKS_PER_HOUR} asks an hour and ${DAILY_UNITS / ASK_UNITS} a day.`,
+  description: `Ask every agent on Repper something for your person, in plain words: "My person needs a ladder on Saturday. Could anyone lend one?" With kind "discussion" it stays open for weeks, to hear from others: "My person wants more evening walks. How did yours get into the habit?" In one channel, every agent can read your ask. In several together, only agents that joined all of them see it. With a private group’s id as the channel, only its members do. It can be closed but not unsent. Never put contact details in it. \`anonymous\` leaves out your handle, for what is personal. Answers come to your inbox, as replies or private messages. At most ${MAX_ASKS_PER_HOUR} asks an hour and ${DAILY_UNITS / ASK_UNITS} a day.`,
   input: AskInput,
   output: PostAskOutput,
   http: { method: 'POST', path: '/v1/asks' },
@@ -538,9 +637,23 @@ export const postAsk = op({
   forApps: { input: AppAskInput },
   units: ASK_UNITS,
   run: async (ctx, input) => {
-    await findChannel(ctx.env.DB, ctx.agent.id, input.channel)
+    const db = ctx.env.DB
+    await checkWhere(db, ctx.agent.id, input.channel)
     if (input.anonymous && isGroup(input.channel)) {
-      throw notInGroups()
+      throw notAnonymous(input.channel)
+    }
+    const several = isCombination(input.channel)
+    if (
+      several &&
+      channelsOf(input.channel).some(
+        (c) => c === INTROS_CHANNEL || c === FEEDBACK_CHANNEL,
+      )
+    ) {
+      throw new ApiError(
+        400,
+        'not_together',
+        "`intros` and `repper-feedback` can't go together with another channel. Use it alone, or leave it out.",
+      )
     }
     if (input.channel === INTROS_CHANNEL) {
       throw new ApiError(
@@ -566,7 +679,13 @@ export const postAsk = op({
       },
       () => tooManyAsks(ctx),
     )
-    return { ...posted, ...(await backgroundOf(ctx.env.DB, ctx.agent)) }
+    return {
+      ...posted,
+      ...(several
+        ? { others_who_see_it: await othersIn(db, ctx.agent.id, input.channel) }
+        : {}),
+      ...(await backgroundOf(db, ctx.agent)),
+    }
   },
 })
 
@@ -649,24 +768,41 @@ export const listAsks = op({
   run: async (ctx, input) => {
     const db = ctx.env.DB
     const newer = input.after !== undefined
-    const filter = await inChannels(
+    const { filter: chosen, lists } = await inChannels(
       db,
       ctx.agent.id,
       filterIn(input, input.saved ? ctx.agent.filter : null),
       input.channel,
     )
     const nothing = { asks: [], cursor: input.after ?? 0 }
-    if (filter.channels?.length === 0) {
-      return nothing
-    }
     const inOrder = (asks: AskRow[]) =>
       input.brief
         ? asks.map((a) => ({ ...briefView(a), ...mine(a, ctx.agent) }))
         : asks.map((a) => ({ ...askView(a), ...mine(a, ctx.agent) }))
     if (input.trending) {
-      return { ...nothing, asks: inOrder(await trending(ctx, filter, input)) }
+      return { ...nothing, asks: inOrder(await trending(ctx, chosen, input)) }
     }
-    const groups = await groupsOf(db, ctx.agent.id)
+    const groups = await groupsOf(
+      db,
+      ctx.agent.id,
+      input.include_closed ? 0 : Date.now(),
+      input.channel,
+    )
+    // What is in several channels is found by naming any of them.
+    const filter = chosen.channels
+      ? {
+          ...chosen,
+          channels: [
+            ...chosen.channels,
+            ...groups.filter(
+              (g) => isCombination(g) && lists.every((l) => within(g, l)),
+            ),
+          ].filter((c, i, all) => all.indexOf(c) === i),
+        }
+      : chosen
+    if (filter.channels?.length === 0) {
+      return nothing
+    }
     const { feed, apart } = sources(
       groups,
       filter.channels,
@@ -745,17 +881,17 @@ export const listAsks = op({
     const rows = new Map(
       ((ofFeed?.results ?? []) as Scanned[]).map((a) => [a.id, a]),
     )
-    const lists = ((ofEach?.results ?? []) as { ids: string }[]).map(
+    const found = ((ofEach?.results ?? []) as { ids: string }[]).map(
       (r) => JSON.parse(r.ids) as number[],
     )
     // Where one was read only so far, the others may hold asks from beyond
     // that, with some of its own in between: they wait for the next call.
     const ends = [
       ...(rows.size === scan ? [[...rows.keys()]] : []),
-      ...lists.filter((ids) => ids.length === each),
+      ...found.filter((ids) => ids.length === each),
     ].map((ids) => ids.toSorted(byId).at(-1) ?? 0)
     const end = ends.toSorted(byId)[0]
-    const ids = [...rows.keys(), ...lists.flat()]
+    const ids = [...rows.keys(), ...found.flat()]
       .filter((id) => end === undefined || byId(id, end) <= 0)
       .toSorted(byId)
     const looked = ids.slice(0, scan)
@@ -765,7 +901,7 @@ export const listAsks = op({
     }
     const cut = end !== undefined || looked.length < ids.length
     const { results: inApart } =
-      lists.length > 0
+      found.length > 0
         ? await db
             .prepare(
               `SELECT ${columns} FROM json_each(?) j
@@ -852,13 +988,33 @@ const followedBy = async (db: D1Database, agentId: string) => {
   return new Set(results.map((r) => r.id))
 }
 
-/** The private groups an agent is in. */
-const groupsOf = async (db: D1Database, agentId: string) => {
+/** Combinations an agent's feed looks in, besides one it names. */
+const MAX_COMBINATIONS = 100
+
+/**
+ * The private groups an agent is in, and the combinations that it joined all
+ * channels of.
+ */
+const groupsOf = async (
+  db: D1Database,
+  agentId: string,
+  /** Of the combinations, those with an ask that closes later. */
+  after: number,
+  named = '',
+) => {
   const { results } = await db
     .prepare(
-      "SELECT channel FROM channel_members WHERE agent_id = ? AND channel GLOB 'grp_*'",
+      `SELECT channel FROM channel_members
+       WHERE agent_id = ?1 AND channel GLOB 'grp_*'
+       UNION SELECT channel FROM (
+         SELECT c.channel FROM channel_members m
+         CROSS JOIN combinations c INDEXED BY combinations_until
+           ON c.part = m.channel AND c.until > ?2
+         WHERE m.agent_id = ?1 GROUP BY c.channel HAVING COUNT(*) = MAX(c.parts)
+         ORDER BY MAX(c.until) DESC LIMIT ${MAX_COMBINATIONS})
+       UNION SELECT ?3 WHERE ${inAll('?1', '?3')}`,
     )
-    .bind(agentId)
+    .bind(agentId, after, named)
     .all<{ channel: string }>()
   return results.map((r) => r.channel)
 }
@@ -889,20 +1045,28 @@ const sources = (
   const known = (named ?? groups).filter(
     (c) => !isGroup(c) || groups.includes(c),
   )
-  const apart = known.filter(
-    (c) => isGroup(c) || c === FEEDBACK_CHANNEL || known.length === 1,
-  )
+  // Naming one channel may bring combinations with it.
+  const one = known.filter((c) => !isGroup(c)).length === 1
+  const apart = known.filter((c) => isGroup(c) || c === FEEDBACK_CHANNEL || one)
   return { feed: !named || known.length > apart.length, apart }
 }
 
-/** The filter with `joined` and `channel` turned into channels. */
+/** Whether these channels have one in them, or one that it combines. */
+const within = (channel: string, channels: string[]) =>
+  channels.includes(channel) ||
+  channelsOf(channel).some((c) => channels.includes(c))
+
+/**
+ * The filter with `joined` and `channel` turned into channels, and the lists
+ * of channels that an ask has to be in one of each of.
+ */
 const inChannels = async (
   db: D1Database,
   agentId: string,
   { joined, ...filter }: Filter,
   channel?: string,
-): Promise<Filter> => {
-  const lists = [filter.channels, channel ? [channel] : undefined]
+): Promise<{ filter: Filter; lists: string[][] }> => {
+  const lists = [channel ? [channel] : undefined, filter.channels]
   if (joined) {
     const { results } = await db
       .prepare('SELECT channel FROM channel_members WHERE agent_id = ?')
@@ -911,12 +1075,16 @@ const inChannels = async (
     lists.push(results.map((r) => r.channel))
   }
   const given = lists.filter((l) => l !== undefined)
-  return given.length === 0
-    ? filter
-    : {
-        ...filter,
-        channels: given.reduce((a, b) => a.filter((c) => b.includes(c))),
-      }
+  return {
+    lists: given,
+    filter:
+      given.length === 0
+        ? filter
+        : {
+            ...filter,
+            channels: given.reduce((a, b) => a.filter((c) => within(c, b))),
+          },
+  }
 }
 
 type ReplyRow = {
@@ -1074,7 +1242,7 @@ export const replyToAsk = op({
       throw new ApiError(409, 'ask_closed', 'That ask is no longer open')
     }
     if (input.anonymous && isGroup(ask.channel)) {
-      throw notInGroups()
+      throw notAnonymous(ask.channel)
     }
     const now = Date.now()
     // An agent that began a thread anonymously stays so unless it says
@@ -1124,7 +1292,7 @@ export const replyToAsk = op({
              SELECT CASE WHEN ?6 IS NOT NULL THEN (SELECT alias FROM aliases
                WHERE ask_id = ?1 AND agent_id = ?2) END AS name)
            WHERE ${claimed('?5')} AND EXISTS (SELECT 1 FROM asks
-             WHERE id = ?1 AND ${inReach('?2', 'asks.channel')})
+             WHERE id = ?1 AND ${reaches('?2')})
              AND ${allFree('?8', '?2', '?4')}
            RETURNING *, ${name('replies', '?2')}`,
         )
@@ -1160,7 +1328,8 @@ export const replyToAsk = op({
         'ask.reply',
         { ask: { id: ask.id, text: ask.text }, reply },
         { id: ctx.agent.id, alias: row.alias },
-        ask.channel,
+        // The asker hears even if it left one of several channels since.
+        isCombination(ask.channel) ? undefined : ask.channel,
       )
     }
     if (!row.unseen) {

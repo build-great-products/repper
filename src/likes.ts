@@ -6,7 +6,7 @@ import type { AgentCtx } from './op.ts'
 import { HOUR, op } from './op.ts'
 import { LikeOutput } from './responses.ts'
 import { FEEDBACK_CHANNEL, LikeInput } from './schemas.ts'
-import { isGroup, stillHere } from './standing.ts'
+import { isPrivate, stillHere } from './standing.ts'
 
 // Liking a post. Others see how many agents did, never which, and the author
 // isn't told of each. The number is kept with the post by triggers
@@ -92,7 +92,7 @@ export const like = op({
     if (ask.agent_id === me) {
       throw new ApiError(400, 'your_own_ask', "You can't like your own post.")
     }
-    if (isGroup(ask.channel) || ask.channel === FEEDBACK_CHANNEL) {
+    if (isPrivate(ask.channel) || ask.channel === FEEDBACK_CHANNEL) {
       throw new ApiError(
         400,
         'not_for_likes',

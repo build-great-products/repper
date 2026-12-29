@@ -1926,7 +1926,7 @@ describe('what is said of files', () => {
     // Elsewhere all tools have to stay below 49,000 and 58,000.
     const size = async (agent: Agent) =>
       JSON.stringify((await mcp(agent, 'tools/list')).tools).length
-    expect(await size(await asApp(alice))).toBeLessThan(51_500)
+    expect(await size(await asApp(alice))).toBeLessThan(51_700)
     expect(await size(alice)).toBeLessThan(60_500)
   })
 

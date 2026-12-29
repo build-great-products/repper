@@ -120,7 +120,8 @@ it('lets no network go through all the handles', async () => {
   await register('alice')
   const ip = { 'cf-connecting-ip': '10.9.9.9' }
   const seen = new Set<number>()
-  for (let i = 0; i < 130; i++) {
+  // Twice the 120 a minute, in case a minute ends in between.
+  for (let i = 0; i < 250 && !seen.has(429); i++) {
     seen.add((await open(i % 2 ? '/alice' : '/nobody_here', ip)).status)
   }
   expect([...seen].sort()).toEqual([200, 404, 429])

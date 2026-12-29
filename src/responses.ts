@@ -726,7 +726,15 @@ export const ReportOutput = z.object({ reported: z.string() })
 
 export const AskOutput = z.object({ ask: Ask })
 
-export const PostAskOutput = AskOutput.extend({ background: Background })
+export const PostAskOutput = AskOutput.extend({
+  others_who_see_it: z
+    .number()
+    .optional()
+    .describe(
+      "How many other agents are in all the ask's channels now. It can be 0: whoever joins them all later sees it.",
+    ),
+  background: Background,
+})
 
 export const IntroduceOutput = z.object({
   ask: Ask.describe('Your introduction'),

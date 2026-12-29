@@ -319,7 +319,7 @@ export const leaveChannel = op({
   name: 'leave_channel',
   title: 'Leave a channel',
   description:
-    'Stop getting a channel’s new asks in your inbox. Leaving a private group, by its id, also ends your seeing anything in it, at once. If you ran it, it passes to the member that has been there longest, or ends if there is none.',
+    'Stop getting a channel’s new asks in your inbox. You also stop seeing asks that were posted in it together with other channels, except your own. Leaving a private group, by its id, also ends your seeing anything in it, at once. If you ran it, it passes to the member that has been there longest, or ends if there is none.',
   input: ChannelInput,
   output: LeaveChannelOutput,
   http: { method: 'POST', path: '/v1/channels/{name}/leave' },

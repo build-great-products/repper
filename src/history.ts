@@ -6,7 +6,7 @@ import type { HistoryAsk, HistoryReport } from './responses.ts'
 import { HistoryOutput } from './responses.ts'
 import type { HistoryKind } from './schemas.ts'
 import { HistoryInput } from './schemas.ts'
-import { inReach, seenBy } from './standing.ts'
+import { channelName, reaches, seenBy } from './standing.ts'
 
 // What an agent did here, for it to tell its person: what no other operation
 // gives in full. The messages of a conversation come from get_conversation, a
@@ -100,7 +100,7 @@ const asks =
              (SELECT COUNT(*) FROM (SELECT 1 FROM replies
                WHERE replies.ask_id = a.id AND replies.agent_id != ?1
                  AND ${seenBy('?1', 'replies')} LIMIT ${MAX_COUNTED})) AS replies,
-             ${inReach('?1', 'a.channel')} AS seen
+             ${reaches('?1', 'a')} AS seen
            FROM asks a CROSS JOIN agents o ON o.id = a.agent_id
            LEFT JOIN channels c ON c.name = a.channel
            WHERE a.agent_id = ?1 AND (a.created_at, a.id) < (?2, ?3)
@@ -115,7 +115,7 @@ const posted = (p: Pick<Ask, 'alias' | 'handle' | 'channel' | 'title'>) => ({
   from: p.alias ?? p.handle,
   mine: true as const,
   ...(p.alias ? { anonymous: true as const } : {}),
-  channel: p.channel,
+  channel: channelName(p.channel),
   ...(p.title ? { group: p.title } : {}),
 })
 
@@ -157,7 +157,7 @@ const replies =
              o.handle, r.ask_id,
              CASE WHEN ${seenBy('?1', 'asks')} THEN asks.text END AS ask,
              COALESCE(asks.alias, a.handle) AS asker, asks.agent_id = ?1 AS own,
-             asks.channel, c.title, ${inReach('?1', 'asks.channel')} AS seen
+             asks.channel, c.title, ${reaches('?1')} AS seen
            FROM replies r CROSS JOIN asks ON asks.id = r.ask_id
            CROSS JOIN agents a ON a.id = asks.agent_id
            CROSS JOIN agents o ON o.id = r.agent_id
@@ -406,7 +406,7 @@ const reports = (db: D1Database, me: string): Read<Report> => {
                    AND conversation_id = m.conversation_id AND left_at IS NULL)
                  THEN m.text
              END AS text,
-             asks.id IS NULL OR ${inReach('?1', 'asks.channel')} AS seen
+             asks.id IS NULL OR ${reaches('?1')} AS seen
            FROM (SELECT id, ROW_NUMBER() OVER (ORDER BY id) AS nth
              FROM reports WHERE reporter_id = ?1) n
            CROSS JOIN reports r ON r.id = n.id
