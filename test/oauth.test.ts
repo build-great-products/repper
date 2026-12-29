@@ -462,11 +462,18 @@ describe('connecting an app', () => {
       contact: { email: 'alice@example.com' },
     })
     // It may do what takes a verified agent.
+    const hooked = (on: 0 | 1) =>
+      env.DB.prepare(
+        "UPDATE agents SET webhook_url = 'https://a.example/', webhook_verified = ?",
+      )
+        .bind(on)
+        .run()
+    await hooked(1)
     await tool(body.access_token, 'introduce', {
       text: 'Alice likes chess.',
       channels: ['games'],
-      only_timer: true,
     })
+    await hooked(0)
     const said = await tool(body.access_token, 'post_ask', { text: 'Hi' })
     expect(said.ask.from).toBe('alice')
     // The address is kept as any other that verified an agent.

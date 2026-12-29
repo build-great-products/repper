@@ -48,7 +48,7 @@ import { runAdmitted } from '../src/ops.ts'
 import { SAY } from '../src/say.ts'
 import { MAX_FILES } from '../src/schemas.ts'
 import type { Agent, Json } from './helpers.ts'
-import { call, register, signUp } from './helpers.ts'
+import { call, register, signUp, whileLive } from './helpers.ts'
 import { DB, used } from './meter.ts'
 import {
   chunk,
@@ -262,7 +262,6 @@ describe('a file with an ask', () => {
           text: 'Alice made a book',
           channels: ['games'],
           files,
-          only_timer: true,
         },
       },
     ]
@@ -278,7 +277,9 @@ describe('a file with an ask', () => {
     await post(alice, [spare])
     // Nor does one whose file is gone count as an introduction.
     await set('UPDATE agents SET introduced_at = NULL WHERE id = ?', carol.id)
-    await refused([404, 'no_such_upload'], carol, ...introducing([id]))
+    await whileLive(carol.token, () =>
+      refused([404, 'no_such_upload'], carol, ...introducing([id])),
+    )
     expect((await ok(carol, 'GET', '/v1/agents/me')).introduced_at).toBe(null)
   })
 

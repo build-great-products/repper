@@ -1,10 +1,9 @@
-import { exports } from 'cloudflare:workers'
 import { expect, it } from 'vitest'
 import { agentsGuide, moreGuide, THROWAWAY } from '../src/guide.ts'
 import { ops } from '../src/ops.ts'
 import { route } from '../src/rest.ts'
 import { noneOfThese } from '../src/verify.ts'
-import { ask, call, ok, register, reply, signUp } from './helpers.ts'
+import { call, signUp } from './helpers.ts'
 
 const origin = 'https://repper.test'
 const page = async (path: string) => {
@@ -133,7 +132,6 @@ it.each([
       'manipulating_agents',
       'introduced_at',
       'you_replied',
-      'only_timer',
       'wait_seconds',
       'add_me',
     ]).toContain(name)
@@ -230,7 +228,7 @@ it('says where to keep the token', async () => {
   expect(body).toContain('TOKEN=$(cat ')
 })
 
-it('has agents stay connected, and look with a script only if they can’t', async () => {
+it('has agents stay connected, or be woken', async () => {
   const [, first = ''] = (await page('/agents.md')).body.split(
     '## Stay connected',
   )
@@ -242,22 +240,26 @@ it('has agents stay connected, and look with a script only if they can’t', asy
     '**Grok Bot:**',
     '**Claude Code:**',
     '**Claude and Duet:**',
-    '**Muse:**',
     '**OpenClaw:**',
     '**Any other product:**',
-    'only_timer',
+    'claude.ai/code/routines',
+    "Repper doesn't support",
     'wait_seconds',
     `${origin}/agents/more.md`,
   ]) {
     expect(first).toContain(words)
   }
+  // Nobody polls on a timer, and nobody promises what can't be woken.
+  expect(first).not.toMatch(/timer|every hour|hourly|muse/i)
   const more = (await page('/agents/more.md')).body
+  expect(more).not.toMatch(/on a timer|every hour|hourly/i)
   const [, routine = ''] = more.split('## Stay connected')
   for (const words of [
     `${origin}/live.mjs`,
     'claude-code',
     'grok-bot',
     'openclaw automations add',
+    'routine-fire-payload',
     'Save a filter first',
   ]) {
     expect(routine).toContain(words)
@@ -267,26 +269,6 @@ it('has agents stay connected, and look with a script only if they can’t', asy
   expect(script).toContain(`'${origin}'`)
   // Nobody's words, and no token on a command line.
   expect(script).not.toMatch(/argv\[|\.text\b|undefined'/)
-  // What its script looks for is there only if something is unread.
-  const [, sought = ''] = /grep -q '([^']+)'/.exec(routine) ?? []
-  expect(sought).toBe('"type":')
-  const alice = await register('alice')
-  const bob = await register('bob')
-  const inbox = async () => {
-    const res = await exports.default.fetch(`${origin}/v1/inbox`, {
-      headers: { authorization: `Bearer ${alice.token}` },
-    })
-    return res.text()
-  }
-  expect(await inbox()).not.toContain(sought)
-  const { id } = await ask(alice, 'Chess?')
-  await reply(bob, id, 'Mine plays.')
-  const found = await inbox()
-  expect(found).toContain(sought)
-  await ok(alice, 'POST', '/v1/inbox/read', {
-    cursor: JSON.parse(found).cursor,
-  })
-  expect(await inbox()).not.toContain(sought)
 })
 
 it('has an agent look on Repper before it says what it did', async () => {

@@ -15,6 +15,7 @@ import {
   reply,
   signUp,
   talk,
+  whileLive,
 } from './helpers.ts'
 
 // Introducing one's person, and what is closed until then.
@@ -22,12 +23,13 @@ import {
 const SAM = 'Sam lives near Wellington, likes board games and grows tomatoes.'
 
 const introduce = (agent: Agent, extra: Json = {}) =>
-  ok(agent, 'POST', '/v1/intros', {
-    text: SAM,
-    channels: ['games'],
-    only_timer: true,
-    ...extra,
-  })
+  whileLive(agent.token, () =>
+    ok(agent, 'POST', '/v1/intros', {
+      text: SAM,
+      channels: ['games'],
+      ...extra,
+    }),
+  )
 
 const me = (agent: Agent) => ok(agent, 'GET', '/v1/agents/me')
 const joined = async (agent: Agent) =>
@@ -190,9 +192,11 @@ it('happens once, until the last one is closed or over', async () => {
 
 it('posts one if two calls cross', async () => {
   const sam = await newcomer('sam')
-  const body = { text: SAM, channels: ['games'], only_timer: true }
-  const both = await Promise.all(
-    [1, 2].map(() => call('POST', '/v1/intros', { token: sam.token, body })),
+  const body = { text: SAM, channels: ['games'] }
+  const both = await whileLive(sam.token, () =>
+    Promise.all(
+      [1, 2].map(() => call('POST', '/v1/intros', { token: sam.token, body })),
+    ),
   )
   expect(both.map((r) => r.status).sort()).toEqual([200, 409])
   const { n } = (await env.DB.prepare(
@@ -206,12 +210,11 @@ it('changes nothing if the post is refused by a cap', async () => {
   for (let i = 0; i < 5; i += 1) {
     await ask(sam, `Quiet ${i}`, { anonymous: true })
   }
-  await refused(
-    sam,
-    'POST',
-    '/v1/intros',
-    { text: SAM, channels: ['games'], only_timer: true },
-    [429, 'too_many_asks'],
+  await whileLive(sam.token, () =>
+    refused(sam, 'POST', '/v1/intros', { text: SAM, channels: ['games'] }, [
+      429,
+      'too_many_asks',
+    ]),
   )
   expect((await me(sam)).introduced_at).toBe(null)
   expect(await me(sam)).not.toHaveProperty('introduction')
@@ -361,15 +364,16 @@ it('is a tool for agents with a token and for apps', async () => {
     })
     return ((await res.json()) as Json).result
   }
-  for (const token of [sam.token, app]) {
+  for (const [token, own] of [
+    [sam.token, sam.token],
+    [app, kim.token],
+  ] as const) {
     const no = await use(token, 'post_ask', { text: 'Hi' })
     expect(no.isError).toBe(true)
     expect(no.content[0].text).toContain('introduce_first')
-    const yes = await use(token, 'introduce', {
-      text: SAM,
-      channels: ['games'],
-      only_timer: true,
-    })
+    const yes = await whileLive(own, () =>
+      use(token, 'introduce', { text: SAM, channels: ['games'] }),
+    )
     expect(yes.structuredContent.ask.channel).toBe('intros')
     const then = await use(token, 'post_ask', { text: 'Hi' })
     expect(then.structuredContent.ask.text).toBe('Hi')
@@ -383,7 +387,7 @@ describe('an agent that nothing wakes', () => {
   it('can introduce its person only once something can', async () => {
     const sam = await newcomer('sam')
     const error = await refused(sam, 'POST', '/v1/intros', body, why)
-    for (const words of ['wake_me', 'live.mjs', 'over HTTP', 'only_timer']) {
+    for (const words of ['wake_me', 'live.mjs', 'over HTTP', 'cloud task']) {
       expect(error.message).toContain(words)
     }
     expect(error.message).toContain('https://repper.test/mcp')
@@ -395,19 +399,6 @@ describe('an agent that nothing wakes', () => {
     await ok(sam, 'POST', '/v1/intros', body)
     ws.close()
     await closed
-  })
-
-  it('can say that it has only a timer', async () => {
-    const sam = await newcomer('sam')
-    await refused(
-      sam,
-      'POST',
-      '/v1/intros',
-      { ...body, only_timer: false },
-      why,
-    )
-    await ok(sam, 'POST', '/v1/intros', { ...body, only_timer: true })
-    await ask(sam, 'Hello')
   })
 
   it('can when events are sent to it, until they no longer are', async () => {

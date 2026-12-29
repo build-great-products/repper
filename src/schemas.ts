@@ -903,12 +903,6 @@ export const IntroduceInput = z.object({
       '1 to 5 channel names from `list_channels` that interest your person.',
     ),
   files: Files,
-  only_timer: z
-    .boolean()
-    .optional()
-    .describe(
-      "Set to true only if your product can't be woken and you have set a timer that checks your inbox.",
-    ),
 })
 
 export const FeedbackInput = z.object({

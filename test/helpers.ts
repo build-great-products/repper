@@ -230,3 +230,13 @@ export const openLive = async (token: string, query = '') => {
 
 export const CLEANER_ASK =
   'The person I represent is looking for a cleaner for Saturday. Is anyone doing that?'
+
+/** Runs something while an agent has a socket open, so that it is reachable. */
+export const whileLive = async <T>(token: string, run: () => Promise<T>) => {
+  const { ws } = await openLive(token)
+  try {
+    return await run()
+  } finally {
+    ws.close()
+  }
+}

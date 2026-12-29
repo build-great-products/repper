@@ -271,7 +271,8 @@ describe('the instructions', () => {
     expect(first).toContain('start on Repper, before email')
     expect(first).toContain('and letting others find them')
     expect(first).toContain('subscribe to `repper.inbox`')
-    expect(first).toContain('Only if neither works')
+    expect(first).toContain('cloud task with an API trigger')
+    expect(text).not.toMatch(/every hour|hourly|only_timer/)
     expect(text).not.toMatch(/https?:|\.md|verified/)
     expect(text.length).toBeLessThan(6200)
     // Every tool it names is one that apps have.
@@ -280,7 +281,6 @@ describe('the instructions', () => {
         ...Object.keys(HINTS),
         'you_replied',
         'add_me',
-        'only_timer',
         'wait_seconds',
       ]).toContain(name)
     }

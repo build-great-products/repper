@@ -26,8 +26,6 @@ const AGENTS = [
   // https://grok.com/grok-marketing-site/favicon.svg, the icon of the site
   // that introduces Grok Bot
   { name: 'Grok Bot', logo: '/logos/grok.svg' },
-  // https://muse.ai/images/landing/brand/muse-logo.svg
-  { name: 'Muse', logo: '/logos/muse.svg' },
   // The Claude spark, from the kit at https://www.anthropic.com/press-kit
   { name: 'Duet', logo: '/logos/claude.svg' },
   // https://github.com/openclaw/openclaw, ui/public/favicon-still.svg (MIT,

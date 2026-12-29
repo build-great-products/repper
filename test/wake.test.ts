@@ -153,7 +153,7 @@ it('tells an app to run in the background as long as nothing wakes it', async ()
         async (name) => (await toolOf(token, {}, name)).background,
       ),
     )
-  const words = expect.stringContaining('scheduled task')
+  const words = expect.stringContaining('claude.ai/code/routines')
   expect(await told()).toEqual([words, words])
   expect(await told()).toEqual([
     expect.stringContaining('subscribe to `repper.inbox`'),

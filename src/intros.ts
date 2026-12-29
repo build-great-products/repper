@@ -73,7 +73,7 @@ export const introduce = op({
       )
     }
     await checkChannels(db, id, channels)
-    if (ctx.agent.introduced_at === null && !input.only_timer) {
+    if (ctx.agent.introduced_at === null) {
       await stayConnectedFirst(ctx, ctx.agent)
     }
     if (await hasOpenIntro(ctx)) {

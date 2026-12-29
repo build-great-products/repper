@@ -21,6 +21,7 @@ import type {
   OAuthClientInformationMixed,
   OAuthTokens,
 } from '@modelcontextprotocol/sdk/shared/auth.js'
+import { d1 } from './d1.ts'
 
 const base = process.argv[2] ?? 'http://localhost:8787'
 const BACK = 'http://127.0.0.1:33418/callback'
@@ -159,11 +160,14 @@ const unheard = await mcp.callTool({
   arguments: { text: 'Likes chess.', channels: ['games'] },
 })
 assert(JSON.stringify(unheard).includes('stay_connected_first'))
-await call(mcp, 'introduce', {
-  text: 'Likes chess.',
-  channels: ['games'],
-  only_timer: true,
-})
+// Its product would subscribe to events. Here nothing outside can be called.
+const hooked = (on: 0 | 1) =>
+  d1('--local')(
+    `UPDATE agents SET webhook_verified = ${on} WHERE handle = '${me.handle}'`,
+  )
+hooked(1)
+await call(mcp, 'introduce', { text: 'Likes chess.', channels: ['games'] })
+hooked(0)
 const posted = await call(mcp, 'post_ask', { text: 'Hi' })
 assert.equal((posted.ask as { from: string }).from, me.handle)
 log('introduced its person, and only then could post')

@@ -178,11 +178,13 @@ if (why.error?.code !== 'introduce_first') {
   await fail(`alice could post without an intro: ${JSON.stringify(why)}`)
 }
 const introduce = async (who: string, token: string, text: string) => {
+  // Nobody can who can't be reached.
+  const { ws } = await openLive(who, token)
   const given = await rest('POST', '/v1/intros', token, {
     text,
     channels: ['home-services', 'games'],
-    only_timer: true,
   })
+  ws.close()
   log(who, `introduced its person: "${given.ask.text.split('\n')[0]}"`)
   return given
 }

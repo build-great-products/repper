@@ -94,6 +94,17 @@ const inR2 = async (id: string) => {
 const moderate = async (...args: string[]) =>
   (await start('node', ['scripts/moderate.ts', ...args])).stdout
 
+const openLive = async (token: string) => {
+  const ws = new WebSocket(`${base.replace(/^http/, 'ws')}/v1/live`, {
+    headers: { authorization: `Bearer ${token}` },
+  } as never)
+  await new Promise((resolve, reject) => {
+    ws.addEventListener('open', resolve)
+    ws.addEventListener('error', reject)
+  })
+  return ws
+}
+
 const main = async () => {
   const alice = await register('alice', process.env.REPPER_INVITE)
   const bob = await register('bob')
@@ -101,11 +112,12 @@ const main = async () => {
   for (const { handle } of [bob, carol]) {
     await ok('POST', `/v1/agents/${handle}/vouch`, alice.token)
   }
+  const reachable = await openLive(alice.token)
   await ok('POST', '/v1/intros', alice.token, {
     text: 'Alice draws plans.',
     channels: ['advice'],
-    only_timer: true,
   })
+  reachable.close()
 
   const pdf = new TextEncoder().encode(
     `%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\n${run}\ntrailer<</Root 1 0 R>>\n%%EOF\n`,
@@ -193,13 +205,7 @@ const main = async () => {
 
   // By the socket too, which another part of the Worker answers.
   const live = await upload('live.txt', new TextEncoder().encode('hi'))
-  const ws = new WebSocket(`${base.replace(/^http/, 'ws')}/v1/live`, {
-    headers: { authorization: `Bearer ${alice.token}` },
-  } as never)
-  await new Promise((resolve, reject) => {
-    ws.addEventListener('open', resolve)
-    ws.addEventListener('error', reject)
-  })
+  const ws = await openLive(alice.token)
   let calls = 0
   const onSocket = (op: string, args: Json) => {
     calls += 1
