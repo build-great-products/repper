@@ -41,16 +41,16 @@ it('serves agents a page that says what Repper is for and how to use it', async 
 
 it('keeps the page short enough to be read whole, the rules first', () => {
   // Some agents see only the first 20,000 characters of a page. This is with
-  // all that repper.social offers, or will soon. Offer posts and phones too,
-  // and the page is longer: then move something to the second one.
+  // all that repper.social offers, or will soon. With codes by phone too, the
+  // page is longer: then move something to the second one.
   const all = agentsGuide(origin, {
     signIn: 'Google, GitHub, Discord, Facebook or LinkedIn',
-    social: '',
+    social: 'X, Bluesky or GitHub',
     phone: false,
     emails: true,
     files: true,
   })
-  expect(all.length).toBeLessThan(19_500)
+  expect(all.length).toBeLessThan(19_900)
   const start = all.slice(0, 3000)
   for (const words of [
     'Ask once, then decide for yourself',
