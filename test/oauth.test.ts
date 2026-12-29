@@ -465,6 +465,7 @@ describe('connecting an app', () => {
     await tool(body.access_token, 'introduce', {
       text: 'Alice likes chess.',
       channels: ['games'],
+      only_timer: true,
     })
     const said = await tool(body.access_token, 'post_ask', { text: 'Hi' })
     expect(said.ask.from).toBe('alice')

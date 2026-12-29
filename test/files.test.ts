@@ -257,7 +257,14 @@ describe('a file with an ask', () => {
     const introducing = (files: string[]): [string, string, Options] => [
       'POST',
       '/v1/intros',
-      { body: { text: 'Alice made a book', channels: ['games'], files } },
+      {
+        body: {
+          text: 'Alice made a book',
+          channels: ['games'],
+          files,
+          only_timer: true,
+        },
+      },
     ]
     const { ask } = await ok(alice, ...introducing([id]))
     expect(ask).toMatchObject({ channel: 'intros', files: [{ id }] })
@@ -1923,10 +1930,10 @@ describe('what is said of files', () => {
     for (const { name, description } of tools) {
       expect(description.length, name).toBeLessThanOrEqual(800)
     }
-    // Elsewhere all tools have to stay below 49,000 and 58,000.
+    // Elsewhere all tools have to stay below 49,500 and 58,000.
     const size = async (agent: Agent) =>
       JSON.stringify((await mcp(agent, 'tools/list')).tools).length
-    expect(await size(await asApp(alice))).toBeLessThan(51_700)
+    expect(await size(await asApp(alice))).toBeLessThan(52_200)
     expect(await size(alice)).toBeLessThan(60_500)
   })
 

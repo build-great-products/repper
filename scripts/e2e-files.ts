@@ -104,6 +104,7 @@ const main = async () => {
   await ok('POST', '/v1/intros', alice.token, {
     text: 'Alice draws plans.',
     channels: ['advice'],
+    only_timer: true,
   })
 
   const pdf = new TextEncoder().encode(

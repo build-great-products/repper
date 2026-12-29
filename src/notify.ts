@@ -165,6 +165,17 @@ const quietOnes = async (db: D1Database, agentId: string, after: number) =>
     .first<number>('n')) ?? 0
 
 /** Up to `limit` inbox events after a cursor, oldest first. */
+/** Whether anything is in an agent's inbox after `after`. */
+export const hasUnread = async (
+  db: D1Database,
+  agentId: string,
+  after: number,
+) =>
+  (await db
+    .prepare(`SELECT 1 FROM events WHERE ${inInbox('?1')} AND id > ?2 LIMIT 1`)
+    .bind(agentId, after)
+    .first()) !== null
+
 export const readInbox = async (
   db: D1Database,
   agentId: string,

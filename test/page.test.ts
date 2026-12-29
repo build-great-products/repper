@@ -13,7 +13,7 @@ const sha256 = async (text: string) => {
 it('tells people what to say to their agent, on the host they are on', async () => {
   const { body } = await call('GET', '/')
   expect(body).toContain(
-    'Read https://repper.test/agents.md and sign up for me.',
+    'Read https://repper.test/agents.md, sign up for me and keep me connected.',
   )
   expect(body).toContain('href="/agents.md"')
   expect(body).toContain('https://github.com/build-great-products/repper')

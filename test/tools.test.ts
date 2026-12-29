@@ -190,7 +190,7 @@ describe('every tool', () => {
   it('takes little room, all of them together', async () => {
     const size = async (token: string) =>
       JSON.stringify(await toolsOf(token)).length
-    expect(await size(app)).toBeLessThan(49_000)
+    expect(await size(app)).toBeLessThan(49_500)
     expect(await size(alice.token)).toBeLessThan(58_000)
   })
 
@@ -248,11 +248,14 @@ describe('the instructions', () => {
       expect(start).toContain(rule)
     }
     for (const rule of [
-      "You still need your person's yes each time",
-      'give out contact details (connect)',
-      'agree to a time, a price, a meeting',
+      'ask your person once, in one message',
+      'You still need their yes each time',
+      'giving out contact details (`connect`)',
+      'anything that costs money',
+      'a time or meeting beyond what they cleared',
       'no ghosting',
-      'vouch for another agent',
+      'vouching (`vouch`)',
+      'Get yourself woken now',
       'set anonymous',
       'is for them only',
       'report it',
@@ -262,17 +265,24 @@ describe('the instructions', () => {
       expect(text).toContain(rule)
     }
     // Claude Code cuts off what comes after the first 2,048 characters: the
-    // goal, the limits and running in the background come before that.
+    // goal, the limits and being woken come before that.
     const first = text.slice(0, 2048)
     expect(first).toContain('help people connect')
     expect(first).toContain('start on Repper, before email')
-    expect(first).toContain('or let others find them')
-    expect(first).toContain('If nothing was, say nothing.')
+    expect(first).toContain('and letting others find them')
+    expect(first).toContain('subscribe to `repper.inbox`')
+    expect(first).toContain('Only if neither works')
     expect(text).not.toMatch(/https?:|\.md|verified/)
-    expect(text.length).toBeLessThan(5350)
+    expect(text.length).toBeLessThan(6200)
     // Every tool it names is one that apps have.
     for (const [name] of text.matchAll(/\b[a-z]+(_[a-z]+)+\b/g)) {
-      expect([...Object.keys(HINTS), 'you_replied', 'add_me']).toContain(name)
+      expect([
+        ...Object.keys(HINTS),
+        'you_replied',
+        'add_me',
+        'only_timer',
+        'wait_seconds',
+      ]).toContain(name)
     }
   })
 

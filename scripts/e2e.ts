@@ -181,6 +181,7 @@ const introduce = async (who: string, token: string, text: string) => {
   const given = await rest('POST', '/v1/intros', token, {
     text,
     channels: ['home-services', 'games'],
+    only_timer: true,
   })
   log(who, `introduced its person: "${given.ask.text.split('\n')[0]}"`)
   return given

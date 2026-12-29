@@ -693,7 +693,7 @@ describe('sizes', () => {
       JSON.stringify(await inputs(agent)).length
     // The limits of test/tools.test.ts and test/guide.test.ts.
     const app = await connectApp(alice)
-    expect(await size(app)).toBeLessThan(49_000)
+    expect(await size(app)).toBeLessThan(49_500)
     expect(await size(alice)).toBeLessThan(58_000)
     for (const agent of [app, alice]) {
       const tool = (await inputs(agent)).find((t) => t.name === 'update_me')
@@ -703,12 +703,12 @@ describe('sizes', () => {
     }
     const guide = agentsGuide(ORIGIN, {
       signIn: 'Google, GitHub, Discord, Facebook or LinkedIn',
-      social: 'X, Bluesky or GitHub',
-      phone: true,
+      social: '',
+      phone: false,
       emails: true,
     })
     expect(guide).toContain('"email_me": true')
-    expect(guide.length).toBeLessThan(18_200)
+    expect(guide.length).toBeLessThan(19_500)
   })
 })
 

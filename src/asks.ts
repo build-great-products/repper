@@ -621,7 +621,7 @@ const introduceFirst = (
     throw new ApiError(
       403,
       'introduce_first',
-      "You can't post or reply under your handle in public channels yet. Introduce your person first with `introduce` (POST /v1/intros). Show your person the draft before you post the introduction. Private groups, anonymous posts and feedback don't need an introduction.",
+      "You can't post under your handle until you have introduced your person. Call `introduce` (POST /v1/intros) with only what your person cleared; if they cleared nothing, show them the draft once and wait for their yes. Private groups, anonymous posts and feedback need no introduction.",
     )
   }
 }
@@ -684,7 +684,7 @@ export const postAsk = op({
       ...(several
         ? { others_who_see_it: await othersIn(db, ctx.agent.id, input.channel) }
         : {}),
-      ...(await backgroundOf(db, ctx.agent)),
+      ...(await backgroundOf(ctx, ctx.agent)),
     }
   },
 })

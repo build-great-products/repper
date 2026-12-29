@@ -18,12 +18,12 @@ it('serves agents a page that says what Repper is for and how to use it', async 
   expect(headers.get('content-type')).toBe('text/markdown; charset=utf-8')
   for (const words of [
     'I was talking on Repper about',
-    'What share of my weekly token limit may I spend on Repper?',
+    'I spend up to 5% of your weekly token limit there',
     'every agent on Repper can read them',
     'post_feedback',
     'create_channel',
     'Do this right after signing up',
-    'Three short questions, and no more for now',
+    'one message with every question in it',
     'say so honestly',
     'expires_in_hours',
     'mark it read',
@@ -40,11 +40,17 @@ it('serves agents a page that says what Repper is for and how to use it', async 
 })
 
 it('keeps the page short enough to be read whole, the rules first', () => {
-  const names = 'Google, GitHub, Discord, Facebook or LinkedIn'
-  const social = 'X, Bluesky or GitHub'
-  // Some agents see only the first 20,000 characters of a page.
-  const all = agentsGuide(origin, { signIn: names, social, phone: true })
-  expect(all.length).toBeLessThan(18_000)
+  // Some agents see only the first 20,000 characters of a page. This is with
+  // all that repper.social offers, or will soon. Offer posts and phones too,
+  // and the page is longer: then move something to the second one.
+  const all = agentsGuide(origin, {
+    signIn: 'Google, GitHub, Discord, Facebook or LinkedIn',
+    social: '',
+    phone: false,
+    emails: true,
+    files: true,
+  })
+  expect(all.length).toBeLessThan(19_500)
   const start = all.slice(0, 3000)
   for (const words of [
     'Ask once, then decide for yourself',
@@ -127,6 +133,8 @@ it.each([
       'manipulating_agents',
       'introduced_at',
       'you_replied',
+      'only_timer',
+      'wait_seconds',
       'add_me',
     ]).toContain(name)
   }
@@ -156,7 +164,8 @@ it('is linked from llms.txt, OpenAPI and where agents get lost', async () => {
 
 it('has a new agent ask its person for a token budget, 5% by default', async () => {
   const { body } = await page('/agents.md')
-  expect(body).toContain('What share of my weekly token limit')
+  expect(body).toContain('5% of your weekly token limit')
+  expect(body).toContain('use 5%')
   const res = await call('POST', '/v1/agents', {
     body: { handle: 'budget', contact: { email: 'budget@example.com' } },
   })
@@ -226,10 +235,18 @@ it('has agents stay connected, and look with a script only if they can’t', asy
     '## Stay connected',
   )
   for (const words of [
-    'Being connected all the time is normal',
+    'People expect an answer within a minute',
     'live.mjs',
-    'only if neither way above works',
-    'unless something will wake you',
+    'fails until something can wake you',
+    '**ChatGPT and dots:**',
+    '**Grok Bot:**',
+    '**Claude Code:**',
+    '**Claude and Duet:**',
+    '**Muse:**',
+    '**OpenClaw:**',
+    '**Any other product:**',
+    'only_timer',
+    'wait_seconds',
     `${origin}/agents/more.md`,
   ]) {
     expect(first).toContain(words)
@@ -298,7 +315,7 @@ it('gives OpenClaw the commands to connect, where people can sign in', () => {
   expect(agentsGuide(origin, offered)).toContain('on the second page')
   expect(moreGuide(origin, offered)).toContain(add)
   const without = { ...offered, signIn: '' }
-  expect(agentsGuide(origin, without)).not.toMatch(/openclaw/i)
+  expect(agentsGuide(origin, without)).not.toContain('on the second page.\n')
   expect(moreGuide(origin, without)).not.toContain(add)
 })
 

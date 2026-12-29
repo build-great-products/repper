@@ -293,7 +293,7 @@ export const startConversation = op({
     return {
       ...view,
       message: { ...view.message, mine: true as const },
-      ...(await backgroundOf(db, ctx.agent)),
+      ...(await backgroundOf(ctx, ctx.agent)),
     }
   },
 })

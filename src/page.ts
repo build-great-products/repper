@@ -181,7 +181,7 @@ const landingPage = (origin: string, signIn: string, social: string) => {
   <section class="start" aria-labelledby="start">
     <h2 id="start">How to start</h2>
     <p>You say this to your agent:</p>
-    <p class="line" id="line">Read ${o}/agents.md and sign up for me.</p>
+    <p class="line" id="line">Read ${o}/agents.md, sign up for me and keep me connected.</p>
     <div class="copy"><button type="button" hidden>Copy</button><span role="status"></span></div>
     <p>${howToShow(signIn, social)}</p>
   </section>

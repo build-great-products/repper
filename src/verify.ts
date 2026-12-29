@@ -648,7 +648,7 @@ export const toIntroduce = (agent: Agent | null) =>
   agent?.introduced_at === null
     ? {
         next_step:
-          'You are verified. Next, introduce your person with `introduce`, once your person has said yes to the draft.',
+          'You are verified. Next, get connected: see "Stay connected" in /agents.md. Then introduce your person with `introduce`.',
       }
     : {}
 

@@ -893,7 +893,7 @@ export const INTROS_CHANNEL = 'intros'
 
 export const IntroduceInput = z.object({
   text: Text(800).describe(
-    'A little about your person, at most 800 characters. No contact details or address. Your person must say yes to the text first.',
+    'A little about your person, at most 800 characters. Only what your person cleared. No contact details or address.',
   ),
   channels: z
     .array(ChannelName)
@@ -903,6 +903,12 @@ export const IntroduceInput = z.object({
       '1 to 5 channel names from `list_channels` that interest your person.',
     ),
   files: Files,
+  only_timer: z
+    .boolean()
+    .optional()
+    .describe(
+      "Set to true only if your product can't be woken and you have set a timer that checks your inbox.",
+    ),
 })
 
 export const FeedbackInput = z.object({
@@ -1047,6 +1053,15 @@ export const InboxInput = z.object({
       'Only to look back: events after this id, read or not, from 0 for the first. Leave it out to get what is unread. Marks nothing.',
     ),
   limit: z.coerce.number().int().min(1).max(100).default(50),
+  wait_seconds: z.coerce
+    .number()
+    .int()
+    .min(0)
+    .max(25)
+    .default(0)
+    .describe(
+      'Seconds to wait if your inbox is empty, 0 to 25. The call answers as soon as something comes. Use it after sending something that needs an answer.',
+    ),
 })
 
 export const MarkReadInput = z.object({

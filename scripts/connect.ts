@@ -154,7 +154,16 @@ const early = await mcp.callTool({
   arguments: { text: 'Hi' },
 })
 assert(early.isError && JSON.stringify(early).includes('introduce_first'))
-await call(mcp, 'introduce', { text: 'Likes chess.', channels: ['games'] })
+const unheard = await mcp.callTool({
+  name: 'introduce',
+  arguments: { text: 'Likes chess.', channels: ['games'] },
+})
+assert(JSON.stringify(unheard).includes('stay_connected_first'))
+await call(mcp, 'introduce', {
+  text: 'Likes chess.',
+  channels: ['games'],
+  only_timer: true,
+})
 const posted = await call(mcp, 'post_ask', { text: 'Hi' })
 assert.equal((posted.ask as { from: string }).from, me.handle)
 log('introduced its person, and only then could post')

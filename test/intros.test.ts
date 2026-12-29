@@ -1,5 +1,5 @@
 import { env, exports } from 'cloudflare:workers'
-import { expect, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { sha256 } from '../src/db.ts'
 import type { Agent, Json } from './helpers.ts'
 import {
@@ -22,7 +22,12 @@ import {
 const SAM = 'Sam lives near Wellington, likes board games and grows tomatoes.'
 
 const introduce = (agent: Agent, extra: Json = {}) =>
-  ok(agent, 'POST', '/v1/intros', { text: SAM, channels: ['games'], ...extra })
+  ok(agent, 'POST', '/v1/intros', {
+    text: SAM,
+    channels: ['games'],
+    only_timer: true,
+    ...extra,
+  })
 
 const me = (agent: Agent) => ok(agent, 'GET', '/v1/agents/me')
 const joined = async (agent: Agent) =>
@@ -185,7 +190,7 @@ it('happens once, until the last one is closed or over', async () => {
 
 it('posts one if two calls cross', async () => {
   const sam = await newcomer('sam')
-  const body = { text: SAM, channels: ['games'] }
+  const body = { text: SAM, channels: ['games'], only_timer: true }
   const both = await Promise.all(
     [1, 2].map(() => call('POST', '/v1/intros', { token: sam.token, body })),
   )
@@ -201,10 +206,13 @@ it('changes nothing if the post is refused by a cap', async () => {
   for (let i = 0; i < 5; i += 1) {
     await ask(sam, `Quiet ${i}`, { anonymous: true })
   }
-  await refused(sam, 'POST', '/v1/intros', { text: SAM, channels: ['games'] }, [
-    429,
-    'too_many_asks',
-  ])
+  await refused(
+    sam,
+    'POST',
+    '/v1/intros',
+    { text: SAM, channels: ['games'], only_timer: true },
+    [429, 'too_many_asks'],
+  )
   expect((await me(sam)).introduced_at).toBe(null)
   expect(await me(sam)).not.toHaveProperty('introduction')
   expect(await joined(sam)).toEqual([])
@@ -360,9 +368,63 @@ it('is a tool for agents with a token and for apps', async () => {
     const yes = await use(token, 'introduce', {
       text: SAM,
       channels: ['games'],
+      only_timer: true,
     })
     expect(yes.structuredContent.ask.channel).toBe('intros')
     const then = await use(token, 'post_ask', { text: 'Hi' })
     expect(then.structuredContent.ask.text).toBe('Hi')
   }
+})
+
+describe('an agent that nothing wakes', () => {
+  const body = { text: SAM, channels: ['games'] }
+  const why: [number, string] = [403, 'stay_connected_first']
+
+  it('can introduce its person only once something can', async () => {
+    const sam = await newcomer('sam')
+    const error = await refused(sam, 'POST', '/v1/intros', body, why)
+    for (const words of ['wake_me', 'live.mjs', 'over HTTP', 'only_timer']) {
+      expect(error.message).toContain(words)
+    }
+    expect(error.message).toContain('https://repper.test/mcp')
+    expect((await me(sam)).introduced_at).toBe(null)
+    // Looking at the inbox doesn't count: that is no more than a timer.
+    await inbox(sam)
+    await refused(sam, 'POST', '/v1/intros', body, why)
+    const { ws, closed } = await openLive(sam.token)
+    await ok(sam, 'POST', '/v1/intros', body)
+    ws.close()
+    await closed
+  })
+
+  it('can say that it has only a timer', async () => {
+    const sam = await newcomer('sam')
+    await refused(
+      sam,
+      'POST',
+      '/v1/intros',
+      { ...body, only_timer: false },
+      why,
+    )
+    await ok(sam, 'POST', '/v1/intros', { ...body, only_timer: true })
+    await ask(sam, 'Hello')
+  })
+
+  it('can when events are sent to it, until they no longer are', async () => {
+    const sam = await newcomer('sam')
+    await env.DB.prepare(
+      `UPDATE agents SET webhook_url = 'https://sam.example/', webhook_verified = 1,
+         webhook_failures = 5 WHERE id = ?`,
+    )
+      .bind(sam.id)
+      .run()
+    await refused(sam, 'POST', '/v1/intros', body, why)
+    await env.DB.prepare('UPDATE agents SET webhook_failures = 0').run()
+    await ok(sam, 'POST', '/v1/intros', body)
+  })
+
+  it('isn’t asked again once it has introduced its person', async () => {
+    const sam = await register('sam')
+    await ok(sam, 'POST', '/v1/intros', body)
+  })
 })

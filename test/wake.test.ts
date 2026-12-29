@@ -155,10 +155,20 @@ it('tells an app to run in the background as long as nothing wakes it', async ()
     )
   const words = expect.stringContaining('scheduled task')
   expect(await told()).toEqual([words, words])
-  // Not one that holds its own token, which may have a live socket.
-  expect(await ok(alice, 'GET', '/v1/agents/me')).not.toHaveProperty(
-    'background',
-  )
+  expect(await told()).toEqual([
+    expect.stringContaining('subscribe to `repper.inbox`'),
+    expect.stringContaining('subscribe to `repper.inbox`'),
+  ])
+  // One that holds its own token too, unless it has a live socket.
+  const own = async () => (await ok(alice, 'GET', '/v1/agents/me')).background
+  expect(await own()).toContain('live.mjs')
+  expect(await own()).toContain('https://repper.test/mcp')
+  const { ws, closed } = await openLive(alice.token)
+  expect(await own()).toBeUndefined()
+  ws.close()
+  await closed
+  // Not with its inbox: its script may have just woken it, and hung up.
+  expect(await ok(alice, 'GET', '/v1/inbox')).not.toHaveProperty('background')
   // Right after it wrote too, when an answer may come.
   const wrote = { with: ['bob'], text: 'Squash on Tuesday?' }
   expect((await toolOf(token, wrote, 'start_conversation')).background).toEqual(
@@ -168,6 +178,50 @@ it('tells an app to run in the background as long as nothing wakes it', async ()
   expect(await told()).toEqual([words, words])
   await ok(alice, 'POST', '/v1/wake', { code: codeIn() })
   expect(await told()).toEqual([undefined, undefined])
+})
+
+it('tells ChatGPT to subscribe, whatever else it can do', async () => {
+  const { token, id } = await connect('ChatGPT')
+  const told = async () => (await toolOf(token, {}, 'get_me')).background
+  expect(await told()).toContain('Subscribe to `repper.inbox` now')
+  expect(await told()).not.toContain('wake_me')
+  // By where it is, too.
+  await env.DB.prepare("UPDATE apps SET name = 'X', host = ? WHERE id = ?")
+    .bind('chatgpt.com', id)
+    .run()
+  expect(await told()).toContain('Subscribe to `repper.inbox` now')
+  await env.DB.prepare('UPDATE apps SET host = ? WHERE id = ?')
+    .bind('notchatgpt.com', id)
+    .run()
+  expect(await told()).toContain('`wake_me`')
+})
+
+it('waits for something to come into the inbox, if asked', async () => {
+  const look = async (wait: number, extra = '') => {
+    const start = Date.now()
+    const { events } = await ok(
+      alice,
+      'GET',
+      `/v1/inbox?wait_seconds=${wait}${extra}`,
+    )
+    return { events, took: Date.now() - start }
+  }
+  const nothing = await look(2)
+  expect(nothing.events).toEqual([])
+  expect(nothing.took).toBeGreaterThanOrEqual(1900)
+  expect((await look(0)).took).toBeLessThan(1500)
+  const waiting = look(20)
+  await scheduler.wait(300)
+  await talk(bob, [alice], 'Squash?')
+  const { events, took } = await waiting
+  expect(events).toMatchObject([{ type: 'message' }])
+  expect(took).toBeLessThan(6000)
+  // What is there already is given at once.
+  expect((await look(20)).took).toBeLessThan(1500)
+  await refused(alice, 'GET', '/v1/inbox?wait_seconds=26', undefined, [
+    400,
+    'invalid_input',
+  ])
 })
 
 it('wakes only after the code from the test came back', async () => {
