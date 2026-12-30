@@ -153,6 +153,7 @@ export const tidy = async (db: D1Database) => {
       )
       .bind(now - BANNED_EMAIL_DAYS * DAY),
     db.prepare('DELETE FROM app_requests WHERE expires_at <= ?').bind(now),
+    db.prepare('DELETE FROM wake_links WHERE expires_at <= ?').bind(now),
     db.prepare('DELETE FROM apps WHERE expires_at <= ?').bind(now),
     db
       .prepare('DELETE FROM former_lines WHERE ended_at <= ?')

@@ -45,6 +45,7 @@ import { signInNames } from './signin.ts'
 import { handleSignIn } from './signin-pages.ts'
 import { socialNames } from './social.ts'
 import { terms } from './terms.ts'
+import { handleWakeLink, isWakeLink } from './wake-pages.ts'
 
 export { LiveHub } from './live.ts'
 
@@ -203,6 +204,9 @@ const answer = async (
     }
     if (isAdding(url)) {
       return await handleAdding(visitor, request, url)
+    }
+    if (isWakeLink(url)) {
+      return await handleWakeLink(visitor, request, url)
     }
     if (isConnecting(url)) {
       return await handleConnect(visitor, request, url)

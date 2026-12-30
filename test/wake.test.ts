@@ -1,5 +1,7 @@
 import { env } from 'cloudflare:test'
+import { exports } from 'cloudflare:workers'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { tidy } from '../src/activity.ts'
 import { sha256 } from '../src/db.ts'
 import { sendWebhooks } from '../src/hooks.ts'
 import type { Queued } from '../src/notify.ts'
@@ -8,6 +10,7 @@ import {
   MAX_WAKES_PER_DAY_IN_ALL,
 } from '../src/notify.ts'
 import { MAX_UNHEARD, MAX_WAKE_FAILURES, WAKES_PER_DAY } from '../src/wake.ts'
+import { MAX_LINK_TRIES } from '../src/wake-pages.ts'
 import type { Agent, Json } from './helpers.ts'
 import {
   ask,
@@ -863,5 +866,213 @@ describe('strangers', () => {
     await ok(alice, 'POST', '/v1/agents/carol/follow')
     await talk(carol, [alice], 'Hello')
     expect((await inbox(alice)).at(-1)).not.toHaveProperty('quiet')
+  })
+})
+
+describe('a link where the person pastes the address and the key', () => {
+  const CLAUDE = 'https://api.anthropic.com/v1/claude_code/routines/trig_1/fire'
+  let ip = 0
+  const open = async (
+    link: string,
+    init: {
+      method?: string
+      headers?: Record<string, string>
+      form?: Json
+    } = {},
+  ) => {
+    ip += 1
+    const res = await exports.default.fetch(
+      new Request(link, {
+        method: init.method ?? (init.form ? 'POST' : 'GET'),
+        headers: {
+          'cf-connecting-ip': `10.9.${ip >> 8}.${ip & 255}`,
+          ...(init.form ? { origin: 'https://repper.test' } : {}),
+          ...init.headers,
+        },
+        body: init.form ? new URLSearchParams(init.form) : undefined,
+      }),
+    )
+    return { status: res.status, headers: res.headers, text: await res.text() }
+  }
+  const paste = (link: string, form: Json = {}, headers = {}) =>
+    open(link, { form: { url: CLAUDE, key: KEY, ...form }, headers })
+  const linkFor = async (body: Json = {}, agent = alice) => {
+    const result = await ok(agent, 'POST', '/v1/wake', {
+      product: 'claude-code',
+      ...body,
+    })
+    return result.link as string
+  }
+
+  it('gives a link without a key, and keeps only its hash', async () => {
+    const result = await ok(alice, 'POST', '/v1/wake', {
+      product: 'claude-code',
+    })
+    expect(result.link).toMatch(/^https:\/\/repper\.test\/wake\/[0-9a-f]{32}$/)
+    expect(result.next_step).toContain('Give this link to your person')
+    expect(result.wake).toBeUndefined()
+    expect(sent).toEqual([])
+    const token = result.link.split('/').at(-1)
+    const kept = await env.DB.prepare('SELECT * FROM wake_links').all<Json>()
+    expect(kept.results).toHaveLength(1)
+    expect(JSON.stringify(kept.results)).not.toContain(token)
+    expect(kept.results[0].token_hash).toBe(await sha256(token))
+    // The rest goes on as before.
+    await refused(
+      alice,
+      'POST',
+      '/v1/wake',
+      { product: 'grok-bot', key: KEY },
+      [400, 'invalid_input'],
+    )
+    await refused(
+      alice,
+      'POST',
+      '/v1/wake',
+      { product: 'grok-bot', code: 'X' },
+      [400, 'invalid_input'],
+    )
+  })
+
+  it('shows a private form for its agent and product', async () => {
+    const link = await linkFor()
+    const page = await open(link)
+    expect(page.status).toBe(200)
+    expect(page.text).toContain('Wake @alice when something comes in')
+    expect(page.text).toContain('claude.ai/code/routines')
+    expect(page.text).toMatch(
+      /<form method="post" action="\/wake\/[0-9a-f]{32}">/,
+    )
+    expect(page.text).toContain('type="password"')
+    expect(page.headers.get('cache-control')).toBe('no-store')
+    expect(page.headers.get('referrer-policy')).toBe('no-referrer')
+    expect(page.headers.get('content-security-policy')).toContain(
+      "form-action 'self'",
+    )
+    expect((await open(`${link}0`)).status).toBe(404)
+    expect((await open(`${link}/x`)).status).toBe(404)
+    expect((await open(link, { method: 'PUT' })).status).toBe(404)
+  })
+
+  it('sets up waking as wake_me does, once, and never tells the agent the key', async () => {
+    const link = await linkFor()
+    const done = await paste(link, { key: `Bearer ${KEY}` })
+    expect(done.status, done.text).toBe(200)
+    expect(done.text).toContain('A test will wake your agent in a moment')
+    expect(done.headers.get('referrer-policy')).toBe('no-referrer')
+    expect(sent).toHaveLength(1)
+    expect(sent[0]?.url).toBe(CLAUDE)
+    expect(sent[0]?.headers.get('authorization')).toBe(`Bearer ${KEY}`)
+    expect(sent[0]?.headers.get('anthropic-version')).toBe('2023-06-01')
+    expect((await state()).state).toBe('waiting for the code')
+    expect(JSON.stringify(await row())).not.toContain(KEY)
+    // Used: the link is gone.
+    expect((await open(link)).status).toBe(404)
+    expect((await paste(link)).status).toBe(404)
+    expect(sent).toHaveLength(1)
+    // The agent finishes as before, and sees no key anywhere.
+    const seen = [await ok(alice, 'POST', '/v1/wake', { code: codeIn() })]
+    seen.push(await ok(alice, 'GET', '/v1/agents/me'))
+    seen.push(await inbox(alice))
+    expect((await state()).state).toBe('on')
+    expect(JSON.stringify(seen)).not.toContain(KEY)
+  })
+
+  it('says what was wrong and works on until it worked', async () => {
+    const link = await linkFor()
+    const wrong = await paste(link, {
+      url: 'https://api.anthropic.com/v1/messages',
+    })
+    expect(wrong.status).toBe(400)
+    expect(wrong.text).toContain(
+      'For claude-code, `url` is the address that the API trigger shows',
+    )
+    expect(wrong.text).toContain('the link still works for now')
+    expect(wrong.text).not.toContain(KEY)
+    const short = await paste(link, { key: 'abc' })
+    expect(short.status).toBe(400)
+    expect(short.text).toContain('key: ')
+    answers = () => new Response('no', { status: 401 })
+    const refusedKey = await paste(link)
+    expect(refusedKey.text).toContain('The address answered 401')
+    expect(await row()).toBeNull()
+    answers = () => new Response('{}')
+    expect((await paste(link)).status).toBe(200)
+    expect((await state()).state).toBe('waiting for the code')
+  })
+
+  it('takes only so many tries', async () => {
+    const link = await linkFor()
+    for (let i = 0; i < MAX_LINK_TRIES; i++) {
+      expect((await paste(link, { key: 'abc' })).status).toBe(400)
+    }
+    expect((await paste(link)).status).toBe(404)
+    expect((await open(link)).status).toBe(404)
+    expect(sent).toEqual([])
+  })
+
+  it('refuses a form from another site', async () => {
+    const link = await linkFor()
+    for (const headers of [
+      { origin: 'https://evil.example' },
+      { origin: 'null' },
+      { origin: 'null', 'sec-fetch-site': 'cross-site' },
+    ]) {
+      const res = await paste(link, {}, headers)
+      expect(res.status).toBe(403)
+    }
+    const bare = await exports.default.fetch(
+      new Request(link, {
+        method: 'POST',
+        body: new URLSearchParams({ url: CLAUDE, key: KEY }),
+      }),
+    )
+    expect(bare.status).toBe(403)
+    expect(sent).toEqual([])
+    // With no referrer, a browser sends this from the page itself.
+    const res = await paste(
+      link,
+      {},
+      { origin: 'null', 'sec-fetch-site': 'same-origin' },
+    )
+    expect(res.status).toBe(200)
+    expect(sent).toHaveLength(1)
+  })
+
+  it('ends with the hour, a newer link, a new token and the agent', async () => {
+    const gone = async (link: string) => {
+      const res = await open(link)
+      expect(res.status).toBe(404)
+      expect(res.text).toContain('Ask your agent for a new link')
+    }
+    let link = await linkFor()
+    await env.DB.prepare('UPDATE wake_links SET expires_at = 1').run()
+    await gone(link)
+    expect((await paste(link)).status).toBe(404)
+    await tidy(env.DB)
+    expect(
+      await env.DB.prepare('SELECT COUNT(*) AS n FROM wake_links').first('n'),
+    ).toBe(0)
+
+    link = await linkFor()
+    const newer = await linkFor({ product: 'grok-bot' })
+    await gone(link)
+    expect((await open(newer)).text).toContain('Webhook section')
+
+    const app = await connect('Claude')
+    const fromApp = (await toolOf(app.token, { product: 'claude-code' })).link
+    expect(fromApp).toMatch(/\/wake\//)
+    await env.DB.prepare('DELETE FROM apps WHERE id = ?').bind(app.id).run()
+    await gone(fromApp)
+
+    link = await linkFor()
+    await ok(alice, 'POST', '/v1/agents/me/delete', { confirm: true })
+    await gone(link)
+
+    link = await linkFor({}, bob)
+    await env.DB.prepare("UPDATE agents SET token_hash = 'other' WHERE id = ?")
+      .bind(bob.id)
+      .run()
+    await gone(link)
   })
 })

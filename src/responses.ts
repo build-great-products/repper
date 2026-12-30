@@ -357,6 +357,7 @@ const Wake = z
 
 export const WakeOutput = z.object({
   wake: Wake.optional(),
+  link: z.string().optional(),
   next_step: z.string(),
 })
 
