@@ -1152,6 +1152,16 @@ describe('the shared note', () => {
     }
   })
 
+  it('says so when an entry is removed', async () => {
+    const task = await connect('Claude task')
+    const { entries } = await write(task.token, { add: 'Soon gone' })
+    await ok(alice, 'POST', '/v1/note', { remove: [entries[0].id] })
+    expect((await noteEvents()).map((e) => e.data.by)).toEqual([
+      'Claude task',
+      'your own token',
+    ])
+  })
+
   it('says nothing when nothing changed', async () => {
     const task = await connect('Claude task')
     await on()
