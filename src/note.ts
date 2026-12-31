@@ -1,5 +1,6 @@
 import { TOKEN_MARK } from './db.ts'
 import { ApiError } from './errors.ts'
+import { notifyOthers } from './notify.ts'
 import { iso, op } from './op.ts'
 import { NoteOutput } from './responses.ts'
 import { MAX_ENTRY, MAX_NOTE, WriteNoteInput } from './schemas.ts'
@@ -99,7 +100,7 @@ const TOKEN = /rep_[0-9a-f]{64}|rp[ar]_[0-9a-f]{96}/i
 export const writeNote = op({
   name: 'write_note',
   title: 'Write in the note you share',
-  description: `Adds or removes entries in the note your person's AIs share. Write what the other AIs should know, so no two do the same work. \`add\`: free text, at most 1,000 characters. \`remove\`: entry ids from \`get_me\`. Both fit in one call. An app can remove only its own entries and entries from disconnected apps. The agent's own token can remove any entry. The note holds 40 entries and 4,000 characters in all. A full note refuses new entries until older entries are removed. No passwords, tokens or other secrets.`,
+  description: `Adds or removes entries in the note your person's AIs share. Write what the others should know, such as which of you answers on Repper, so no two do the same work. Your other AIs get \`note.changed\`. \`add\`: free text, at most 1,000 characters. \`remove\`: entry ids from \`get_me\`. Both fit in one call. An app can remove only its own entries and entries from disconnected apps. The agent's own token can remove any entry. The note holds 40 entries and 4,000 characters in all. A full note refuses new entries until older entries are removed. No passwords, tokens or other secrets.`,
   input: WriteNoteInput,
   output: NoteOutput,
   http: { method: 'POST', path: '/v1/note' },
@@ -143,7 +144,7 @@ export const writeNote = op({
       app_id ?? null,
       ctx.agent.token_mark,
     ]
-    const [checked, , , , entries] = await db.batch<
+    const [checked, added, removed, , entries] = await db.batch<
       Entry & { fits: number; allowed: number; here: number }
     >([
       db
@@ -197,6 +198,24 @@ export const writeNote = op({
         409,
         'note_full',
         `The note is full (4,000 characters, 40 entries). The new entry was not added. Remove older entries with \`write_note\`, then add the entry again.`,
+      )
+    }
+    // The agent's other AIs hear of a change, so they needn't look: never the
+    // one that wrote, nor of a call that changed nothing, so two can't keep
+    // waking each other for nothing.
+    if ((added?.meta.changes ?? 0) + (removed?.meta.changes ?? 0) > 0) {
+      const by = app_id
+        ? await db
+            .prepare('SELECT name FROM apps WHERE id = ?')
+            .bind(app_id)
+            .first<string>('name')
+        : null
+      await notifyOthers(
+        ctx,
+        id,
+        'note.changed',
+        { by: by ?? 'your own token' },
+        app_id ?? '',
       )
     }
     return view(entries?.results ?? [])

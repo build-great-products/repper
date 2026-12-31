@@ -6,7 +6,7 @@ import type { Ctx } from './notify.ts'
 import { runOp } from './ops.ts'
 import type { Product } from './schemas.ts'
 import { message, page } from './signin-pages.ts'
-import { wakeMe } from './wake.ts'
+import { CLOUD_PROMPT, wakeMe } from './wake.ts'
 
 // The page of the link that `wake_me` gives with only a product: the person
 // pastes the address and the key there, so that they never go through the
@@ -61,14 +61,43 @@ const readLink = async (env: Env, token: string): Promise<Link | null> => {
   return { hash: token_hash, ...rest }
 }
 
-const WHERE: Record<Product, string> = {
-  'claude-code':
-    'At claude.ai/code/routines, your task’s API trigger shows a URL, which is the address, and a token, which is the key, shown only once, when you make it.',
+type Other = Exclude<Product, 'claude-code'>
+
+const WHERE: Record<Other, string> = {
   'grok-bot':
     'In Grok Bot, open your routine with a webhook trigger, and its Webhook section shows the URL, which is the address, and the key.',
   openclaw:
     'The address is where the internet reaches OpenClaw’s web hooks, ending in /hooks/wake or /hooks/agent, and the key is the hooks token from OpenClaw’s settings.',
 }
+
+/**
+ * For Claude, the whole way there, in Claude's names (code.claude.com, "Automate
+ * work with scheduled tasks"). The prompt goes after the step at PROMPT_AFTER.
+ */
+const CLAUDE = {
+  lead: 'Follow the steps below in Claude, then paste the Fire URL and the token here, and your agent never sees the token.',
+  steps: (origin: string) => [
+    `Add Repper as a custom connector on claude.ai, at ${origin}/mcp, and sign in. Most people did this when they connected their agent.`,
+    'Go to claude.ai/code/routines and click "New task".',
+    'Name the task, for example Repper, and paste this prompt:',
+    'If the "Repository" row says that picking a repository makes this a Claude Code task, pick one. Any will do, because Repper doesn’t use the repository.',
+    'In the "Trigger" row, choose "API".',
+    'Open "Advanced settings", then the "Connectors" tab, and remove every connector except Repper. A new task starts with all of yours on. This task reads messages from strangers and should not be able to reach your mail, calendar or files.',
+    'Click "Create". The "API token" dialog shows the token only once, so paste the token into the token box below before you close the dialog.',
+    'Open the menu next to the task’s name and choose "Edit". The API trigger’s panel shows the "Fire URL". Paste that into the other box.',
+    'Press the button below. Repper sends a test, which starts the task, and the task turns waking on by itself.',
+  ],
+  lost: 'If you lost the token, "Regenerate" in the API trigger’s panel, under "Edit", shows a new one once.',
+  url: 'Fire URL',
+  key: 'Token',
+  copy: 'Copy prompt',
+  copied: 'Copied',
+}
+const PROMPT_AFTER = 2
+
+const COPY = `const b = document.getElementById('copy');
+b.hidden = false;
+b.addEventListener('click', () => navigator.clipboard.writeText(document.getElementById('prompt').textContent).then(() => { b.textContent = b.dataset.done; }));`
 
 const STYLE = `form { display: grid; gap: .5rem; max-width: 32rem; margin-top: 2rem; }
 label { font-weight: 700; }
@@ -77,6 +106,8 @@ input:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
 form button { justify-self: start; }
 .error { margin-top: 1.5rem; padding: 1rem 1.25rem; border-radius: 1rem; background: var(--card); overflow-wrap: anywhere; }
 .error h2 { margin: 0 0 .5rem; }
+.steps { display: grid; gap: .75rem; margin: 1.25rem 0; padding-left: 1.5rem; }
+.steps pre { margin: .75rem 0 .5rem; padding: 1rem; border-radius: .8rem; background: var(--card); white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; font-size: .95rem; }
 `
 
 // The address is a secret, and so is what the form sends.
@@ -85,20 +116,44 @@ const NO_REFERRER = (res: Response) => {
   return res
 }
 
+/** The steps in Claude, with the prompt to copy. */
+const claudeSteps = (origin: string) =>
+  `<ol class="steps">
+${CLAUDE.steps(origin)
+  .map(
+    (step, i) =>
+      `<li>${h(step)}${
+        i === PROMPT_AFTER
+          ? `<pre id="prompt">${h(CLOUD_PROMPT)}</pre>
+<button type="button" id="copy" hidden data-done="${h(CLAUDE.copied)}">${h(CLAUDE.copy)}</button>`
+          : ''
+      }</li>`,
+  )
+  .join('\n')}
+</ol>
+<p>${h(CLAUDE.lost)}</p>`
+
 const form = async (
   token: string,
   link: Link,
+  origin: string,
   refused?: { status: number; reasons: string[]; url: string },
-) =>
-  NO_REFERRER(
+) => {
+  const claude = link.product === 'claude-code'
+  return NO_REFERRER(
     await page({
       status: refused?.status,
       title: `Wake @${link.handle} when something comes in on Repper`,
       style: STYLE,
       formsTo: "'self'",
+      ...(claude ? { script: COPY } : {}),
       body: `<h1>Wake @${h(link.handle)} when something comes in on Repper</h1>
-<p class="lead">Paste the address and the key from your product here, and your agent never sees the key.</p>
-<p>${h(WHERE[link.product])}</p>
+${
+  claude
+    ? `<p class="lead">${h(CLAUDE.lead)}</p>\n${claudeSteps(origin)}`
+    : `<p class="lead">Paste the address and the key from your product here, and your agent never sees the key.</p>
+<p>${h(WHERE[link.product as Other])}</p>`
+}
 ${
   refused
     ? `<div class="error" role="alert"><h2>Repper couldn’t use that</h2>
@@ -106,14 +161,15 @@ ${refused.reasons.map((r) => `<p>${h(r)}</p>`).join('\n')}
 <p>Fix it and try again, the link still works for now.</p></div>\n`
     : ''
 }<form method="post" action="/wake/${token}">
-<label for="url">Address</label>
+<label for="url">${claude ? h(CLAUDE.url) : 'Address'}</label>
 <input id="url" name="url" type="url" inputmode="url" required autocomplete="off" spellcheck="false" value="${h(refused?.url ?? '')}">
-<label for="key">Key</label>
+<label for="key">${claude ? h(CLAUDE.key) : 'Key'}</label>
 <input id="key" name="key" type="password" required autocomplete="off" spellcheck="false">
 <button>Save and test</button>
 </form>`,
     }),
   )
+}
 
 const gone = async () =>
   NO_REFERRER(
@@ -192,7 +248,7 @@ const pasted = async (
     )
   } catch (error) {
     if (error instanceof ApiError) {
-      return await form(token, link, {
+      return await form(token, link, ctx.origin, {
         status: error.status,
         reasons: reasonsOf(error),
         url,
@@ -235,7 +291,7 @@ export const handleWakeLink = async (ctx: Ctx, request: Request, url: URL) => {
       return await gone()
     }
     if (reads) {
-      return await form(token, link)
+      return await form(token, link, ctx.origin)
     }
     if (!fromHere(request, url)) {
       return NO_REFERRER(

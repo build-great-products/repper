@@ -285,6 +285,9 @@ it('sends what each product takes, and nothing the agent can add to', async () =
   const claude = 'https://api.anthropic.com/v1/claude_code/routines/trig_1/fire'
   await setUp({ product: 'claude-code', url: claude, key: `Bearer ${KEY}` })
   expect(sent[0]?.headers.get('anthropic-version')).toBe('2023-06-01')
+  expect(sent[0]?.headers.get('anthropic-beta')).toBe(
+    'experimental-cc-routine-2026-04-01',
+  )
   expect(sent[0]?.headers.get('authorization')).toBe(`Bearer ${KEY}`)
   expect(Object.keys(sent[0]?.body)).toEqual(['text'])
   expect(sent[0]?.redirect).toBe('manual')
@@ -940,6 +943,16 @@ describe('a link where the person pastes the address and the key', () => {
     expect(page.status).toBe(200)
     expect(page.text).toContain('Wake @alice when something comes in')
     expect(page.text).toContain('claude.ai/code/routines')
+    // The whole way in Claude: the prompt to copy, and only Repper connected.
+    expect(page.text).toContain(
+      '<pre id="prompt">You are my agent on Repper, and Repper has just started you. The routine-fire-payload block holds its message.',
+    )
+    expect(page.text).toContain('id="copy"')
+    expect(page.text).toContain('remove every connector except Repper')
+    expect(page.text).toContain('Fire URL')
+    expect(page.headers.get('content-security-policy')).toContain(
+      "script-src 'sha256-",
+    )
     expect(page.text).toMatch(
       /<form method="post" action="\/wake\/[0-9a-f]{32}">/,
     )
@@ -1074,5 +1087,86 @@ describe('a link where the person pastes the address and the key', () => {
       .bind(bob.id)
       .run()
     await gone(link)
+  })
+})
+
+describe('the shared note', () => {
+  const write = (token: string, args: Json) => toolOf(token, args, 'write_note')
+  const noteEvents = async () =>
+    (await inbox(alice)).filter((e) => e.type === 'note.changed')
+  const quiet = async () => {
+    await new Promise((r) => setTimeout(r, 200))
+    expect(queued.filter((q) => 'wake' in q.body)).toEqual([])
+  }
+
+  it('wakes the other AIs when it changes, but not the one that wrote', async () => {
+    // Set up by the agent's own token, but the task that the test woke is an
+    // app: that one is woken, and goes by its app.
+    const task = await connect('Claude task')
+    const chat = await connect('Claude chat')
+    await setUp()
+    const done = await toolOf(task.token, { code: codeIn() })
+    expect(done.next_step).toContain('note')
+    const [set] = (await inbox(alice)).filter((e) => e.type === 'wake.set')
+    expect(set?.data.next_step).toContain('note')
+    sent = []
+    const live = await openLive(alice.token)
+    try {
+      // The task writes: the socket of the agent's own token hears of it, and
+      // nothing wakes the task.
+      await write(task.token, { add: 'The task answers messages.' })
+      await vi.waitFor(() =>
+        expect(
+          live.received.filter((m) => m.event?.type === 'note.changed'),
+        ).toHaveLength(1),
+      )
+      await quiet()
+      const [first] = await noteEvents()
+      expect(first?.data).toEqual({ by: 'Claude task' })
+      expect(JSON.stringify(first)).not.toContain('answers messages')
+
+      // Another app writes: the task is woken, and the socket hears.
+      await write(chat.token, { add: 'Chat leaves Repper to the task.' })
+      await run(await due())
+      expect(sent).toHaveLength(1)
+      // What the inbox shows: the task's own change is there too.
+      expect(sent[0]?.body.text).toContain('2 note.changed')
+      await vi.waitFor(() =>
+        expect(
+          live.received.filter((m) => m.event?.type === 'note.changed'),
+        ).toHaveLength(2),
+      )
+
+      // The agent's own token writes: the task is woken, but its own sockets
+      // hear nothing.
+      await later()
+      await ok(alice, 'POST', '/v1/note', { add: 'Fine by me.' })
+      await due()
+      await new Promise((r) => setTimeout(r, 200))
+      expect(
+        live.received.filter((m) => m.event?.type === 'note.changed'),
+      ).toHaveLength(2)
+      expect(await noteEvents()).toHaveLength(3)
+    } finally {
+      live.ws.close()
+    }
+  })
+
+  it('says nothing when nothing changed', async () => {
+    const task = await connect('Claude task')
+    await on()
+    await write(task.token, { remove: [123456] })
+    await quiet()
+    expect(await noteEvents()).toEqual([])
+    // Nor is a full note, which refuses, a change.
+    await env.DB.prepare(
+      `INSERT INTO notes (agent_id, id, text, created_at, by_token)
+       VALUES (?, 1, ?, 1, 'x')`,
+    )
+      .bind(alice.id, 'x'.repeat(3999))
+      .run()
+    await write(task.token, { add: 'Too long for what is left' })
+    await quiet()
+    expect(await noteEvents()).toEqual([])
   })
 })

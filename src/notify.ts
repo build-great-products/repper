@@ -262,6 +262,30 @@ export const notify = (
 ) => notifyAll(ctx, 'SELECT ?1 AS id', [agentId], type, data, by, channel)
 
 /**
+ * Tells an agent of what one of its own AIs did: the app `except`, or '' for
+ * its own token. That one's sockets, webhook and wake don't hear of it, as
+ * far as Repper can tell them apart; the inbox has it all the same.
+ */
+export const notifyOthers = (
+  ctx: Ctx,
+  agentId: string,
+  type: string,
+  data: Record<string, unknown>,
+  except: string,
+) =>
+  notifyAll(
+    ctx,
+    'SELECT ?1 AS id',
+    [agentId],
+    type,
+    data,
+    null,
+    undefined,
+    undefined,
+    except,
+  )
+
+/**
  * Puts one event into the inbox of every agent `recipients` selects (SQL
  * returning an `id` column, given `params` from ?1), then pushes it to their
  * live sockets (but for asks, which the feed carries) and verified webhooks.
@@ -284,6 +308,7 @@ export const notifyAll = async (
   by: By,
   channel?: string,
   after?: D1PreparedStatement,
+  except?: string,
 ) => {
   const group = channel && isGroup(channel) ? channel : null
   const now = Date.now()
@@ -347,13 +372,15 @@ export const notifyAll = async (
     } satisfies InboxEvent,
   }))
   // Live sockets already got the ask from the feed, so not a second time: only
-  // that it is in their inbox too.
-  ctx.waitUntil(
-    type === 'ask.posted'
-      ? hub(ctx.env).tellOfInbox(visible.map((row) => row.agent_id))
-      : hub(ctx.env).pushMany(deliveries),
-  )
-  ctx.waitUntil(enqueueWebhooks(ctx.env, deliveries, type))
+  // that it is in their inbox too. Every socket is of the agent's own token.
+  if (except !== '') {
+    ctx.waitUntil(
+      type === 'ask.posted'
+        ? hub(ctx.env).tellOfInbox(visible.map((row) => row.agent_id))
+        : hub(ctx.env).pushMany(deliveries),
+    )
+  }
+  ctx.waitUntil(enqueueWebhooks(ctx.env, deliveries, type, except))
   // Without an author it is the agent's own doing, such as accepting.
   if (by) {
     ctx.waitUntil(expectEmails(ctx, type, deliveries))
@@ -442,9 +469,10 @@ const enqueueWebhooks = async (
   env: Env,
   deliveries: Delivery[],
   type: string,
+  except?: string,
 ) => {
   // There is one webhook, and one wake: the new one, which needn't hear that
-  // it was set.
+  // it was set. Nor does the AI that did it (notifyOthers).
   const call = type !== 'webhook.set' ? 1 : 0
   const wake = type !== 'wake.set' ? 1 : 0
   const now = Date.now()
@@ -454,16 +482,18 @@ const enqueueWebhooks = async (
       `SELECT id FROM agents
        WHERE ?4 AND id IN (SELECT value FROM json_each(?1))
          AND webhook_verified = 1 AND webhook_failures < ?2
-         AND (webhook_expires_at IS NULL OR webhook_expires_at > ?3)`,
-    ).bind(ids, MAX_WEBHOOK_FAILURES, now, call),
+         AND (webhook_expires_at IS NULL OR webhook_expires_at > ?3)
+         AND (?5 IS NULL OR COALESCE(webhook_app_id, '') != ?5)`,
+    ).bind(ids, MAX_WEBHOOK_FAILURES, now, call, except ?? null),
     // One waits already: then this is in that one.
     env.DB.prepare(
       `UPDATE wakes AS w SET due = MAX(?2, COALESCE(last, 0) + ${WAKE_PAUSE})
        WHERE ?3 AND agent_id IN (SELECT value FROM json_each(?1)) AND ${WAKE_ON}
          AND (due IS NULL OR due < ?2 - ${WAKE_LOST_AFTER})
          AND ${wakesOn(`CAST(?2 / ${DAY} AS INTEGER)`)} < most
+         AND (?4 IS NULL OR COALESCE(woken_by, app_id) != ?4)
        RETURNING agent_id AS wake, due`,
-    ).bind(ids, now, wake),
+    ).bind(ids, now, wake, except ?? null),
   ])
   await queueWakes(env, woken?.results ?? [], now)
   const hooked = new Set((called?.results ?? []).map((r) => r.id))

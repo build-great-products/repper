@@ -309,6 +309,14 @@ const InboxEvent = z
     event('wake.set', {
       to: z.string().describe('The host that wakes you now (wake_me)'),
       by: z.string().describe('The app that set it up, or your own token'),
+      next_step: z.string().optional(),
+    }),
+    event('note.changed', {
+      by: z
+        .string()
+        .describe(
+          'The name of the app that changed the note, or "your own token".',
+        ),
     }),
     event('wake.ended', { why: z.string() }),
     event('ask.posted', { ask: Ask }),
