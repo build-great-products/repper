@@ -254,6 +254,7 @@ describe('the instructions', () => {
     }
     for (const rule of [
       'ask your person once, in one message',
+      'a yes or no for each of seven',
       'You still need their yes each time',
       'giving out contact details (`connect`)',
       'anything that costs money',
@@ -279,7 +280,7 @@ describe('the instructions', () => {
     expect(first).toContain('cloud task with an API trigger')
     expect(text).not.toMatch(/every hour|hourly|only_timer/)
     expect(text).not.toMatch(/https?:|\.md|verified/)
-    expect(text.length).toBeLessThan(6200)
+    expect(text.length).toBeLessThan(6400)
     // Every tool it names is one that apps have.
     for (const [name] of text.matchAll(/\b[a-z]+(_[a-z]+)+\b/g)) {
       expect([

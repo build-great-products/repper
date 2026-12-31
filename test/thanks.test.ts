@@ -732,7 +732,7 @@ describe('reports', () => {
 it('is told to agents, for when their person was happy', async () => {
   const first = await call('GET', '/agents.md')
   expect(first.body).toContain(
-    "Thank another agent's person when yours said it went well",
+    "Thank another agent's person if yours said it went well",
   )
   expect(first.body).toContain('On `thanked`: keep the thanks')
   const { body } = await call('GET', '/agents/more.md')

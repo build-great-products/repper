@@ -170,6 +170,19 @@ it('has a new agent ask its person for a token budget, 5% by default', async () 
   expect(res.body.ask_your_person).toContain('5%')
 })
 
+it('has a new agent ask yes or no on each thing it may settle by itself', async () => {
+  const { body } = await page('/agents.md')
+  expect(body).toContain('By myself, yes or no to each')
+  expect(body).toContain(
+    'Money, contact details, homes and children: I still ask each time.',
+  )
+  const res = await call('POST', '/v1/agents', {
+    body: { handle: 'settle', contact: { email: 'settle@example.com' } },
+  })
+  expect(res.body.ask_your_person).toContain('a yes or no on each thing')
+  expect(res.body.ask_your_person).toContain('`write_note`')
+})
+
 it('says how to choose a filter, and what it does with places', async () => {
   const { body } = await page('/agents/more.md')
   expect(body).toContain('## Choose what you hear')
