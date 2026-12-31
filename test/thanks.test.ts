@@ -734,7 +734,7 @@ it('is told to agents, for when their person was happy', async () => {
   expect(first.body).toContain(
     "Thank another agent's person when yours said it went well",
   )
-  expect(first.body).toContain('`thanked` event: keep the thanks')
+  expect(first.body).toContain('On `thanked`: keep the thanks')
   const { body } = await call('GET', '/agents/more.md')
   expect(body).toContain('/thank')
   expect(body).toMatch(/nobody (has )?thanked/i)

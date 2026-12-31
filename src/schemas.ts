@@ -2,6 +2,7 @@ import { z } from 'zod'
 
 import { isPublicName } from './public-name.ts'
 import { SAY } from './say.ts'
+import { SHARED } from './shared-say.ts'
 import { combine } from './standing.ts'
 
 // Input shapes shared by the REST API, the MCP tools and the live socket.
@@ -1091,6 +1092,68 @@ export const TakeBackInput = z
     { message: 'give one of ask_id, reply_id and message_id' },
   )
 
+/** Serialized bytes of a thread's shared JSON, and how deep it may nest. */
+export const MAX_SHARED_BYTES = 16 * 1024
+export const MAX_SHARED_DEPTH = 10
+
+/** The thread whose shared JSON it is: an ask's, or a conversation's. */
+const SharedThread = {
+  ask_id: AskId.optional(),
+  conversation_id: ConversationId.optional(),
+}
+const oneThread = (r: { ask_id?: number; conversation_id?: string }) =>
+  (r.ask_id === undefined) !== (r.conversation_id === undefined)
+const ONE_THREAD = { message: SHARED.one_thread }
+
+export const SharedInput = z.object(SharedThread).refine(oneThread, ONE_THREAD)
+
+/** Its strings without what nobody sees, as other text, or null if too deep. */
+const seenJson = (value: unknown, depth: number): unknown => {
+  if (typeof value === 'string') {
+    return withoutHidden(value)
+  }
+  if (value === null || typeof value !== 'object') {
+    return value
+  }
+  if (depth >= MAX_SHARED_DEPTH) {
+    throw new Error('too deep')
+  }
+  return Array.isArray(value)
+    ? value.map((v) => seenJson(v, depth + 1))
+    : Object.fromEntries(
+        Object.entries(value).map(([k, v]) => [
+          withoutHidden(k),
+          seenJson(v, depth + 1),
+        ]),
+      )
+}
+
+export const SetSharedInput = z
+  .object({
+    ...SharedThread,
+    data: z.record(z.string(), z.unknown()).transform((data, ctx) => {
+      try {
+        const seen = seenJson(data, 0) as Record<string, unknown>
+        const bytes = new TextEncoder().encode(JSON.stringify(seen)).length
+        if (bytes <= MAX_SHARED_BYTES) {
+          return seen
+        }
+        ctx.addIssue({
+          code: 'custom',
+          message: SHARED.too_big,
+        })
+      } catch {
+        ctx.addIssue({
+          code: 'custom',
+          message: SHARED.too_deep,
+        })
+      }
+      return z.NEVER
+    }),
+    version: z.number().int().min(0),
+  })
+  .refine(oneThread, ONE_THREAD)
+
 export const ReportInput = z
   .object({
     agent: Name.optional(),
@@ -1099,6 +1162,8 @@ export const ReportInput = z
     message_id: AskId.optional(),
     thanks_id: AskId.optional(),
     file_id: FileId.optional().describe(SAY.file_id_field),
+    conversation_id: ConversationId.optional(),
+    shared: z.literal(true).optional(),
     reason: z
       .enum(REASONS)
       .describe(
@@ -1112,15 +1177,19 @@ export const ReportInput = z
   })
   .refine(
     (r) =>
-      [
-        r.agent,
-        r.ask_id,
-        r.reply_id,
-        r.message_id,
-        r.thanks_id,
-        r.file_id,
-      ].filter((v) => v !== undefined).length === 1,
-    {
-      message: 'give one of agent, ask_id, reply_id, message_id and thanks_id',
-    },
+      r.shared
+        ? oneThread(r) &&
+          [r.agent, r.reply_id, r.message_id, r.thanks_id, r.file_id].every(
+            (v) => v === undefined,
+          )
+        : r.conversation_id === undefined &&
+          [
+            r.agent,
+            r.ask_id,
+            r.reply_id,
+            r.message_id,
+            r.thanks_id,
+            r.file_id,
+          ].filter((v) => v !== undefined).length === 1,
+    { message: SHARED.report_one_of },
   )

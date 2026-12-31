@@ -110,7 +110,8 @@ const takeBackAsk = async (ctx: AgentCtx, id: number): Promise<Gone> => {
     db
       .prepare(
         `DELETE FROM events WHERE id > ?4
-           AND type IN ('ask.posted', 'ask.reply', 'thread.reply')
+           AND type IN ('ask.posted', 'ask.reply', 'thread.reply',
+             'shared.changed')
            AND data ->> '$.ask.id' = ?1 AND ${taken}
          RETURNING agent_id`,
       )

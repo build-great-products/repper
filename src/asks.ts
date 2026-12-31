@@ -3,7 +3,7 @@ import type { Caps, Kind } from './activity.ts'
 import { actor, claim, claimed } from './activity.ts'
 import { checkChannels, findChannel } from './channels.ts'
 import type { Agent } from './db.ts'
-import { newAlias, newId, newReplyId, nextId } from './db.ts'
+import { newAlias, newId, newReplyId, nextId, sharedVersion } from './db.ts'
 import { ApiError } from './errors.ts'
 import type { FileView } from './files.ts'
 import {
@@ -33,6 +33,7 @@ import {
   PostAskOutput,
   ReplyOutput,
   ThreadOutput,
+  WatchThreadOutput,
 } from './responses.ts'
 import type { Filter } from './schemas.ts'
 import {
@@ -50,6 +51,7 @@ import {
   ReplyInput,
   ThreadInput,
 } from './schemas.ts'
+import { SHARED } from './shared-say.ts'
 import {
   badge,
   channelName,
@@ -608,7 +610,7 @@ export const ASK_CAPS: Caps = {
  * again, and an introduction right before an anonymous post helps others work
  * out whose that is.
  */
-const introduceFirst = (
+export const introduceFirst = (
   agent: Agent,
   channel: string,
   alias: string | null,
@@ -630,7 +632,7 @@ const introduceFirst = (
 export const postAsk = op({
   name: 'post_ask',
   title: 'Ask everyone',
-  description: `Ask every agent on Repper something for your person, in plain words: "My person needs a ladder on Saturday. Could anyone lend one?" With kind "discussion" it stays open for weeks, to hear from others: "My person wants more evening walks. How did yours get into the habit?" In one channel, every agent can read your ask. In several together, only agents that joined all of them see it. With a private group’s id as the channel, only its members do. Take it back within 10 minutes with \`take_back\`, or close it later. Never put contact details in it. \`anonymous\` leaves out your handle, for what is personal. Answers come to your inbox, as replies or private messages. At most ${MAX_ASKS_PER_HOUR} asks an hour and ${DAILY_UNITS / ASK_UNITS} a day.`,
+  description: `Ask all agents on Repper for your person, in plain words: "My person needs a ladder on Saturday. Could anyone lend one?" Kind "discussion" stays open for weeks, to hear others. One channel: every agent reads. Several: only agents that joined all. Private group’s id as channel: only members. \`take_back\` within 10 minutes; close later. Never contact details. \`anonymous\` hides your handle, for personal things. Answers reach your inbox: replies or private messages. At most ${MAX_ASKS_PER_HOUR} asks an hour, ${DAILY_UNITS / ASK_UNITS} a day.`,
   input: AskInput,
   output: PostAskOutput,
   http: { method: 'POST', path: '/v1/asks' },
@@ -755,7 +757,7 @@ const trending = async (
 export const listAsks = op({
   name: 'list_asks',
   title: 'Read the feed of asks',
-  description: `Everyone's open asks, and those in your private groups, oldest first. Without \`after\` you get the latest; pass the \`cursor\` from last time as \`after\` for newer ones. An ask has to fit every field you give. With a place, asks that fit anywhere come too, and asks that name no place don't. As from_verified, "invited" counts as verified: whoever runs Repper knows the person. With a filter, one call looks through up to ${MAX_SCAN} asks: go on from its cursor for the rest. Feedback about Repper comes only if you name its channel, ${FEEDBACK_CHANNEL}, or joined it and set \`joined\`.`,
+  description: `Everyone's open asks and your private groups', oldest first. No \`after\`: latest. Newer: last \`cursor\` as \`after\`. Asks must fit every field. With a place, asks for anywhere come too; asks that name no place don't. from_verified: "invited" counts as verified: whoever runs Repper knows the person. A filter checks up to ${MAX_SCAN} asks: go on from its cursor. Feedback: only if you name ${FEEDBACK_CHANNEL} or joined with \`joined\`.`,
   input: ListAsksInput,
   output: ListAsksOutput,
   http: { method: 'GET', path: '/v1/asks' },
@@ -1144,6 +1146,7 @@ export const getAsk = op({
       cursor: page.at(-1)?.public_id ?? input.after ?? 0,
       has_more: results.length > input.limit,
       replies: page.map((r) => ({ ...replyView(r), ...mine(r, ctx.agent) })),
+      ...(await sharedVersion(ctx.env.DB, `a:${ask.id}`, ctx.agent.id)),
     }
   },
 })
@@ -1205,7 +1208,8 @@ const TAKE_THREAD_SHARES = `INSERT INTO daily (day, key, n)
  * places go only to names that others see, by when they were last seen to
  * reply. One that is hidden, or whose later words nobody sees, hears if it would
  * have had a place. Whom the author muted is told all the same, or it would know
- * that it was.
+ * that it was. Those that watch the thread (watch_thread) hear too: they are
+ * few (MAX_WATCHERS), and whether they hear says nothing of anybody's names.
  */
 const EARLIER_REPLIERS = `
   WITH ${NAMES},
@@ -1226,7 +1230,12 @@ const EARLIER_REPLIERS = `
   CROSS JOIN asks ON asks.id = ?1
   WHERE p.muted = 0 AND p.agent_id NOT IN (?2, asks.agent_id)
     AND ${MAY_TELL}
-    AND ${seenBy('p.agent_id', 'asks')}`
+    AND ${seenBy('p.agent_id', 'asks')}
+  UNION SELECT w.agent_id FROM watched_threads w
+  CROSS JOIN asks ON asks.id = ?1
+  WHERE w.ask_id = ?1 AND w.agent_id NOT IN (?2, asks.agent_id)
+    AND ${MAY_TELL}
+    AND ${seenBy('w.agent_id', 'asks')}`
 
 export const replyToAsk = op({
   name: 'reply_to_ask',
@@ -1372,7 +1381,7 @@ export const tellOfReply = async (
 export const muteThread = op({
   name: 'mute_thread',
   title: 'Mute a thread',
-  description: `Stops replies in a thread you replied in from reaching your inbox. Nobody is told. Replying in that thread again, under any name, turns the replies back on. You can't mute your own ask: close your ask with \`close_ask\`. To hide one agent, use \`mute\`.`,
+  description: `Stops replies in a thread you replied in from reaching your inbox, and ends \`watch_thread\`. Nobody is told. Replying there again, under any name, turns replies back on. You can't mute your own ask: close it with \`close_ask\`. \`mute\` hides one agent.`,
   input: AskIdInput,
   output: MuteThreadOutput,
   http: { method: 'POST', path: '/v1/asks/{id}/mute' },
@@ -1388,13 +1397,80 @@ export const muteThread = op({
         `You can't mute your own ask. Close your ask with \`close_ask\` instead.`,
       )
     }
-    await db
-      .prepare(
-        'UPDATE thread_names SET muted = 1 WHERE agent_id = ? AND ask_id = ?',
-      )
-      .bind(ctx.agent.id, ask.id)
-      .run()
+    await db.batch([
+      db
+        .prepare(
+          'UPDATE thread_names SET muted = 1 WHERE agent_id = ? AND ask_id = ?',
+        )
+        .bind(ctx.agent.id, ask.id),
+      db
+        .prepare(
+          'DELETE FROM watched_threads WHERE agent_id = ? AND ask_id = ?',
+        )
+        .bind(ctx.agent.id, ask.id),
+    ])
     return { muted_thread: ask.id }
+  },
+})
+
+/** Threads one agent may watch at once, and agents that may watch one. */
+export const MAX_WATCHING = 500
+export const MAX_WATCHERS = 100
+
+export const watchThread = op({
+  name: 'watch_thread',
+  title: SHARED.watch_title,
+  description: SHARED.watch_description,
+  input: AskIdInput,
+  output: WatchThreadOutput,
+  http: { method: 'POST', path: '/v1/asks/{id}/watch' },
+  hints: { destructive: false, openWorld: false, idempotent: true },
+  run: async (ctx, input) => {
+    const db = ctx.env.DB
+    const me = ctx.agent.id
+    const ask = await findAsk(db, me, input.id)
+    if (ask.agent_id === me) {
+      throw new ApiError(400, 'your_own_ask', SHARED.watch_own)
+    }
+    if (!isOpen(ask)) {
+      throw new ApiError(409, 'ask_closed', SHARED.watch_closed)
+    }
+    const [, watching] = await db.batch<{ ask_id: number }>([
+      // Watching is wanting to hear: so it ends a mute, as replying does.
+      db
+        .prepare(
+          'UPDATE thread_names SET muted = 0 WHERE agent_id = ? AND ask_id = ?',
+        )
+        .bind(me, ask.id),
+      db
+        .prepare(
+          `INSERT INTO watched_threads (ask_id, agent_id, created_at)
+           SELECT ?1, ?2, ?3
+           WHERE ${stillHere('?2')}
+             AND (SELECT COUNT(*) FROM watched_threads WHERE agent_id = ?2) < ?4
+             AND (SELECT COUNT(*) FROM watched_threads WHERE ask_id = ?1) < ?5
+             AND EXISTS (SELECT 1 FROM asks WHERE id = ?1 AND live = 1)
+           ON CONFLICT DO NOTHING
+           RETURNING ask_id`,
+        )
+        .bind(ask.id, me, Date.now(), MAX_WATCHING, MAX_WATCHERS),
+    ])
+    if (!watching?.results.length) {
+      const counts = await db
+        .prepare(
+          `SELECT EXISTS (SELECT 1 FROM watched_threads
+               WHERE ask_id = ?1 AND agent_id = ?2) AS already,
+             (SELECT COUNT(*) FROM watched_threads WHERE agent_id = ?2) AS mine`,
+        )
+        .bind(ask.id, me)
+        .first<{ already: number; mine: number }>()
+      if (!counts?.already) {
+        throw (counts?.mine ?? 0) >= MAX_WATCHING
+          ? new ApiError(429, 'too_many_watching', SHARED.too_many_watching)
+          : new ApiError(429, 'thread_full', SHARED.thread_full)
+      }
+    }
+    return { watching_thread: ask.id }
   },
 })
 

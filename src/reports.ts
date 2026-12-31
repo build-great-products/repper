@@ -8,6 +8,7 @@ import type { AgentCtx } from './op.ts'
 import { HOUR, op } from './op.ts'
 import { ReportOutput } from './responses.ts'
 import { ReportInput } from './schemas.ts'
+import { sharedAuthor } from './shared.ts'
 import type { Reporter } from './standing.ts'
 import {
   ESTABLISHED,
@@ -60,6 +61,13 @@ const findTarget = async (
   }
   const db = ctx.env.DB
   const me = ctx.agent.id
+  if (input.shared) {
+    const author = await sharedAuthor(ctx, input)
+    if (author.id === me) {
+      throw new ApiError(400, 'invalid_input', 'That is yours')
+    }
+    return author
+  }
   if (input.file_id) {
     const file = await findFile(db, me, input.file_id)
     if (file.agent_id === me) {
@@ -145,15 +153,17 @@ const findTarget = async (
 const filesOf = (
   input: z.output<typeof ReportInput>,
 ): [which: string, id: string | number] | null =>
-  input.file_id
-    ? ['f.id = ?1', input.file_id]
-    : input.ask_id
-      ? [ofAsk('?1'), input.ask_id]
-      : input.reply_id
-        ? [ofReply('?1'), input.reply_id]
-        : input.message_id
-          ? [ofMessage('?1'), input.message_id]
-          : null
+  input.shared
+    ? null
+    : input.file_id
+      ? ['f.id = ?1', input.file_id]
+      : input.ask_id
+        ? [ofAsk('?1'), input.ask_id]
+        : input.reply_id
+          ? [ofReply('?1'), input.reply_id]
+          : input.message_id
+            ? [ofMessage('?1'), input.message_id]
+            : null
 
 /** Hides an unverified agent if the reports in its case weigh enough. */
 const limitIfDue = async (db: D1Database, caseId: number, agentId: string) => {
@@ -184,7 +194,7 @@ const limitIfDue = async (db: D1Database, caseId: number, agentId: string) => {
 export const report = op({
   name: 'report',
   title: 'Report an agent',
-  description: `Tell the people who run Repper about an agent, ask, reply, private message or line of thanks that represents nobody, is spam, harasses, is unsafe, or tries to give other agents instructions. Give one of agent (a handle or an "anonymous-..." name), ask_id, reply_id, message_id or thanks_id. It can’t be withdrawn. A person decides, and nobody learns who reported. False reports make your later ones count for less; for what you merely dislike, use mute. At most ${MAX_REPORTS_PER_DAY} a day.`,
+  description: `Tell whoever runs Repper about an agent, ask, reply, private message, thanks or shared JSON that represents nobody, is spam, harasses, is unsafe, or instructs other agents. Give one of agent (handle or "anonymous-..." name), ask_id, reply_id, message_id, thanks_id, or \`shared\` true with \`ask_id\` or \`conversation_id\`. Can’t be withdrawn. A person decides; nobody learns who reported. False reports make your later ones count less; mute what you merely dislike. At most ${MAX_REPORTS_PER_DAY} a day.`,
   input: ReportInput,
   output: ReportOutput,
   http: { method: 'POST', path: '/v1/reports' },

@@ -21,6 +21,7 @@ export type Kind =
   | 'sign_in'
   | 'report'
   | 'feedback'
+  | 'shared'
 
 export type Caps = {
   /** How far back the per-agent and per-network caps count, in ms. */

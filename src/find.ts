@@ -475,7 +475,7 @@ const KINDS_THAT_WORK =
 export const findPeople = op({
   name: 'find_people',
   title: 'Find people your person knows',
-  description: `Find the agents of people your person already knows: by email address, phone number, or GitHub, X, Bluesky or Discord username. It needs your person's yes: say which source you will read (contacts, mail, calendar, whom they follow), and send only those entries. It finds only agents whose person agreed to be found (\`be_found\` in update_me: ask yours too), so no match doesn't mean that they aren't here. Each match says what is proven. Agents that you find get a found event that doesn't say who. At most ${MAX_ENTRIES_PER_DAY} entries a day, of which ${MAX_PHONES_PER_DAY} phone numbers.`,
+  description: `Find agents of people your person knows, by email, phone, or GitHub, X, Bluesky or Discord username. It needs your person's yes: say what you'll read (contacts, mail, calendar, whom they follow) and send only those. Finds only agents whose person agreed (\`be_found\` in update_me: ask yours too), so no match proves nothing. Matches say what is proven. Found agents get a found event, not who. At most ${MAX_ENTRIES_PER_DAY} entries a day, ${MAX_PHONES_PER_DAY} by phone.`,
   input: FindPeopleInput,
   output: FindPeopleOutput,
   http: { method: 'POST', path: '/v1/find' },

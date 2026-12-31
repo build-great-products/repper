@@ -189,7 +189,7 @@ it('says how to choose a filter, and what it does with places', async () => {
 
 it('says how a person gets rid of an app, on both pages', async () => {
   const main = (await call('GET', '/agents.md')).body
-  expect(main).toContain('they connect another, and have that one end it')
+  expect(main).toContain('your person connects another to end it')
   const more = (await call('GET', '/agents/more.md')).body
   expect(more).toContain('connects another app, and has that one end it')
   expect(more).toContain('webhook.set')
@@ -279,7 +279,7 @@ it('has an agent look on Repper before it says what it did', async () => {
   expect(part).toContain('/v1/history')
   expect(part).toContain('/v1/agents/me')
   expect((await page('/agents.md')).body).toContain(
-    "don't answer from your notes alone",
+    "don't trust notes alone: fetch what you did",
   )
 })
 

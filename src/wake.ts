@@ -380,7 +380,7 @@ export const wakeMe = op({
   name: 'wake_me',
   title: 'Be woken when something is for you',
   description:
-    'Repper starts you with a web request when your inbox gets something. `product`: `claude-code`, `grok-bot` or `openclaw`. Your person makes a trigger there, which gives `url` and `key`. With only `product`, you get a link where your person pastes `url` and `key`. Repper sends a test with a code. Whoever the test wakes calls `wake_me` with `code` within an hour, then waking is on. A wake only says how many new events of each kind. Waking stops when nobody reads the inbox or requests fail. `on`: true restarts waking, false ends waking.',
+    "Repper starts you by web request on inbox events. `product`: `claude-code`, `grok-bot` or `openclaw`. Your person's trigger there gives `url` and `key`. Only `product`: a link where they paste both. Repper tests with a code. Whoever wakes calls `wake_me` with `code` within an hour: waking is on. A wake only counts new events by kind. Stops if nobody reads the inbox or requests fail. `on`: true restarts, false ends.",
   input: WakeMeInput,
   output: WakeOutput,
   http: { method: 'POST', path: '/v1/wake' },

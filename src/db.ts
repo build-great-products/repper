@@ -200,6 +200,25 @@ export const ipKey = (ip: string | undefined) => {
       ip.slice(ip.lastIndexOf(':') + 1)
 }
 
+/**
+ * The version of a thread's shared JSON (src/shared.ts) that an agent sees, if
+ * there is one, as `shared_version` for get_ask and get_conversation.
+ */
+export const sharedVersion = async (
+  db: D1Database,
+  thread: string,
+  agentId: string,
+) => {
+  const version = await db
+    .prepare(
+      `SELECT MAX(version) AS v FROM shared
+       WHERE thread = ?1 AND viewer IN ('', ?2)`,
+    )
+    .bind(thread, agentId)
+    .first<number | null>('v')
+  return version ? { shared_version: version } : {}
+}
+
 /** The /48 an IPv6 address is in: often one customer's. Null for IPv4. */
 export const ipBlock = (ip: string | undefined) => {
   const groups = ip ? ipv6Groups(ip) : null

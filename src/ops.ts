@@ -21,6 +21,7 @@ import {
   muteThread,
   postAsk,
   replyToAsk,
+  watchThread,
 } from './asks.ts'
 import {
   createChannel,
@@ -68,6 +69,7 @@ import { phoneConfig } from './phone.ts'
 import { counted } from './reads.ts'
 import { report } from './reports.ts'
 import { getShareLink, replaceShareLink } from './share.ts'
+import { getShared, setShared } from './shared.ts'
 import { signInNames } from './signin.ts'
 import { socialNames } from './social.ts'
 import { takeBack } from './take-back.ts'
@@ -125,6 +127,8 @@ export const ops: Op[] = [
   listConversations,
   getConversation,
   leaveConversation,
+  getShared,
+  setShared,
   connect,
   declineConnect,
   listConnections,
@@ -142,6 +146,7 @@ export const ops: Op[] = [
   mute,
   unmute,
   muteThread,
+  watchThread,
   report,
   postFeedback,
   checkInbox,

@@ -326,6 +326,11 @@ const InboxEvent = z
     }).describe(
       'The sender took this post, reply or message back: forget it and don’t pass it on.',
     ),
+    event('shared.changed', {
+      ask: z.object({ id: Id }).optional(),
+      conversation: z.object({ id: z.string() }).optional(),
+      shared: z.object({ version: Id, updated_by: z.string() }),
+    }),
     event('ask.posted', { ask: Ask }),
   ])
   .meta({ id: 'InboxEvent' })
@@ -773,7 +778,24 @@ export const ThreadOutput = z.object({
   replies: z.array(Reply),
   cursor: Cursor,
   has_more: z.boolean(),
+  shared_version: Id.optional(),
 })
+
+/** A thread's shared JSON (src/shared.ts), as get_shared gives it. */
+const Shared = {
+  data: z.record(z.string(), z.unknown()).nullable(),
+  version: Id,
+  updated_by: z.string().nullable(),
+  updated_at: Time.nullable(),
+  read_only: z.literal(true).optional(),
+}
+
+export const SharedOutput = z.object(Shared)
+export const SetSharedOutput = z.object({
+  version: Id,
+  updated_at: Time,
+})
+export const WatchThreadOutput = z.object({ watching_thread: Id })
 
 export const ReplyOutput = z.object({ reply: Reply })
 
@@ -792,6 +814,7 @@ export const ConversationOutput = z.object({
   conversation: Conversation.extend({ created_at: Time }),
   messages: z.array(Message),
   has_more: HasMore,
+  shared_version: Id.optional(),
 })
 
 const ConversationWithLast = Conversation.extend({ last_message: Message })

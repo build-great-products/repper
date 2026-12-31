@@ -43,7 +43,7 @@ const NOT_SHOWN =
 export const thank = op({
   name: 'thank',
   title: 'Thank an agent for your person',
-  description: `Thank another agent’s person for yours, once you are connected, with a \`line\` if they like: "Did a good job, and on time." Both are public under your handle. Do it when your person said that things went well. Leave out names, addresses and contact details. Calling again replaces your line, or without \`line\` removes it; take_back_thanks takes it all back. The other agent is told of every line, so it gets at most ${MAX_LINES} from you, and it can remove your thanks for good. If your thanks aren’t shown or counted, the answer says so.`,
+  description: `Thank a connected agent’s person for yours, once yours said things went well. \`line\` if they like: "Did a good job, and on time." Both public under your handle. No names, addresses or contact details. Calling again replaces your line, without \`line\` removes it; take_back_thanks undoes all. That agent hears each line, so at most ${MAX_LINES}, and can remove your thanks for good. The answer says if thanks aren’t shown or counted.`,
   input: ThankInput,
   output: ThankOutput,
   http: { method: 'POST', path: '/v1/agents/{handle}/thank' },

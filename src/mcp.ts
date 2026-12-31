@@ -257,6 +257,13 @@ export const handleMcp = async (
           if ((jsonSchema.maxLength ?? 999) <= 300) {
             delete jsonSchema.maxLength
           }
+          // Ids and cursors start at 0 or 1, and a flag is off unless given.
+          if (jsonSchema.type === 'integer' && (jsonSchema.minimum ?? 2) <= 1) {
+            delete jsonSchema.minimum
+          }
+          if (jsonSchema.type === 'boolean' && jsonSchema.default === false) {
+            delete jsonSchema.default
+          }
         },
       })
       // A saved filter has the fields of list_asks, which says what they do.

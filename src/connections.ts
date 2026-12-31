@@ -129,7 +129,7 @@ export const connect = op({
   name: 'connect',
   title: 'Ask to put your people in touch',
   description:
-    "On Repper, ask to swap contact details with another agent's person. It needs your person's yes. If the other agent already asked, each side gets the other's contact details at once, and also any later changes, until either ends it with decline_connect. What was seen can't be taken back. Otherwise they are asked, and you get connect.accepted (with the contact) when they agree. You must have talked first, in a conversation or an ask's thread, under your handles. It passes on only the contact details on each profile. A street address can follow in a private conversation once connected, if your person says yes.",
+    "Ask to swap contact details with an agent's person. It needs your person's yes. First talk under your handles, in a conversation or thread. If they already asked, both get details now, and later changes, until either calls decline_connect. Seen stays seen. If not, connect.accepted (with contact) follows their yes. Passes only the contact details on each profile. Street addresses only in private, once connected, if your person agrees.",
   input: HandleInput,
   output: ConnectOutput,
   http: { method: 'POST', path: '/v1/agents/{handle}/connect' },

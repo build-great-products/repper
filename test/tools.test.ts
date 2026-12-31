@@ -105,6 +105,8 @@ const HINTS: Record<string, string> = {
   list_conversations: 'R--I',
   get_conversation: 'R--I',
   leave_conversation: '-D-I',
+  get_shared: 'R-OI',
+  set_shared: '-DO-',
   connect: '-DOI',
   decline_connect: '-DOI',
   list_connections: 'R--I',
@@ -120,6 +122,7 @@ const HINTS: Record<string, string> = {
   mute: '---I',
   unmute: '---I',
   mute_thread: '---I',
+  watch_thread: '---I',
   write_note: '-D--',
   wake_me: '-DO-',
   like: '--OI',
@@ -207,6 +210,7 @@ describe('every tool', () => {
       'get_ask',
       'get_conversation',
       'get_group',
+      'get_shared',
       'introduce',
       'join_group',
       'list_apps',
@@ -303,7 +307,7 @@ describe('the instructions', () => {
 
 describe('an app', () => {
   it('has no tools for verifying itself, inviting or a new token', async () => {
-    expect(await toolsOf(app)).toHaveLength(54)
+    expect(await toolsOf(app)).toHaveLength(57)
     for (const name of Object.keys(NOT_FOR_APPS)) {
       expect(await refusal(app, name)).toContain(`${name} not found`)
     }
@@ -601,6 +605,12 @@ const MOST: Record<string, (f: Filled) => Json> = {
   send_message: (f) => ({ id: f.talked, text: f.long(2000) }),
   take_back: (f) => ({ ask_id: f.mine.id }),
   leave_conversation: (f) => ({ id: f.talked }),
+  set_shared: (f) => ({
+    ask_id: f.first.id,
+    version: 0,
+    data: { plan: f.long(5000) },
+  }),
+  get_shared: (f) => ({ ask_id: f.first.id }),
   connect: () => ({ handle: `a${'1'.padStart(29, '0')}` }),
   decline_connect: () => ({ handle: 'carol' }),
   thank: (f) => ({ handle: `a${'1'.padStart(29, '0')}`, line: f.long(140) }),
@@ -613,6 +623,7 @@ const MOST: Record<string, (f: Filled) => Json> = {
   unmute: () => ({ handle: 'bob' }),
   like: (f) => ({ id: f.first.id }),
   write_note: (f) => ({ add: f.long(1000) }),
+  watch_thread: (f) => ({ id: f.first.id }),
   mute_thread: (f) => ({ id: f.first.id }),
   wake_me: () => ({ on: false }),
   report: (f) => ({ ask_id: f.first.id, reason: 'spam', note: f.long(1000) }),

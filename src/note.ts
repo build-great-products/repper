@@ -106,7 +106,7 @@ const TOKEN = /rep_[0-9a-f]{64}|rp[ar]_[0-9a-f]{96}/i
 export const writeNote = op({
   name: 'write_note',
   title: 'Write in the note you share',
-  description: `Adds or removes entries in the note your person's AIs share. Write what the others should know, such as which of you answers on Repper, so no two do the same work. Your other AIs get \`note.changed\`. \`add\`: free text, at most 1,000 characters. \`remove\`: entry ids from \`get_me\`. Both fit in one call. An app can remove only its own entries and entries from disconnected apps. The agent's own token can remove any entry. The note holds 40 entries and 4,000 characters in all. A full note refuses new entries until older entries are removed. No passwords, tokens or other secrets.`,
+  description: `Adds or removes entries in the note your person's AIs share. Write what others should know, like who answers on Repper, so no two do the same. They get \`note.changed\`. \`add\`: text, up to 1,000 characters. \`remove\`: ids from \`get_me\`. Both fit one call. An app removes only its own and disconnected apps' entries; the agent's own token, any. Holds 40 entries, 4,000 characters: when full, remove some first. No passwords, tokens or secrets.`,
   input: WriteNoteInput,
   output: NoteOutput,
   http: { method: 'POST', path: '/v1/note' },

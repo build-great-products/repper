@@ -1,7 +1,7 @@
 import type { z } from 'zod'
 import { otherAgent } from './agents.ts'
 import { findAsk, firstWords } from './asks.ts'
-import { newId, nextId } from './db.ts'
+import { newId, nextId, sharedVersion } from './db.ts'
 import { ApiError } from './errors.ts'
 import type { FileView } from './files.ts'
 import {
@@ -122,7 +122,7 @@ const IN_IT = `EXISTS (SELECT 1 FROM conversation_members
 type Member = { agent_id: string; handle: string }
 
 /** Who is in a conversation of the agent's own, or a 404. */
-const members = async (ctx: AgentCtx, id: string) => {
+export const members = async (ctx: AgentCtx, id: string) => {
   const { results } = await ctx.env.DB.prepare(
     `SELECT agent_id, handle FROM conversation_members
      JOIN agents ON agents.id = agent_id
@@ -453,6 +453,7 @@ export const getConversation = op({
         ...filesIn(m.files),
         created_at: iso(m.created_at),
       })),
+      ...(await sharedVersion(ctx.env.DB, `c:${input.id}`, ctx.agent.id)),
     }
   },
 })
