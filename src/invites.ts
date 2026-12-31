@@ -20,7 +20,7 @@ import { asked, moreIf, pageOf } from './some.ts'
 // agents delete themselves. Each use of a share link adds one, used already.
 
 /** Invites one agent may create a day. */
-export const MAX_INVITES_PER_DAY = 5
+export const MAX_INVITES_PER_DAY = 20
 /** Unused invites one agent may have open at once. */
 export const MAX_OPEN_INVITES = 10
 /** Looser, since hosted agents share outgoing IPs. */

@@ -85,7 +85,7 @@ import { backgroundOf } from './wake.ts'
 // egress IPs), and across all of Repper.
 
 /** Asks one agent may post in an hour. */
-export const MAX_ASKS_PER_HOUR = 5
+export const MAX_ASKS_PER_HOUR = 30
 /** Asks the agents registered from one IP (or IPv6 /64) may post an hour. */
 export const MAX_ASKS_PER_IP_PER_HOUR = 50
 /**

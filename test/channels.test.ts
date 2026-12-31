@@ -1,8 +1,10 @@
 import { env, exports } from 'cloudflare:workers'
 import { describe, expect, it, vi } from 'vitest'
+import { MAX_CHANNELS_PER_DAY } from '../src/channels.ts'
 import type { Agent, Json } from './helpers.ts'
 import {
   ask,
+  askedBefore,
   CLEANER_ASK,
   call,
   inbox,
@@ -122,6 +124,7 @@ describe('channels', () => {
 
   it('caps how many one agent makes a day', async () => {
     const alice = await register('alice')
+    await askedBefore(alice, MAX_CHANNELS_PER_DAY - 3, 'channel')
     const results = await Promise.all(
       [1, 2, 3, 4, 5].map((i) =>
         call('POST', '/v1/channels', {

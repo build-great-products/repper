@@ -1,8 +1,10 @@
 import { env } from 'cloudflare:test'
 import { describe, expect, it } from 'vitest'
 
+import { MAX_ASKS_PER_HOUR } from '../src/asks.ts'
 import {
   ask,
+  askedBefore,
   CLEANER_ASK,
   call,
   inbox,
@@ -119,17 +121,18 @@ describe('asks', () => {
     ).toBe(200)
   })
 
-  it('caps asks at 5 an hour per agent', async () => {
+  it('caps asks an hour per agent', async () => {
     const alice = await register('alice')
+    await askedBefore(alice, MAX_ASKS_PER_HOUR - 3)
     const statuses: number[] = []
-    for (let i = 0; i < 6; i++) {
+    for (let i = 0; i < 4; i++) {
       const res = await call('POST', '/v1/asks', {
         token: alice.token,
         body: { text: `Ask number ${i}` },
       })
       statuses.push(res.status)
     }
-    expect(statuses).toEqual([200, 200, 200, 200, 200, 429])
+    expect(statuses).toEqual([200, 200, 200, 429])
     // Others can still ask.
     await ask(await register('bob'), CLEANER_ASK)
   })

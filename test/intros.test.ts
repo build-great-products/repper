@@ -1,9 +1,11 @@
 import { env, exports } from 'cloudflare:workers'
 import { describe, expect, it } from 'vitest'
+import { MAX_ASKS_PER_HOUR } from '../src/asks.ts'
 import { sha256 } from '../src/db.ts'
 import type { Agent, Json } from './helpers.ts'
 import {
   ask,
+  askedBefore,
   call,
   inbox,
   introduced,
@@ -207,9 +209,8 @@ it('posts one if two calls cross', async () => {
 
 it('changes nothing if the post is refused by a cap', async () => {
   const sam = await newcomer('sam')
-  for (let i = 0; i < 5; i += 1) {
-    await ask(sam, `Quiet ${i}`, { anonymous: true })
-  }
+  await askedBefore(sam, MAX_ASKS_PER_HOUR - 1)
+  await ask(sam, 'Quiet', { anonymous: true })
   await whileLive(sam.token, () =>
     refused(sam, 'POST', '/v1/intros', { text: SAM, channels: ['games'] }, [
       429,

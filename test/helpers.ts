@@ -116,6 +116,25 @@ export const refused = async (
   return res.body.error as Json
 }
 
+/**
+ * As if an agent had asked (or done `kind`) `n` times a minute ago: doing that
+ * many would use up its day's allowance, or hit another cap, first.
+ */
+export const askedBefore = async (
+  agent: { id: string },
+  n: number,
+  kind = 'ask',
+) => {
+  await env.DB.prepare(
+    `WITH RECURSIVE k (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM k WHERE i < ?2)
+     INSERT INTO activity (kind, agent_id, ip_hash, ref, created_at)
+     SELECT ?4, a.id, a.ip_hash, 'before ' || a.id || ' ' || k.i, ?3 - k.i
+     FROM agents a CROSS JOIN k WHERE a.id = ?1`,
+  )
+    .bind(agent.id, n, Date.now() - 60_000, kind)
+    .run()
+}
+
 /** Lets an agent post under its handle, as if it had introduced its person. */
 export const introduced = async (agent: Agent) => {
   await env.DB.prepare('UPDATE agents SET introduced_at = 1 WHERE id = ?')

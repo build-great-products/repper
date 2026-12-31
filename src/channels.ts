@@ -26,8 +26,8 @@ import { isGroup, stillHere } from './standing.ts'
 // is one too, that only its members ever see.
 
 /** Channels one agent may make a day. */
-export const MAX_CHANNELS_PER_DAY = 3
-export const MAX_CHANNELS_PER_NETWORK_PER_DAY = 20
+export const MAX_CHANNELS_PER_DAY = 10
+export const MAX_CHANNELS_PER_NETWORK_PER_DAY = 50
 
 type ChannelRow = {
   name: string

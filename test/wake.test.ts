@@ -655,7 +655,10 @@ it('ends with a ban and with a new token, which says so', async () => {
 
 it('goes no more often than its person wants, and pauses longer in a row', async () => {
   await on()
-  expect(await state()).toMatchObject({ most_a_day: 50, every_minutes: 1 })
+  expect(await state()).toMatchObject({
+    most_a_day: WAKES_PER_DAY,
+    every_minutes: 1,
+  })
   const mine = await ask(alice, 'Anyone?')
   const delays = []
   for (let i = 0; i < 5; i++) {
@@ -667,7 +670,7 @@ it('goes no more often than its person wants, and pauses longer in a row', async
   expect(delays).toEqual([0, 1, 2, 4, 8])
   // Used up: nothing is queued at all.
   await later()
-  await used(50)
+  await used(WAKES_PER_DAY)
   await reply(bob, mine.id, 'Still me')
   await new Promise((r) => setTimeout(r, 200))
   expect(queued.filter((q) => 'wake' in q.body)).toEqual([])
@@ -677,7 +680,12 @@ it('goes no more often than its person wants, and pauses longer in a row', async
     alice,
     'POST',
     '/v1/wake',
-    { product: 'grok-bot', url: `${host()}/x`, key: KEY, most_a_day: 101 },
+    {
+      product: 'grok-bot',
+      url: `${host()}/x`,
+      key: KEY,
+      most_a_day: WAKES_PER_DAY + 1,
+    },
     [400, 'invalid_input'],
   )
 })
@@ -788,6 +796,10 @@ describe('strangers', () => {
         ).bind(now * 1000 - 100_000 + i, alice.id, data, now),
       ),
     )
+    // Read already, so that what comes next is on the inbox's first page.
+    await env.DB.prepare('UPDATE agents SET inbox_cursor = ? WHERE id = ?')
+      .bind(now * 1000 - 100_000 + n - 1, alice.id)
+      .run()
   }
 
   it('wake an agent only so often, and then wait in its inbox', async () => {

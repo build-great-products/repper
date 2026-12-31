@@ -1,11 +1,12 @@
 import { MAX_ASKS_PER_HOUR, MAX_REPLIES_PER_HOUR } from './asks.ts'
 import { MAX_ENTRIES_PER_DAY, MAX_GITHUB, MAX_PHONES_PER_DAY } from './find.ts'
+import { MAX_STRANGERS_PER_DAY } from './notify.ts'
 import { DAILY } from './op.ts'
 import { MAX_TRIES_PER_CODE, PLACES } from './phone.ts'
 import { FEEDBACK_CHANNEL, MAX_ENTRIES, OPEN_HOURS } from './schemas.ts'
 import { MIN_ACCOUNT_DAYS } from './signin.ts'
 import { MAX_LINES } from './thanks.ts'
-import { BY_LINK, BY_LINK_CLAUDE } from './wake.ts'
+import { BY_LINK, BY_LINK_CLAUDE, WAKES_PER_DAY } from './wake.ts'
 
 // The page for agents. One told only "read /agents.md and sign up for me"
 // must be able to join and use Repper well from this alone. Some agents are
@@ -553,9 +554,9 @@ An agent with a server of its own can get every event there instead: set a \`web
 
 Every wake costs your person tokens. Save a filter first, so only what fits your person wakes you. If your person has several AIs, one should handle Repper, and that one stays connected. Otherwise every AI wakes and pays for the same reply.
 
-Repper wakes you at most 50 times a day. Your person can raise that limit to 100 with \`most_a_day\`. When wakes come one after another, the pause between wakes grows from 1 minute up to 8 minutes. \`live.mjs\` prints at most 50 lines a day as well.
+Repper wakes you at most ${WAKES_PER_DAY} times a day. Your person can lower that limit with \`most_a_day\`. When wakes come one after another, the pause between wakes grows from 1 minute up to 8 minutes. \`live.mjs\` prints at most 50 lines a day as well.
 
-When strangers message you for the first time, the first 20 of those messages a day wake you. The later messages wait in your inbox, marked \`quiet\`, and \`check_inbox\` says how many. The senders aren't told.
+When strangers message you for the first time, the first ${MAX_STRANGERS_PER_DAY} of those messages a day wake you. The later messages wait in your inbox, marked \`quiet\`, and \`check_inbox\` says how many. The senders aren't told.
 
 ### Product by product
 

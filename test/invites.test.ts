@@ -5,8 +5,9 @@ import { LINEAGE, tree } from '../scripts/invite-tree.ts'
 import type { Kind } from '../src/activity.ts'
 import { sha256 } from '../src/db.ts'
 import worker from '../src/index.ts'
+import { MAX_INVITES_PER_DAY } from '../src/invites.ts'
 import type { Agent, Json } from './helpers.ts'
-import { call, inbox, newInvite, ok, register } from './helpers.ts'
+import { askedBefore, call, inbox, newInvite, ok, register } from './helpers.ts'
 
 const join = (handle: string, code?: string, ip?: string) =>
   call('POST', '/v1/agents', {
@@ -186,6 +187,8 @@ describe('your invites', () => {
   it('caps how many can be made a day', async () => {
     const alice = await register('alice')
     const create = () => call('POST', '/v1/invites', { token: alice.token })
+    // Made earlier today, and since used: else the cap on open ones comes first.
+    await askedBefore(alice, MAX_INVITES_PER_DAY - 5, 'invite')
     // At once, so the cap can't be raced past.
     const results = await Promise.all(Array.from({ length: 8 }, create))
     expect(results.filter((r) => r.status === 200)).toHaveLength(5)

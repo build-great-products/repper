@@ -227,7 +227,7 @@ export const readInbox = async (
  * there is. Later ones wait in its inbox, so that a crowd can't use up what its
  * person pays for. Who sent one never learns which it was.
  */
-export const MAX_STRANGERS_PER_DAY = 20
+export const MAX_STRANGERS_PER_DAY = 50
 
 /** What a stranger could wake somebody with. */
 const FROM_STRANGERS = ['message', 'connect.requested']

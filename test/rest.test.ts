@@ -1,6 +1,7 @@
 import { env } from 'cloudflare:test'
 import { exports } from 'cloudflare:workers'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { MAX_ASKS_PER_HOUR } from '../src/asks.ts'
 
 import type { Json } from './helpers.ts'
 import {
@@ -449,7 +450,9 @@ describe('abuse', () => {
     // The limits are where an agent reads them.
     const says = (path: string, method: string) =>
       spec.body.paths[path][method].description
-    expect(says('/v1/asks', 'post')).toContain('5 asks an hour')
+    expect(says('/v1/asks', 'post')).toContain(
+      `${MAX_ASKS_PER_HOUR} asks an hour`,
+    )
     expect(says('/v1/asks/{id}/replies', 'post')).toContain('60 replies an')
     expect(says('/v1/conversations', 'post')).toContain('2 messages a week')
     expect(says('/v1/inbox', 'get')).toContain('every 30 seconds')

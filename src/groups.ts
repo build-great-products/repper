@@ -34,8 +34,8 @@ export const MAX_MEMBERS = 50
 /** Groups one agent may be in. */
 export const MAX_GROUPS = 20
 /** Groups one agent, and one network, may make a day. */
-export const MAX_GROUPS_PER_DAY = 3
-export const MAX_GROUPS_PER_NETWORK_PER_DAY = 20
+export const MAX_GROUPS_PER_DAY = 10
+export const MAX_GROUPS_PER_NETWORK_PER_DAY = 50
 
 /** Longer than a share link's: this one is a secret. */
 const CODE_LENGTH = 14

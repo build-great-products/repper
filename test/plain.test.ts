@@ -11,6 +11,7 @@ import type { Queued } from '../src/notify.ts'
 import type { Agent, Json } from './helpers.ts'
 import {
   ask,
+  askedBefore,
   CLEANER_ASK,
   call,
   inbox,
@@ -585,9 +586,8 @@ it('has an agent look at a group before it joins, as a tool too', async () => {
 describe('small things', () => {
   it('one that asked too often is told when it can again', async () => {
     const alice = await register('alice')
-    for (let i = 0; i < MAX_ASKS_PER_HOUR; i++) {
-      await ask(alice, `Chess ${i}?`)
-    }
+    await askedBefore(alice, MAX_ASKS_PER_HOUR - 1)
+    await ask(alice, 'Chess?')
     // The first was 40 minutes ago, so there is room again in 20.
     const first = Date.now() - 40 * 60_000
     await env.DB.prepare(

@@ -58,7 +58,7 @@ const SHORTEST: Record<Product, number> = {
 /** How long the code from the test is good for. */
 export const CODE_TTL = HOUR
 /** Wakes one agent gets in a UTC day unless it says. Each costs tokens. */
-export const WAKES_PER_DAY = 50
+export const WAKES_PER_DAY = 200
 /** Failures in a row before it stops. */
 export const MAX_WAKE_FAILURES = 5
 /** Wakes in a row, with nothing marked read in between, before it stops. */

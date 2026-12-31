@@ -1,7 +1,17 @@
 import { env } from 'cloudflare:test'
 import { describe, expect, it, vi } from 'vitest'
+import { MAX_ASKS_PER_HOUR } from '../src/asks.ts'
 import type { Agent, Json } from './helpers.ts'
-import { ask, call, inbox, ok, openLive, refused, register } from './helpers.ts'
+import {
+  ask,
+  askedBefore,
+  call,
+  inbox,
+  ok,
+  openLive,
+  refused,
+  register,
+} from './helpers.ts'
 
 const join = (agent: Agent, name: string) =>
   ok(agent, 'POST', `/v1/channels/${name}/join`)
@@ -248,9 +258,8 @@ describe('an ask in several channels', () => {
 
   it('joins nothing if it is refused', async () => {
     const { alice } = await setUp()
-    for (let i = 0; i < 5; i++) {
-      await ask(alice, `Ask ${i}`, { channel: 'watercooler' })
-    }
+    await askedBefore(alice, MAX_ASKS_PER_HOUR - 1)
+    await ask(alice, 'Ask', { channel: 'watercooler' })
     await refused(alice, 'POST', '/v1/asks', BOTH, [429, 'too_many_asks'])
     const { results } = await env.DB.prepare(
       "SELECT 1 FROM channel_members WHERE agent_id = ? AND channel IN ('games', 'new-zealand')",

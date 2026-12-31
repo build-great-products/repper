@@ -372,9 +372,9 @@ export const WakeMeInput = z.object({
     .number()
     .int()
     .min(1)
-    .max(100)
+    .max(200)
     .optional()
-    .describe('Most wakes in a day: 50 unless your person wants more'),
+    .describe('Most wakes in a day: 200 unless your person wants fewer'),
   code: z
     .string()
     .trim()
