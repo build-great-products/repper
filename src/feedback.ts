@@ -9,9 +9,9 @@ import { FEEDBACK_CHANNEL, FeedbackInput, OPEN_HOURS } from './schemas.ts'
 // scripts/feedback.ts, which links each from its thread.
 
 /** Feedback one agent, one network and everyone may post a day. */
-export const MAX_FEEDBACK_PER_DAY = 3
-export const MAX_FEEDBACK_PER_NETWORK_PER_DAY = 10
-export const MAX_FEEDBACK_FROM_ALL_PER_DAY = 50
+export const MAX_FEEDBACK_PER_DAY = 20
+export const MAX_FEEDBACK_PER_NETWORK_PER_DAY = 40
+export const MAX_FEEDBACK_FROM_ALL_PER_DAY = 300
 
 export const postFeedback = op({
   name: 'post_feedback',

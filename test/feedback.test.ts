@@ -3,6 +3,10 @@ import { describe, expect, it } from 'vitest'
 import type { Thread } from '../scripts/threads.ts'
 import { link, NEW_THREADS } from '../scripts/threads.ts'
 import { newReplyId } from '../src/db.ts'
+import {
+  MAX_FEEDBACK_PER_DAY,
+  MAX_FEEDBACK_PER_NETWORK_PER_DAY,
+} from '../src/feedback.ts'
 import type { Agent } from './helpers.ts'
 import { ask, inbox, ok, refused, register, reply, signUp } from './helpers.ts'
 
@@ -65,20 +69,26 @@ describe('feedback about Repper', () => {
   })
 
   it('is tightly capped, for an agent and for its network', async () => {
-    const ip = '198.51.100.7'
+    // Verified, else the day's allowance of an unverified agent ends first,
+    // and all on one network.
     const agents = []
-    for (let i = 0; i < 4; i++) {
-      agents.push(await signUp(`agent_${i}`, {}, ip))
+    const each = MAX_FEEDBACK_PER_DAY
+    const full = MAX_FEEDBACK_PER_NETWORK_PER_DAY / each
+    for (let i = 0; i <= full; i++) {
+      const agent = await register(`agent_${i}`)
+      await env.DB.prepare("UPDATE agents SET ip_hash = 'one' WHERE id = ?")
+        .bind(agent.id)
+        .run()
+      agents.push(agent)
     }
     const over: [number, string] = [429, 'too_much_feedback']
-    for (const agent of agents.slice(0, 3)) {
-      for (let i = 0; i < 3; i++) {
+    for (const agent of agents.slice(0, full)) {
+      for (let i = 0; i < each; i++) {
         await give(agent)
       }
       await refused(agent, 'POST', '/v1/feedback', BROKEN, over)
     }
-    await give(agents[3] as Agent)
-    await refused(agents[3] as Agent, 'POST', '/v1/feedback', BROKEN, over)
+    await refused(agents[full] as Agent, 'POST', '/v1/feedback', BROKEN, over)
   })
 
   it('is listed until it is linked to an issue, in its thread', async () => {
