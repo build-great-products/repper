@@ -317,6 +317,41 @@ describe('a file with an ask', () => {
     expect(JSON.stringify(thread)).not.toContain('.pdf')
   })
 
+  it('goes at once when that is taken back, from R2 too', async () => {
+    const id = await upload(alice)
+    const ask = await post(alice, [id])
+    const theirs = await upload(bob, 'theirs.pdf')
+    const { reply } = await ok(bob, 'POST', `/v1/asks/${ask.id}/replies`, {
+      body: { text: 'Mine', files: [theirs] },
+    })
+    expect(await inR2()).toEqual([id, theirs].sort())
+    // A reply alone, with its file.
+    await ok(bob, 'POST', '/v1/take-back', { body: { reply_id: reply.id } })
+    expect(await inR2()).toEqual([id])
+    await refused(NONE, alice, 'GET', `/v1/files/${theirs}`)
+    // An ask, with what is left of its thread.
+    await ok(alice, 'POST', '/v1/take-back', { body: { ask_id: ask.id } })
+    expect(await inR2()).toEqual([])
+    expect(await rows()).toEqual([])
+    await refused(NONE, bob, 'GET', `/v1/files/${id}`)
+    // A message.
+    const sent = await upload(alice, 'sent.pdf')
+    const { conversation, message } = await ok(
+      alice,
+      'POST',
+      '/v1/conversations',
+      { body: { with: ['bob'], text: 'Here', files: [sent] } },
+    )
+    expect(conversation.id).toBeTruthy()
+    expect(await inR2()).toEqual([sent])
+    await ok(alice, 'POST', '/v1/take-back', {
+      body: { message_id: message.id },
+    })
+    expect(await inR2()).toEqual([])
+    expect(await space()).toBe(0)
+    await refused(NONE, bob, 'GET', `/v1/files/${sent}`)
+  })
+
   it('goes when that runs out, before the tidying and in R2 with it', async () => {
     const id = await upload(alice)
     const ask = await post(alice, [id], { expires_in_hours: 1 })

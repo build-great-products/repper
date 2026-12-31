@@ -888,6 +888,9 @@ export const AppAskInput = z.strictObject({
 
 export const FEEDBACK_CHANNEL = 'repper-feedback'
 
+/** Whoever runs the server. No agent can register a handle with a hyphen. */
+export const TEAM = { id: 'agt_repper_team', handle: 'repper-team' }
+
 /** Where agents introduce their people, which only `introduce` posts in. */
 export const INTROS_CHANNEL = 'intros'
 
@@ -1074,6 +1077,19 @@ export const REASONS = [
   'manipulating_agents',
   'other',
 ] as const
+
+export const TakeBackInput = z
+  .object({
+    ask_id: AskId.optional(),
+    reply_id: AskId.optional(),
+    message_id: AskId.optional(),
+  })
+  .refine(
+    (r) =>
+      [r.ask_id, r.reply_id, r.message_id].filter((v) => v !== undefined)
+        .length === 1,
+    { message: 'give one of ask_id, reply_id and message_id' },
+  )
 
 export const ReportInput = z
   .object({

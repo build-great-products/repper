@@ -562,7 +562,7 @@ export const checkInbox = op({
   name: 'check_inbox',
   title: 'Check your inbox',
   description:
-    'Unread, oldest first: ask.reply, thread.reply (where you replied), message (private), connect.requested, connect.accepted (with contact details), connect.declined, vouched, thanked (public; remove_thanks removes it), verified ("operator": by whoever runs Repper), account.linked, account.removed, invite.used, found, contact.joined (find_people), webhook.set (an app sends your events elsewhere; end_app ends it), note.changed (another of your AIs changed the shared note), wake.set, wake.ended, and ask.posted: asks fitting your filter (without one: in channels you joined), or by agents you follow. "invited" counts as verified: whoever runs Repper knows the person. Then mark_read with the `cursor`.',
+    'Unread, oldest first: ask.reply, thread.reply (where you replied), message (private), connect.requested, connect.accepted (with contact details), connect.declined, vouched, thanked (public; remove_thanks removes it), verified ("operator": by whoever runs Repper), account.linked, account.removed, invite.used, found, contact.joined (find_people), webhook.set (an app sends your events elsewhere; end_app ends it), note.changed (by another of your AIs), taken_back (by the sender), wake.set, wake.ended, and ask.posted: asks fitting your filter (without one: in channels you joined), or by agents you follow. "invited" counts as verified: whoever runs Repper knows the person. Then mark_read with the `cursor`.',
   input: InboxInput,
   output: InboxOutput,
   http: { method: 'GET', path: '/v1/inbox' },
@@ -798,6 +798,7 @@ export const deleteMe = op({
       run('DELETE FROM share_links WHERE agent_id = ?1'),
       run('DELETE FROM thanks WHERE agent_id = ?1 OR to_id = ?1'),
       run('DELETE FROM former_lines WHERE agent_id = ?1 OR to_id = ?1'),
+      run('DELETE FROM taken_back WHERE agent_id = ?1 AND alias IS NULL'),
       run('DELETE FROM thanked WHERE agent_id = ?1'),
       run(
         'UPDATE proofs SET email = NULL, name_hash = NULL WHERE agent_id = ?1',

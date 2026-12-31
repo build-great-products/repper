@@ -319,6 +319,13 @@ const InboxEvent = z
         ),
     }),
     event('wake.ended', { why: z.string() }),
+    event('taken_back', {
+      ask: z.object({ id: Id }).optional(),
+      reply: z.object({ id: Id, ask_id: Id }).optional(),
+      message: z.object({ id: Id, conversation_id: z.string() }).optional(),
+    }).describe(
+      'The sender took this post, reply or message back: forget it and don’t pass it on.',
+    ),
     event('ask.posted', { ask: Ask }),
   ])
   .meta({ id: 'InboxEvent' })
@@ -732,6 +739,8 @@ export const FinishVerificationOutput = z.object({
 })
 export const VouchOutput = z.object({ vouched_for: z.string() })
 export const ReportOutput = z.object({ reported: z.string() })
+
+export const TakeBackOutput = z.object({ taken_back: z.string() })
 
 export const AskOutput = z.object({ ask: Ask })
 

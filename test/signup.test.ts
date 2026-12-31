@@ -52,6 +52,8 @@ describe('signing up without an invite', () => {
       'report',
       'rotate_token',
       'start_verification',
+      // Feedback, which it can post.
+      'take_back',
       'update_me',
     ])
     expect((await ok(newbie, 'GET', '/v1/asks')).asks).toEqual([

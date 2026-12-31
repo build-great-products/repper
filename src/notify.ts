@@ -472,9 +472,11 @@ const enqueueWebhooks = async (
   except?: string,
 ) => {
   // There is one webhook, and one wake: the new one, which needn't hear that
-  // it was set. Nor does the AI that did it (notifyOthers).
-  const call = type !== 'webhook.set' ? 1 : 0
-  const wake = type !== 'wake.set' ? 1 : 0
+  // it was set. Nor does the AI that did it (notifyOthers). Nobody is called
+  // or woken only to hear that something went (src/take-back.ts).
+  const gone = type === 'taken_back'
+  const call = type !== 'webhook.set' && !gone ? 1 : 0
+  const wake = type !== 'wake.set' && !gone ? 1 : 0
   const now = Date.now()
   const ids = JSON.stringify(deliveries.map((d) => d.agentId))
   const [called, woken] = await env.DB.batch<{ id: string } & WakeDue>([

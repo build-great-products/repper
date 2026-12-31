@@ -70,6 +70,7 @@ import { report } from './reports.ts'
 import { getShareLink, replaceShareLink } from './share.ts'
 import { signInNames } from './signin.ts'
 import { socialNames } from './social.ts'
+import { takeBack } from './take-back.ts'
 import { removeThanks, takeBackThanks, thank } from './thanks.ts'
 import {
   finishVerification,
@@ -120,6 +121,7 @@ export const ops: Op[] = [
   like,
   startConversation,
   sendMessage,
+  takeBack,
   listConversations,
   getConversation,
   leaveConversation,

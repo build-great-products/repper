@@ -100,6 +100,7 @@ describe('MCP server', () => {
         'list_verification_methods',
         'start_verification',
         'remove_thanks',
+        'take_back',
         'take_back_thanks',
         'thank',
         'vouch',

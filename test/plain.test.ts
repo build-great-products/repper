@@ -213,8 +213,8 @@ describe('what is the agent’s own', () => {
       .run()
     expect((await counts())[1]).toEqual(['answered', MAX_COUNTED])
     const { description } = (await described(alice.token)).my_history
-    expect(description).toContain('was written by you')
-    expect(description).toContain('not that anyone replied')
+    expect(description).toContain('You wrote each ask and reply')
+    expect(description).toContain('even at `replies` 0')
   })
 })
 

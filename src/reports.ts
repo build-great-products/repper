@@ -11,9 +11,11 @@ import { ReportInput } from './schemas.ts'
 import type { Reporter } from './standing.ts'
 import {
   ESTABLISHED,
+  inReach,
   LIMIT_WEIGHT,
   REPORTERS,
   seenBy,
+  shown,
   weigh,
 } from './standing.ts'
 import { publicLine } from './thanked.ts'
@@ -36,6 +38,16 @@ type Target = {
   what: string
   text: string | null
 }
+
+/**
+ * SQL: an ask or reply (`kind`) that its agent took back (src/take-back.ts),
+ * for a while, for those who could have read it then. Its id is ?1, the
+ * reporter ?2.
+ */
+const TAKEN_BACK = (kind: 'ask' | 'reply') => `
+  SELECT t.agent_id, t.alias, t.text FROM taken_back t
+  WHERE t.kind = '${kind}' AND t.id = ?1 AND ${inReach('?2', 't.channel')}
+    AND (t.agent_id = ?2 OR ${shown('t')})`
 
 /** What a report is about, if the reporter can see it. */
 const findTarget = async (
@@ -65,7 +77,8 @@ const findTarget = async (
         'ask',
         input.ask_id,
         `SELECT agent_id, alias, text FROM asks
-         WHERE id = ?1 AND ${seenBy('?2', 'asks')}`,
+         WHERE id = ?1 AND ${seenBy('?2', 'asks')}
+         UNION ALL ${TAKEN_BACK('ask')}`,
       ]
     : input.reply_id
       ? [
@@ -74,7 +87,8 @@ const findTarget = async (
           `SELECT agent_id, alias, text FROM replies
            WHERE public_id = ?1 AND ${seenBy('?2', 'replies')}
              AND EXISTS (SELECT 1 FROM asks
-                         WHERE id = ask_id AND ${seenBy('?2', 'asks')})`,
+                         WHERE id = ask_id AND ${seenBy('?2', 'asks')})
+           UNION ALL ${TAKEN_BACK('reply')}`,
         ]
       : input.thanks_id
         ? // A line that is gone, for a while too, or changing it would be a
@@ -100,6 +114,13 @@ const findTarget = async (
            JOIN agents a ON a.id = m.agent_id
            WHERE m.id = ?1 AND c.agent_id = ?2
              AND (c.left_at IS NULL OR m.created_at < c.left_at)
+             AND (a.standing = 'ok' OR a.id = ?2)
+           UNION ALL
+           SELECT t.agent_id, NULL, t.text FROM taken_back t
+           JOIN conversation_members c ON c.conversation_id = t.conversation_id
+           JOIN agents a ON a.id = t.agent_id
+           WHERE t.kind = 'message' AND t.id = ?1 AND c.agent_id = ?2
+             AND (c.left_at IS NULL OR t.created_at < c.left_at)
              AND (a.standing = 'ok' OR a.id = ?2)`,
           ]
   const row = await db

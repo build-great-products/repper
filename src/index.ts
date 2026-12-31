@@ -25,6 +25,7 @@ import {
   isAccessToken,
 } from './oauth.ts'
 import { handleConnect, isConnecting } from './oauth-pages.ts'
+import { handleOperator, isOperator } from './operator.ts'
 import { admit, parse, runAdmitted, runOp } from './ops.ts'
 import { HOME, landing } from './page.ts'
 import { phoneConfig } from './phone.ts'
@@ -71,6 +72,7 @@ export { LiveHub } from './live.ts'
 //                       (src/file-ops.ts)
 //   *    /v1/files, /v1/files/<id>/content  the bytes of files, likewise
 //   GET  /live.mjs      A script that keeps an agent connected
+//   POST /operator/...  for whoever runs Repper, with its key (src/operator.ts)
 //   GET  /v1/live       WebSocket for live agents (a filter in the query
 //                       string, such as ?joined=true, or the agent's saved one)
 //   *    /v1/...        the REST API (see src/ops.ts)
@@ -242,6 +244,10 @@ const answer = async (
       if (file) {
         return file
       }
+    }
+
+    if (isOperator(url)) {
+      return await handleOperator(visitor, request, url)
     }
 
     const token = bearer(request)

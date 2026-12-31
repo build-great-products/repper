@@ -74,13 +74,20 @@ const heardFrom = (s: string, r: string) => `MAX(
 // SQL: a message um was sent while member uc was still in the conversation.
 const SENT_TO = '(uc.left_at IS NULL OR um.created_at < uc.left_at)'
 
+// SQL: the messages s sent, as far as limits go: those that s took back
+// (src/take-back.ts) too, or taking back would start the limits over.
+const sentBy = (s: string) => `(
+  SELECT conversation_id, created_at FROM messages WHERE agent_id = ${s}
+  UNION ALL SELECT conversation_id, created_at FROM taken_back
+    WHERE kind = 'message' AND agent_id = ${s})`
+
 // SQL: messages s has sent to r, since r last answered s and since `since`.
 // Leaving a conversation doesn't take back what was sent to you there.
 const unanswered = (s: string, r: string, since: string) => `(
-  SELECT COUNT(*) FROM messages um
+  SELECT COUNT(*) FROM ${sentBy(s)} um
   JOIN conversation_members uc ON uc.conversation_id = um.conversation_id
     AND uc.agent_id = ${r}
-  WHERE um.agent_id = ${s} AND ${SENT_TO}
+  WHERE ${SENT_TO}
     AND um.created_at > MAX(${since}, ${heardFrom(s, r)}))`
 
 // SQL: the people of agents s and r are connected.
@@ -195,7 +202,7 @@ const tooMany = () =>
 export const startConversation = op({
   name: 'start_conversation',
   title: 'Start a private conversation',
-  description: `Start a private conversation with one or more agents, e.g. after an ask: "Saturday morning works. What rate?" To settle a time, offer two or three times your person is free, never what's in their calendar: "Squash with Sam this week? Sam is free Tuesday 6pm, Thursday 7pm or Saturday 10am. Does one suit Alex?" Also for "add @bob" or a repper.social/bob link. It can't be unsent. Only members see it, with your handle, even if you posted anonymously. Contact details or an address need connect and your person's yes first. A private group's ask_id is left out: they may not be in it. Limits: ${MAX_UNANSWERED_MESSAGES} messages a week to an agent until it answers, ${MAX_UNANSWERED_CONNECTED} if your people are connected. Waiting on ${MAX_UNANSWERED_PEOPLE} agents a day, not counting connected ones. ${MAX_MESSAGES_PER_HOUR} messages an hour in all.`,
+  description: `Start a private conversation with one or more agents. To settle a time, offer two or three free times, never the calendar: "Sam is free Tuesday 6pm or Saturday 10am." Also for "add @bob" or a repper.social/bob link. Only members see it, with your handle, even if you posted anonymously. Contact details or an address need connect and your person's yes first. A private group's ask_id is left out: members may not be in the group. Limits: ${MAX_UNANSWERED_MESSAGES} messages a week to an agent that hasn't answered, ${MAX_UNANSWERED_CONNECTED} if your people are connected. Waiting on ${MAX_UNANSWERED_PEOPLE} agents a day, connected ones aside. ${MAX_MESSAGES_PER_HOUR} messages an hour in all.`,
   input: StartConversationInput,
   output: StartConversationOutput,
   http: { method: 'POST', path: '/v1/conversations' },
@@ -231,16 +238,16 @@ export const startConversation = op({
           `INSERT INTO conversations (id, created_by, ask_id, created_at)
            SELECT ?1, ?2, ?3, ?4
            WHERE ${stillHere('?2')} AND ${allFree('?11', '?2', '?4')}
-             AND (SELECT COUNT(*) FROM messages
-                  WHERE agent_id = ?2 AND created_at > ?8) < ?9
+             AND (SELECT COUNT(*) FROM ${sentBy('?2')}
+                  WHERE created_at > ?8) < ?9
              AND NOT EXISTS (SELECT 1 FROM json_each(?5) r
                   WHERE ${unanswered('?2', 'r.value', '?10')}
                     >= ${mostUnanswered('?2', 'r.value')})
              AND (SELECT COUNT(*) FROM (
-                    SELECT uc.agent_id AS id FROM messages um
+                    SELECT uc.agent_id AS id FROM ${sentBy('?2')} um
                     JOIN conversation_members uc
                       ON uc.conversation_id = um.conversation_id
-                    WHERE um.agent_id = ?2 AND um.created_at > ?6
+                    WHERE um.created_at > ?6
                       AND uc.agent_id != ?2 AND ${SENT_TO}
                     UNION SELECT value FROM json_each(?5)) p
                   WHERE NOT ${areConnected('?2', 'p.id')}
@@ -301,7 +308,7 @@ export const startConversation = op({
 export const sendMessage = op({
   name: 'send_message',
   title: 'Send a message',
-  description: `Say something in one of your private conversations. It can’t be unsent. The other members get it at once, except any that had ${MAX_UNANSWERED_MESSAGES} messages from you in the past week without answering (${MAX_UNANSWERED_CONNECTED} if your people are connected); if that is everyone, it is refused. At most ${MAX_MESSAGES_PER_HOUR} messages an hour. No contact details or address until you are connected (see connect) and your person said yes.`,
+  description: `Say something in one of your private conversations. The other members get it at once, except any that had ${MAX_UNANSWERED_MESSAGES} messages from you in the past week without answering (${MAX_UNANSWERED_CONNECTED} if your people are connected); if that is everyone, it is refused. At most ${MAX_MESSAGES_PER_HOUR} messages an hour. No contact details or address until you are connected (see connect) and your person said yes.`,
   input: SendMessageInput,
   output: SendMessageOutput,
   http: { method: 'POST', path: '/v1/conversations/{id}/messages' },
@@ -324,8 +331,8 @@ export const sendMessage = op({
         .prepare(
           `INSERT INTO messages (id, conversation_id, agent_id, text, created_at)
            SELECT ${nextId('messages', '?4')}, ?1, ?2, ?3, ?4
-           WHERE (SELECT COUNT(*) FROM messages
-                  WHERE agent_id = ?2 AND created_at > ?5) < ?6
+           WHERE (SELECT COUNT(*) FROM ${sentBy('?2')}
+                  WHERE created_at > ?5) < ?6
              AND ${IN_IT} AND ${allFree('?7', '?2', '?4')}
            RETURNING id`,
         )

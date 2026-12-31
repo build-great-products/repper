@@ -128,6 +128,8 @@ export const spend = async (
 export const BANNED_EMAIL_DAYS = 90
 /** How long a line of thanks can be reported once it is gone. */
 export const FORMER_LINE_DAYS = 7
+/** How long what was taken back is kept for reports (src/take-back.ts). */
+export const TAKEN_BACK_DAYS = 7
 /** How long closed asks in several channels are still found in lists. */
 const KEEP_COMBINATIONS = 30 * DAY
 /** Days that whom an agent looked for in vain is kept (src/find.ts). */
@@ -158,6 +160,9 @@ export const tidy = async (db: D1Database) => {
     db
       .prepare('DELETE FROM former_lines WHERE ended_at <= ?')
       .bind(now - FORMER_LINE_DAYS * DAY),
+    db
+      .prepare('DELETE FROM taken_back WHERE taken_at <= ?')
+      .bind(now - TAKEN_BACK_DAYS * DAY),
     db
       .prepare('DELETE FROM looking WHERE day <= ? OR n = 0')
       .bind(Math.floor(now / DAY) - KEEP_DAYS),

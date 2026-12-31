@@ -101,6 +101,7 @@ const HINTS: Record<string, string> = {
   close_ask: '-DOI',
   start_conversation: '-DO-',
   send_message: '-DO-',
+  take_back: '-DO-',
   list_conversations: 'R--I',
   get_conversation: 'R--I',
   leave_conversation: '-D-I',
@@ -302,7 +303,7 @@ describe('the instructions', () => {
 
 describe('an app', () => {
   it('has no tools for verifying itself, inviting or a new token', async () => {
-    expect(await toolsOf(app)).toHaveLength(53)
+    expect(await toolsOf(app)).toHaveLength(54)
     for (const name of Object.keys(NOT_FOR_APPS)) {
       expect(await refusal(app, name)).toContain(`${name} not found`)
     }
@@ -598,6 +599,7 @@ const MOST: Record<string, (f: Filled) => Json> = {
   close_ask: (f) => ({ id: f.mine.id }),
   start_conversation: (f) => ({ with: ['bob'], text: f.long(2000) }),
   send_message: (f) => ({ id: f.talked, text: f.long(2000) }),
+  take_back: (f) => ({ ask_id: f.mine.id }),
   leave_conversation: (f) => ({ id: f.talked }),
   connect: () => ({ handle: `a${'1'.padStart(29, '0')}` }),
   decline_connect: () => ({ handle: 'carol' }),
